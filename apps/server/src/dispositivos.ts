@@ -91,13 +91,20 @@ export function revogar(banco: Banco, id: string, agora = Date.now()): boolean {
 /**
  * Guarda o endereço de aviso push do aparelho; `null` o esquece. O mesmo endereço sai de qualquer
  * outro aparelho: é o mesmo celular, pareado de novo, e o aviso não deve chegar duas vezes.
+ *
+ * Devolve `false`, sem mexer em nada, se o aparelho já não está ativo. O pedido pode ter passado
+ * pela autenticação antes de uma revogação e só chegar aqui depois dela; o endereço é do celular, não
+ * do pareamento, e pode já ser do pareamento novo dele. A conferência fica dentro da transação, antes
+ * de tirar o endereço de outro aparelho.
  */
-export function gravarEnderecoDeAviso(banco: Banco, id: string, endereco: string | null): void {
-  emTransacao(banco, () => {
+export function gravarEnderecoDeAviso(banco: Banco, id: string, endereco: string | null): boolean {
+  return emTransacao(banco, () => {
+    if (!dispositivoAtivo(banco, id)) return false;
     if (endereco !== null) {
       banco.prepare('UPDATE dispositivos SET aviso_endereco = NULL WHERE aviso_endereco = ? AND id <> ?').run(endereco, id);
     }
-    banco.prepare('UPDATE dispositivos SET aviso_endereco = ? WHERE id = ? AND revogado_em IS NULL').run(endereco, id);
+    banco.prepare('UPDATE dispositivos SET aviso_endereco = ? WHERE id = ?').run(endereco, id);
+    return true;
   });
 }
 

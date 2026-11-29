@@ -113,6 +113,20 @@ describe('aviso de pedido de aprovação', () => {
     expect(enderecosDeAviso(banco)).toEqual([]);
   });
 
+  it('o pareamento já revogado não tira o endereço do pareamento novo do mesmo celular', () => {
+    const { banco, aparelho } = montar();
+    const antigo = aparelho('Celular');
+    gravarEnderecoDeAviso(banco, antigo, ENDERECO_A);
+    // O celular é despareado e pareado de novo, e o pareamento novo deixa o mesmo endereço.
+    revogar(banco, antigo);
+    const novo = aparelho('Celular, de novo');
+    expect(gravarEnderecoDeAviso(banco, novo, ENDERECO_A)).toBe(true);
+    // Chega agora a gravação atrasada do pareamento antigo: é recusada sem mexer em nada.
+    expect(gravarEnderecoDeAviso(banco, antigo, ENDERECO_A)).toBe(false);
+    expect(gravarEnderecoDeAviso(banco, antigo, null)).toBe(false);
+    expect(enderecosDeAviso(banco)).toEqual([{ dispositivoId: novo, endereco: ENDERECO_A }]);
+  });
+
   it('o endereço que o serviço diz não existir mais é esquecido; os outros ficam', async () => {
     const { banco, aparelho, bot } = montar();
     const celular = aparelho('Celular');
