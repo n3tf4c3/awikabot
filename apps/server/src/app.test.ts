@@ -143,6 +143,20 @@ describe('saúde', () => {
     expect(await erroDe(resposta)).toBe('banco_indisponivel');
   });
 
+  it.each(['dispositivos', 'codigos_pareamento', 'bots', 'mensagens', 'aprovacoes'])(
+    'responde 503 quando falta a tabela %s, e ok com ela vazia',
+    async (tabela) => {
+      ambiente.banco.exec(`DELETE FROM aprovacoes; DELETE FROM mensagens; DELETE FROM ${tabela}`);
+      expect((await ambiente.pedir('/healthz')).status).toBe(200);
+
+      ambiente.banco.exec('PRAGMA foreign_keys = OFF');
+      ambiente.banco.exec(`DROP TABLE ${tabela}`);
+      const resposta = await ambiente.pedir('/healthz');
+      expect(resposta.status).toBe(503);
+      expect(await erroDe(resposta)).toBe('banco_indisponivel');
+    },
+  );
+
   it.each(['POST', 'PUT', 'DELETE'])('recusa %s com 405', async (metodo) => {
     const resposta = await ambiente.pedir('/healthz', { metodo });
     expect(resposta.status).toBe(405);

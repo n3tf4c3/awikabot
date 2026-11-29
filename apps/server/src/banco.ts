@@ -95,6 +95,39 @@ export class EsquemaMaisNovo extends Error {
   }
 }
 
+/** As tabelas e os índices que o esquema completo tem. A abertura confere que estão todos. */
+const OBJETOS_DO_ESQUEMA: readonly { tipo: 'table' | 'index'; nome: string }[] = [
+  { tipo: 'table', nome: 'dispositivos' },
+  { tipo: 'table', nome: 'codigos_pareamento' },
+  { tipo: 'table', nome: 'bots' },
+  { tipo: 'table', nome: 'mensagens' },
+  { tipo: 'table', nome: 'aprovacoes' },
+  { tipo: 'index', nome: 'aprovacoes_pendentes' },
+  { tipo: 'index', nome: 'aprovacoes_por_mensagem' },
+];
+
+/**
+ * O banco diz estar na versão atual do esquema, mas falta uma tabela ou um índice dela: alguém
+ * mexeu no arquivo à mão, ou ele se corrompeu. O servidor não sobe para falhar pedido a pedido.
+ */
+export class EsquemaIncompleto extends Error {
+  readonly faltam: readonly string[];
+
+  constructor(faltam: readonly string[]) {
+    super(`O banco está na versão ${VERSAO_DO_ESQUEMA} do esquema, mas faltam objetos dela: ${faltam.join(', ')}. Restaure um backup.`);
+    this.name = 'EsquemaIncompleto';
+    this.faltam = faltam;
+  }
+}
+
+/** Recusa o banco a que falta uma tabela ou um índice do esquema completo. */
+export function exigirObjetosDoEsquema(banco: Banco): void {
+  const linhas = banco.prepare("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'index')").all() as { type: string; name: string }[];
+  const existentes = new Set(linhas.map((linha) => `${linha.type}:${linha.name}`));
+  const faltam = OBJETOS_DO_ESQUEMA.filter((objeto) => !existentes.has(`${objeto.tipo}:${objeto.nome}`)).map((objeto) => objeto.nome);
+  if (faltam.length > 0) throw new EsquemaIncompleto(faltam);
+}
+
 /** Recusa o esquema que este servidor não conhece. A abertura do banco e a conferência do backup passam por aqui. */
 export function exigirEsquemaConhecido(versao: number): void {
   if (versao > VERSAO_DO_ESQUEMA) throw new EsquemaMaisNovo(versao);
@@ -125,6 +158,14 @@ export function abrirBanco(arquivo: string, ate = MIGRACOES.length): Banco {
       banco.exec('COMMIT');
     } catch (erro) {
       banco.exec('ROLLBACK');
+      throw erro;
+    }
+  }
+  if (ate === MIGRACOES.length) {
+    try {
+      exigirObjetosDoEsquema(banco);
+    } catch (erro) {
+      banco.close();
       throw erro;
     }
   }

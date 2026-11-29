@@ -9,7 +9,7 @@ import { criarApp } from './app';
 import { expirarPendentesNaPartida, GestorDeAprovacoes } from './aprovacoes';
 import { AvisoPush } from './aviso';
 import { BackupRecusado, conferirBanco, fazerBackup } from './backup';
-import { abrirBanco, EsquemaMaisNovo, type Banco } from './banco';
+import { abrirBanco, EsquemaIncompleto, EsquemaMaisNovo, type Banco } from './banco';
 import { marcarInterrompidas } from './conversa';
 import { criarCodigo, LimitadorDeTentativas, listarDispositivos, revogar, revogarTodos } from './dispositivos';
 import { ambienteDoMotor, EnvInvalida, lerEnv, lerEnvDoGancho, lerPastaDoBot, type Env } from './env';
@@ -247,8 +247,9 @@ function abrirBancoOuSair(env: Env): Banco {
   try {
     return abrirBanco(path.join(env.AWIKA_DADOS, 'awikabot.db'));
   } catch (erro) {
-    if (erro instanceof EsquemaMaisNovo) {
-      // Um servidor mais antigo que o banco não sobe nem grava nele, nem para revogar aparelhos.
+    if (erro instanceof EsquemaMaisNovo || erro instanceof EsquemaIncompleto) {
+      // Um servidor mais antigo que o banco não sobe nem grava nele, nem para revogar aparelhos. O
+      // banco a que falta uma tabela ou um índice também não: cada pedido falharia.
       console.error(erro.message);
       process.exit(1);
     }

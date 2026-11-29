@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it } from 'vitest';
 import { GestorDeAprovacoes } from './aprovacoes';
-import { abrirBanco, emTransacao, EsquemaMaisNovo, VERSAO_DO_ESQUEMA } from './banco';
+import { abrirBanco, emTransacao, EsquemaIncompleto, EsquemaMaisNovo, VERSAO_DO_ESQUEMA } from './banco';
 import { criarBot } from './bots';
 import { inserirMensagem } from './conversa';
 import { Barramento } from './eventos';
@@ -102,6 +102,40 @@ describe('banco de um esquema mais novo que o servidor', () => {
     } finally {
       banco.close();
     }
+  });
+});
+
+describe('banco da versão atual a que falta um objeto do esquema', () => {
+  it.each([
+    ['uma tabela', 'DROP TABLE codigos_pareamento', 'codigos_pareamento'],
+    ['um índice', 'DROP INDEX aprovacoes_por_mensagem', 'aprovacoes_por_mensagem'],
+  ])('sem %s, é recusado na abertura e diz o que falta', (_tipo, remover, nome) => {
+    const arquivo = path.join(pasta, `sem-${nome}.db`);
+    const banco = abrirBanco(arquivo);
+    banco.exec(remover);
+    banco.close();
+
+    let recusa: unknown;
+    try {
+      abrirBanco(arquivo).close();
+    } catch (erro) {
+      recusa = erro;
+    }
+    expect(recusa).toBeInstanceOf(EsquemaIncompleto);
+    expect((recusa as EsquemaIncompleto).faltam).toEqual([nome]);
+
+    // A recusa não deixa conexão aberta: o arquivo pode ser apagado ou trocado por um backup.
+    rmSync(arquivo);
+    rmSync(`${arquivo}-wal`, { force: true });
+    rmSync(`${arquivo}-shm`, { force: true });
+    expect(existsSync(arquivo)).toBe(false);
+  });
+
+  it('um banco de versão anterior ganha os objetos que faltam pelas migrações e abre', () => {
+    const arquivo = path.join(pasta, 'anterior-completo.db');
+    abrirBanco(arquivo, 1).close();
+    const banco = abrirBanco(arquivo);
+    banco.close();
   });
 });
 
