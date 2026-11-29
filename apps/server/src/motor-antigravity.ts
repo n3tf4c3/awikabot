@@ -101,6 +101,26 @@ export function consultasDoPedido(chamada: Objeto, pastaDoBot: string): Consulta
   return null;
 }
 
+/**
+ * Os tipos de ferramenta que só agem depois de um pedido de permissão: os quatro nomes que o
+ * gancho deixa passar (`FERRAMENTAS_COM_PEDIDO`) chegam com estes tipos. As ferramentas que o
+ * gancho nega, como a busca na web, têm outros.
+ */
+const TIPOS_COM_PEDIDO: ReadonlySet<string> = new Set(['read', 'edit', 'execute']);
+
+/**
+ * Se uma ferramenta que chegou ao fim agiu sem pedido aceito. Termina bem sem aprovação: agiu. Termina
+ * com erro: só não agiu se não é das que pedem permissão (o gancho a negou antes de rodar) ou se o
+ * driver negou o pedido dela. Uma leitura, gravação ou comando que falha sem ter pedido rodou do
+ * mesmo jeito, e a saída de erro, que pode trazer o que o comando leu, iria ao modelo.
+ */
+export function agiuSemPedido(chamada: { status: unknown; tipo: string | null; aprovada: boolean; negada: boolean }): boolean {
+  if (chamada.aprovada) return false;
+  if (chamada.status === 'completed') return true;
+  if (chamada.status !== 'failed') return false;
+  return chamada.tipo !== null && TIPOS_COM_PEDIDO.has(chamada.tipo) && !chamada.negada;
+}
+
 /** A opção do pedido que vale para uma vez só. Nunca a que vale para a sessão inteira. */
 function opcaoDoTipo(opcoes: unknown, tipo: 'allow_once' | 'reject_once'): string | null {
   if (!Array.isArray(opcoes)) return null;
@@ -175,6 +195,10 @@ export function criarMotorAntigravity(opcoes: {
     const pendentes = new Map<number, { ok: (resultado: unknown) => void; falha: (erro: Error) => void }>();
     /** Chamadas de ferramenta que passaram por um pedido aceito. Uma que termina fora desta lista é corte. */
     const aprovadas = new Set<string>();
+    /** Chamadas cujo pedido o driver negou: terminam com erro e não rodaram. */
+    const negadas = new Set<string>();
+    /** O tipo de cada chamada, como veio no anúncio: a atualização final pode não repeti-lo. */
+    const tipos = new Map<string, string>();
     let relogioDaParada: NodeJS.Timeout | undefined;
     let relogioDaSaida: NodeJS.Timeout | undefined;
 
@@ -230,13 +254,18 @@ export function criarMotorAntigravity(opcoes: {
         escrever({ id, result: { outcome: { outcome: 'selected', optionId: permitir } } });
         return;
       }
+      if (chamadaId !== null) negadas.add(chamadaId);
       const negar = opcaoDoTipo(parametros.options, 'reject_once');
       escrever({ id, result: { outcome: negar === null ? { outcome: 'cancelled' } : { outcome: 'selected', optionId: negar } } });
     };
 
     const tratarPedidoDoMotor = (id: unknown, metodo: string, parametros: Objeto): void => {
       if (metodo === 'session/request_permission') {
-        void decidir(id, parametros).catch(() => escrever({ id, result: { outcome: { outcome: 'cancelled' } } }));
+        void decidir(id, parametros).catch(() => {
+          const chamadaId = textoOuNulo(objeto(parametros.toolCall)?.toolCallId);
+          if (chamadaId !== null && !aprovadas.has(chamadaId)) negadas.add(chamadaId);
+          escrever({ id, result: { outcome: { outcome: 'cancelled' } } });
+        });
         return;
       }
       // Arquivos e terminal do cliente, perguntas à pessoa: nada disso existe aqui. A recusa conta
@@ -259,13 +288,20 @@ export function criarMotorAntigravity(opcoes: {
       if (tipo === 'tool_call' || tipo === 'tool_call_update') {
         ferramentaNoMeio = true;
         const chamadaId = textoOuNulo(atualizacao?.toolCallId);
+        const tipoAnunciado = textoOuNulo(atualizacao?.kind);
+        if (chamadaId !== null && tipoAnunciado !== null && !tipos.has(chamadaId)) tipos.set(chamadaId, tipoAnunciado);
+        const tipoDaFerramenta = (chamadaId !== null ? tipos.get(chamadaId) : undefined) ?? tipoAnunciado;
         // A ferramenta que termina sem ter passado por um pedido aceito agiu sem aprovação: a busca
-        // na web, um subagente, um agendamento, ou uma leitura que o Antigravity achou livre. A
-        // que o gancho ou a pessoa negou termina como `failed`, e não corta.
-        if (atualizacao?.status === 'completed' && (chamadaId === null || !aprovadas.has(chamadaId))) {
-          const nome = typeof atualizacao.kind === 'string' ? atualizacao.kind : 'desconhecida';
-          cortar(`o Antigravity usou uma ferramenta do tipo "${nome}" sem pedir aprovação`);
-        }
+        // na web, um subagente, um agendamento, ou uma leitura que o Antigravity achou livre, tenha
+        // ela terminado bem ou com erro. Não cortam a que o gancho negou antes de rodar (termina com
+        // erro, e não é das que pedem permissão) nem a que o driver negou.
+        const situacao = {
+          status: atualizacao?.status,
+          tipo: tipoDaFerramenta,
+          aprovada: chamadaId !== null && aprovadas.has(chamadaId),
+          negada: chamadaId !== null && negadas.has(chamadaId),
+        };
+        if (agiuSemPedido(situacao)) cortar(`o Antigravity usou uma ferramenta do tipo "${tipoDaFerramenta ?? 'desconhecida'}" sem pedir aprovação`);
       }
     };
 

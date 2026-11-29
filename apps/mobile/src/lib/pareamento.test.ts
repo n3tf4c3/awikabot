@@ -202,11 +202,51 @@ describe('parearAparelho', () => {
       expect(cofre.valor()).toBeNull();
     });
 
-    it('sem sessão, não chama o servidor', async () => {
+    it.each([
+      ['o servidor não responde', new ErroApi('tempo_esgotado', null)],
+      ['a rede falha', new ErroApi('rede', null)],
+    ])('quando %s, desliga o aviso push no aparelho depois de esquecer a sessão', async (_caso, erro) => {
+      // O endereço de aviso só sai do servidor com a revogação: sem ela, o aviso seguiria chegando.
+      const { api, guarda } = await pareado();
+      api.revogarDispositivo.mockRejectedValue(erro);
+      const vistos: (string | null)[] = [];
+      const desligarAviso = vi.fn(async () => {
+        vistos.push(guarda.estado().sessao === null ? null : 'com sessão');
+      });
+
+      await desparearAparelho(api, guarda, desligarAviso);
+
+      expect(desligarAviso).toHaveBeenCalledTimes(1);
+      // Depois de a sessão sair: a preparação do aviso da sessão que acaba não registra de novo.
+      expect(vistos).toEqual([null]);
+      expect(guarda.estado().sessao).toBeNull();
+    });
+
+    it('com o servidor respondendo, também desliga o aviso no aparelho', async () => {
+      const { api, guarda } = await pareado();
+      const desligarAviso = vi.fn(async () => {});
+      await desparearAparelho(api, guarda, desligarAviso);
+      expect(api.revogarDispositivo).toHaveBeenCalledTimes(1);
+      expect(desligarAviso).toHaveBeenCalledTimes(1);
+    });
+
+    it('uma falha ao desligar o aviso não desfaz o despareamento', async () => {
+      const { api, guarda, cofre } = await pareado();
+      const desligarAviso = vi.fn(async () => {
+        throw new Error('indisponível');
+      });
+      await expect(desparearAparelho(api, guarda, desligarAviso)).resolves.toBeUndefined();
+      expect(guarda.estado().sessao).toBeNull();
+      expect(cofre.valor()).toBeNull();
+    });
+
+    it('sem sessão, não chama o servidor nem desliga nada', async () => {
       const { api, guarda } = montar(async () => resposta());
       await guarda.carregar();
-      await desparearAparelho(api, guarda);
+      const desligarAviso = vi.fn(async () => {});
+      await desparearAparelho(api, guarda, desligarAviso);
       expect(api.revogarDispositivo).not.toHaveBeenCalled();
+      expect(desligarAviso).not.toHaveBeenCalled();
       expect(guarda.estado().sessao).toBeNull();
     });
   });

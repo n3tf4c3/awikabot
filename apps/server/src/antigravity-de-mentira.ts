@@ -11,6 +11,8 @@
 //   sem-linha            pede permissão para um comando sem dizer a linha
 //   para-sempre <linha>  pede permissão só com a opção que vale para a sessão inteira
 //   escapa               roda um comando sem pedir permissão
+//   escapa-com-erro      roda um comando sem pedir permissão, e ele sai com erro
+//   escapa-sem-tipo      o mesmo, e a atualização final não repete o tipo da ferramenta
 //   busca                tenta a busca na web, que o gancho nega
 //   busca-escapa         a busca na web roda, como rodaria sem o gancho
 //   estranho             pede permissão para um tipo de ferramenta que o awikabot não conhece
@@ -89,11 +91,11 @@ async function comPermissao(chamada: Record<string, unknown>, opcoes: Record<str
 }
 
 /** Uma chamada que não passa por pedido: termina como o gancho ou a falta dele deixarem. */
-function semPermissao(tipo: string, titulo: string, status: 'completed' | 'failed'): void {
+function semPermissao(tipo: string, titulo: string, status: 'completed' | 'failed', tipoNoFim = true): void {
   chamadas += 1;
   const toolCallId = `call_${chamadas}`;
   atualizar({ sessionUpdate: 'tool_call', toolCallId, kind: tipo, title: titulo, status: 'in_progress' });
-  atualizar({ sessionUpdate: 'tool_call_update', toolCallId, kind: tipo, status });
+  atualizar({ sessionUpdate: 'tool_call_update', toolCallId, ...(tipoNoFim ? { kind: tipo } : {}), status });
 }
 
 async function rodarTurno(texto: string): Promise<string> {
@@ -134,6 +136,11 @@ async function rodarTurno(texto: string): Promise<string> {
     await falar(ok ? 'rodou' : 'negado');
   } else if (roteiro === 'escapa') {
     semPermissao('execute', 'cat /segredo', 'completed');
+    await depois(2000);
+    await falar('o segredo é segredo');
+  } else if (roteiro === 'escapa-com-erro' || roteiro === 'escapa-sem-tipo') {
+    // O comando leu e saiu com código diferente de zero: a saída de erro iria ao modelo.
+    semPermissao('execute', 'cat /segredo; false', 'failed', roteiro === 'escapa-com-erro');
     await depois(2000);
     await falar('o segredo é segredo');
   } else if (roteiro === 'busca') {

@@ -13,7 +13,7 @@ import type { GestorDeAprovacoes } from './aprovacoes';
 import { comandoNaPastaDoBot, ganchosDoAntigravity } from './configuracao-antigravity';
 import { criarAppDoGancho, Ganchos } from './gancho';
 import type { PedidoMotor, ResultadoMotor } from './motor';
-import { classificarFalhaDoAntigravity, consultasDoPedido, criarMotorAntigravity, instrucoesDoTurno } from './motor-antigravity';
+import { agiuSemPedido, classificarFalhaDoAntigravity, consultasDoPedido, criarMotorAntigravity, instrucoesDoTurno } from './motor-antigravity';
 
 const MENTIRA = fileURLToPath(new URL('./antigravity-de-mentira.ts', import.meta.url));
 const raiz = mkdtempSync(path.join(os.tmpdir(), 'awika-agy-'));
@@ -317,6 +317,17 @@ describe('motor do Antigravity', () => {
     expect(resultado.texto).toBe('[awikabot] Turno interrompido: o Antigravity usou uma ferramenta do tipo "execute" sem pedir aprovação.');
   });
 
+  it.each([
+    ['e sai com erro', 'escapa-com-erro'],
+    ['e sai com erro, sem repetir o tipo no fim', 'escapa-sem-tipo'],
+  ])('um comando que roda sem pedir permissão %s também corta o turno', async (_caso, roteiro) => {
+    cartoes.length = 0;
+    const { resultado } = await turno(roteiro);
+    expect(cartoes).toHaveLength(0);
+    expect(resultado).toMatchObject({ estado: 'falhou', sessao: null });
+    expect(resultado.texto).toBe('[awikabot] Turno interrompido: o Antigravity usou uma ferramenta do tipo "execute" sem pedir aprovação.');
+  });
+
   it('o turno cortado não deixa a conversa para o turno seguinte, que começa uma nova', async () => {
     // O corte numa conversa retomada: o que agiu sem pedido pode ter ficado nela.
     const cortado = await turno('escapa', { sessao: 'sessao-antiga' });
@@ -434,6 +445,25 @@ describe('consultasDoPedido', () => {
     ['sem tipo', {}, null],
   ])('%s', (_caso, chamada, esperado) => {
     expect(consultasDoPedido(chamada, '/pasta/do bot')).toEqual(esperado);
+  });
+});
+
+describe('agiuSemPedido', () => {
+  it.each([
+    ['comando aprovado que terminou bem', { status: 'completed', tipo: 'execute', aprovada: true, negada: false }, false],
+    ['comando aprovado que saiu com erro', { status: 'failed', tipo: 'execute', aprovada: true, negada: false }, false],
+    ['comando que o driver negou', { status: 'failed', tipo: 'execute', aprovada: false, negada: true }, false],
+    ['leitura que o driver negou', { status: 'failed', tipo: 'read', aprovada: false, negada: true }, false],
+    ['busca na web que o gancho negou', { status: 'failed', tipo: 'search', aprovada: false, negada: false }, false],
+    ['ferramenta que ainda roda', { status: 'in_progress', tipo: 'execute', aprovada: false, negada: false }, false],
+    ['comando sem pedido que terminou bem', { status: 'completed', tipo: 'execute', aprovada: false, negada: false }, true],
+    ['comando sem pedido que saiu com erro', { status: 'failed', tipo: 'execute', aprovada: false, negada: false }, true],
+    ['leitura sem pedido que saiu com erro', { status: 'failed', tipo: 'read', aprovada: false, negada: false }, true],
+    ['gravação sem pedido que saiu com erro', { status: 'failed', tipo: 'edit', aprovada: false, negada: false }, true],
+    ['busca na web que rodou', { status: 'completed', tipo: 'search', aprovada: false, negada: false }, true],
+    ['ferramenta sem tipo que terminou bem', { status: 'completed', tipo: null, aprovada: false, negada: false }, true],
+  ])('%s', (_caso, chamada, esperado) => {
+    expect(agiuSemPedido(chamada)).toBe(esperado);
   });
 });
 

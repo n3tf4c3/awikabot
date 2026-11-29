@@ -6,7 +6,15 @@ import { router } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { Alert, AppState, Platform } from 'react-native';
 
-import { botDoAviso, destinoDoAviso, prepararAviso, type Permissao, type RecursosDoAviso } from '@/lib/aviso-push';
+import {
+  botDoAviso,
+  desligarAvisoNoAparelho,
+  destinoDoAviso,
+  prepararAviso,
+  type DesligamentoDoAviso,
+  type Permissao,
+  type RecursosDoAviso,
+} from '@/lib/aviso-push';
 import { criarRecarga } from '@/lib/recarga';
 import type { Sessao } from '@/lib/sessao';
 import { api } from '@/servicos';
@@ -49,6 +57,18 @@ const doSistema: Omit<RecursosDoAviso, 'registrar' | 'esquecer'> = {
 };
 
 /**
+ * Desliga o aviso push neste aparelho: o despareamento chama depois de a sessão sair, para o aviso
+ * parar de chegar mesmo quando o servidor não respondeu à revogação.
+ */
+export function desligarAvisoDoAparelho(): Promise<DesligamentoDoAviso> {
+  return desligarAvisoNoAparelho({
+    projetoExpo: doSistema.projetoExpo,
+    ehAparelho: doSistema.ehAparelho,
+    desligar: () => Notifications.unregisterForNotificationsAsync(),
+  });
+}
+
+/**
  * Liga o aviso push à sessão: a cada sessão aberta e a cada volta ao app, deixa o aparelho pronto
  * para receber o aviso de pedido de aprovação, ou, sem permissão, tira o endereço do servidor; e o
  * toque num aviso abre a conversa do bot que pede. Sem sessão, nada.
@@ -59,10 +79,12 @@ export function useAvisoPush(sessao: Sessao | null): void {
     // Só a sessão que começou a preparação fala com o servidor: trocada a sessão, o que ainda estava
     // em curso não registra nem esquece nada na seguinte.
     let encerrada = false;
-    const daSessao = (pedido: () => Promise<void>): Promise<void> =>
-      encerrada ? Promise.reject(new Error('a sessão acabou')) : pedido();
+    const daSessao = <T>(pedido: () => Promise<T>): Promise<T> => (encerrada ? Promise.reject(new Error('a sessão acabou')) : pedido());
     const recursos: RecursosDoAviso = {
       ...doSistema,
+      // Pegar o endereço registra o aparelho no serviço de push: depois de um despareamento, que o
+      // desliga, a preparação da sessão que acabou não o liga de novo.
+      obterEndereco: (projectId) => daSessao(() => doSistema.obterEndereco(projectId)),
       registrar: (endereco) => daSessao(() => api.registrarAviso({ endereco })),
       esquecer: () => daSessao(() => api.esquecerAviso()),
     };
