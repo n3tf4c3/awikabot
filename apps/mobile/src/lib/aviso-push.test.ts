@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { botDoAviso, destinoDoAviso, prepararAviso, type Permissao, type RecursosDoAviso } from './aviso-push';
+import { botDoAviso, desligarAvisoNoAparelho, destinoDoAviso, prepararAviso, type Permissao, type RecursosDoAviso } from './aviso-push';
 
 const ENDERECO = 'ExponentPushToken[aaaaaaaaaaaaaaaaaaaaaa]';
 
@@ -91,6 +91,30 @@ describe('prepararAviso', () => {
     const { montados } = recursos({ obterEndereco: async () => 'https://outro.lugar/qualquer-coisa' });
     await expect(prepararAviso(montados)).resolves.toBe('falhou');
     expect(montados.registrar).not.toHaveBeenCalled();
+  });
+});
+
+describe('desligarAvisoNoAparelho', () => {
+  it('desliga o aviso no aparelho, sem passar pelo servidor', async () => {
+    const desligar = vi.fn(async () => {});
+    await expect(desligarAvisoNoAparelho({ projetoExpo: 'projeto-de-teste', ehAparelho: true, desligar })).resolves.toBe('desligado');
+    expect(desligar).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['sem projeto na conta Expo', { projetoExpo: null, ehAparelho: true }, 'sem_projeto'],
+    ['num simulador', { projetoExpo: 'projeto-de-teste', ehAparelho: false }, 'sem_aparelho'],
+  ] as const)('%s, não há o que desligar', async (_caso, ambiente, esperado) => {
+    const desligar = vi.fn(async () => {});
+    await expect(desligarAvisoNoAparelho({ ...ambiente, desligar })).resolves.toBe(esperado);
+    expect(desligar).not.toHaveBeenCalled();
+  });
+
+  it('quando o sistema recusa, diz que falhou e não rejeita', async () => {
+    const desligar = vi.fn(async () => {
+      throw new Error('indisponível');
+    });
+    await expect(desligarAvisoNoAparelho({ projetoExpo: 'projeto-de-teste', ehAparelho: true, desligar })).resolves.toBe('falhou');
   });
 });
 

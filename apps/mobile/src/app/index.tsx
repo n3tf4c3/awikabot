@@ -7,6 +7,7 @@ import type { Bot } from '@awikabot/core';
 import { Aviso } from '@/components/Aviso';
 import { Botao } from '@/components/Botao';
 import { BotaoCabecalho } from '@/components/BotaoCabecalho';
+import { desligarAvisoDoAparelho } from '@/hooks/use-aviso-push';
 import { useListaBots } from '@/hooks/use-lista-bots';
 import { useSessao } from '@/hooks/use-sessao';
 import { rotuloDaSituacao, situacaoDoBot, type SituacaoDoBot } from '@/lib/aprovacoes';
@@ -65,8 +66,8 @@ export default function ListaDeBots() {
   function desparear(): void {
     definirDespareando(true);
     // O servidor é avisado primeiro, por poucos segundos. Com ou sem resposta, a sessão sai do
-    // aparelho e o layout raiz leva à tela de pareamento.
-    desparearAparelho(api, guardaSessao)
+    // aparelho e o layout raiz leva à tela de pareamento; depois, o aviso push é desligado aqui.
+    desparearAparelho(api, guardaSessao, desligarAvisoDoAparelho)
       .catch(() => {
         Alert.alert('Não foi possível apagar o acesso guardado', 'Feche o app, abra de novo e repita o despareamento.');
       })

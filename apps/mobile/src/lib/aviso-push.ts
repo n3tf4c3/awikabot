@@ -66,6 +66,34 @@ export async function prepararAviso(recursos: RecursosDoAviso): Promise<Situacao
   }
 }
 
+/** Como terminou a tentativa de desligar o aviso no aparelho, no despareamento. */
+export type DesligamentoDoAviso = 'desligado' | 'sem_projeto' | 'sem_aparelho' | 'falhou';
+
+/** O que o despareamento usa do sistema. Na tela vem do `expo-notifications`; no teste, de mentira. */
+export interface RecursosParaDesligar {
+  projetoExpo: string | null;
+  ehAparelho: boolean;
+  /** Desfaz o registro deste aparelho no serviço de push (`unregisterForNotificationsAsync`). */
+  desligar(): Promise<void>;
+}
+
+/**
+ * Desliga o aviso push no próprio aparelho, sem depender do servidor: o endereço que ele tinha
+ * deixa de valer no serviço de push. Sem projeto na conta Expo ou fora de um aparelho, o app nunca
+ * registrou um endereço, e não há o que desligar. Nunca rejeita. No pareamento seguinte, a
+ * preparação do aviso registra o aparelho de novo.
+ */
+export async function desligarAvisoNoAparelho(recursos: RecursosParaDesligar): Promise<DesligamentoDoAviso> {
+  if (recursos.projetoExpo === null) return 'sem_projeto';
+  if (!recursos.ehAparelho) return 'sem_aparelho';
+  try {
+    await recursos.desligar();
+    return 'desligado';
+  } catch {
+    return 'falhou';
+  }
+}
+
 /**
  * O bot da conversa que o toque num aviso abre. O que vem no aviso passou por terceiros: só vale um
  * id no formato do contrato, e o resto é ignorado.

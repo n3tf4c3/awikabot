@@ -97,14 +97,23 @@ export async function parearAparelho(
 }
 
 /**
- * Despareia: pede ao servidor que invalide o token (melhor esforço, com tempo limite curto) e
- * esquece a sessão no aparelho, tenha o servidor respondido ou não.
+ * Despareia: pede ao servidor que invalide o token (melhor esforço, com tempo limite curto),
+ * esquece a sessão no aparelho, tenha o servidor respondido ou não, e por fim desliga o aviso push
+ * no próprio aparelho (`desligarAviso`, melhor esforço).
+ *
+ * O endereço de aviso só sai do servidor com a revogação. Sem resposta dele, o aparelho continuaria
+ * recebendo "<bot> pede aprovação" na tela de bloqueio, sem sessão para abrir. Desligado no
+ * aparelho, o serviço de push passa a dizer que o endereço não existe, e o servidor o esquece no
+ * aviso seguinte. Vem depois de a sessão sair: antes, a preparação do aviso da sessão que acaba
+ * ainda poderia registrar um endereço novo no servidor.
  */
 export async function desparearAparelho(
   api: Pick<Api, 'revogarDispositivo'>,
   guarda: Pick<GuardaSessao, 'estado' | 'sair'>,
+  desligarAviso: () => Promise<unknown> = async () => {},
 ): Promise<void> {
   const sessao = guarda.estado().sessao;
   if (sessao !== null) await api.revogarDispositivo(sessao).catch(() => {});
   await guarda.sair();
+  if (sessao !== null) await desligarAviso().catch(() => {});
 }
