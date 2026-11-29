@@ -25,7 +25,8 @@ param(
 . (Join-Path $PSScriptRoot 'comum.ps1')
 
 if (-not (Test-Path "$env:SystemRoot\System32\WindowsSandbox.exe")) { throw 'o Windows Sandbox nao esta habilitado neste computador' }
-if (Get-Process -Name 'WindowsSandbox*' -ErrorAction SilentlyContinue) { throw 'ja ha um Windows Sandbox aberto; feche-o antes' }
+$jaAberto = Get-SandboxAberto
+if ($jaAberto) { throw "ja ha um Windows Sandbox aberto ($jaAberto); feche-o antes" }
 if ($MarcaDeDownload -and -not $ComRede) { throw '-MarcaDeDownload pede -ComRede: o Windows consulta a reputacao do arquivo' }
 
 $Pacote = Resolve-Pacote $Pacote
@@ -101,7 +102,7 @@ $resultadoDoSandbox = Join-Path $saida 'result.json'
 $fim = (Get-Date).AddMinutes($PrazoEmMinutos)
 while (-not (Test-Path $resultadoDoSandbox) -and (Get-Date) -lt $fim) { Start-Sleep -Seconds 3 }
 if (-not (Test-Path $resultadoDoSandbox)) {
-    Get-Process -Name 'WindowsSandbox*' -ErrorAction SilentlyContinue | Stop-Process -Force -Confirm:$false
+    Stop-SandboxesAbertos
     throw "o Sandbox nao devolveu resultado em $PrazoEmMinutos minutos; a rodada ficou em $rodada"
 }
 Start-Sleep -Seconds 2

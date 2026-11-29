@@ -39,10 +39,11 @@ param(
 
 if (-not (Test-Path "$env:SystemRoot\System32\WindowsSandbox.exe")) { throw 'o Windows Sandbox nao esta habilitado neste computador' }
 if ($Clicar -and $AteAConsulta) { throw '-Clicar e -AteAConsulta nao andam juntos: ate a consulta nao ha o que clicar' }
-# Um Sandbox que acabou de fechar ainda aparece como processo por alguns segundos.
+# Um Sandbox que acabou de fechar ainda aparece por alguns segundos.
 $fechando = (Get-Date).AddSeconds(30)
-while ((Get-Process -Name 'WindowsSandbox*' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $fechando) { Start-Sleep -Seconds 2 }
-if (Get-Process -Name 'WindowsSandbox*' -ErrorAction SilentlyContinue) { throw 'ja ha um Windows Sandbox aberto; feche-o antes' }
+while ((Test-SandboxAberto) -and (Get-Date) -lt $fechando) { Start-Sleep -Seconds 2 }
+$jaAberto = Get-SandboxAberto
+if ($jaAberto) { throw "ja ha um Windows Sandbox aberto ($jaAberto); feche-o antes" }
 
 # A versão nova é a última pública: é a que o app instalado vai achar.
 $destino = Get-DestinoDosReleases
@@ -148,7 +149,7 @@ $soFaltaALimpezaDesde = $null
 $encerrouPor = 'o prazo acabou'
 while ((Get-Date) -lt $fim) {
     Start-Sleep -Seconds 2
-    $aberto = [bool](Get-Process -Name 'WindowsSandbox*' -ErrorAction SilentlyContinue)
+    $aberto = Test-SandboxAberto
     if ($aberto) { $sandboxVisto = $true }
     if (-not $instalacao) {
         $instalacao = Read-Evidencia (Join-Path $saida 'partida.json')
@@ -173,8 +174,8 @@ while ((Get-Date) -lt $fim) {
 # Manda o roteiro de dentro parar; ele desliga o Sandbox. Se não desligar, o Sandbox é fechado daqui.
 New-Item -ItemType File -Force (Join-Path $saida 'encerrar') | Out-Null
 $espera = (Get-Date).AddSeconds(90)
-while ((Get-Process -Name 'WindowsSandbox*' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $espera) { Start-Sleep -Seconds 2 }
-Get-Process -Name 'WindowsSandbox*' -ErrorAction SilentlyContinue | Stop-Process -Force -Confirm:$false
+while ((Test-SandboxAberto) -and (Get-Date) -lt $espera) { Start-Sleep -Seconds 2 }
+Stop-SandboxesAbertos
 
 # Com o Sandbox fechado, o histórico está inteiro: o veredito sai dele.
 if (-not $instalacao) { $instalacao = Read-Evidencia (Join-Path $saida 'partida.json') }
