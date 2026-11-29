@@ -45,6 +45,14 @@ export function prepararChamada(
   return { args, ambiente };
 }
 
+/** Quanto o driver espera o Claude Code sair depois do pedido de parada, antes de matar o que ele abriu. */
+export const PRAZO_DA_PARADA_MS = 5000;
+/**
+ * Depois de o processo sair numa parada, quanto se espera a saída dele fechar. Um comando que ele
+ * abriu e que herdou a saída a manteria aberta, e o turno não fecharia.
+ */
+const PRAZO_DO_FECHAMENTO_MS = 1000;
+
 /**
  * Dirige o binário do Claude Code sem modificação, em modo não interativo.
  * O login é o da pessoa dona do servidor, feito pelo próprio Claude Code; este código nunca o lê.
@@ -56,10 +64,40 @@ export function criarMotorClaudeCode(opcoes: {
   ambiente: Record<string, string>;
   /** Na imagem, o gancho já está na configuração gerenciada do motor e não vai na linha de comando. */
   ganchoGerenciado: boolean;
+  prazoDaParadaMs?: number;
 }): Motor {
   return (pedido) => {
     const { args, ambiente } = prepararChamada(pedido, opcoes);
-    const filho = spawn(opcoes.binario, [...(opcoes.prefixo ?? []), ...args], { cwd: pedido.pasta, env: ambiente, stdio: ['pipe', 'pipe', 'pipe'] });
+    const unix = process.platform !== 'win32';
+    const filho = spawn(opcoes.binario, [...(opcoes.prefixo ?? []), ...args], {
+      cwd: pedido.pasta,
+      env: ambiente,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      // Num grupo próprio, para que a parada alcance também os comandos que o Claude Code abriu.
+      detached: unix,
+    });
+
+    let relogioDaParada: NodeJS.Timeout | undefined;
+    let relogioDoFechamento: NodeJS.Timeout | undefined;
+    /** Mata o processo e tudo o que ele abriu, pelo meio de cada sistema. */
+    const matarArvore = (): void => {
+      if (filho.pid === undefined) return;
+      try {
+        if (unix) process.kill(-filho.pid, 'SIGKILL');
+        else spawn('taskkill', ['/pid', String(filho.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true }).on('error', () => filho.kill());
+      } catch {
+        // Já saiu.
+      }
+    };
+    /** Numa parada, a saída que não fecha depois de o processo sair é fechada por aqui, e o turno termina. */
+    const fecharSaidaNoPrazo = (): void => {
+      if (relogioDoFechamento !== undefined) return;
+      relogioDoFechamento = setTimeout(() => {
+        filho.stdout.destroy();
+        filho.stderr.destroy();
+      }, PRAZO_DO_FECHAMENTO_MS);
+      relogioDoFechamento.unref();
+    };
 
     let texto = '';
     let sessao = pedido.sessao;
@@ -115,7 +153,16 @@ export function criarMotorClaudeCode(opcoes: {
         console.error(`motor: não iniciou: ${erro.message}`);
         ok({ estado: 'falhou', texto, sessao: pedido.sessao });
       });
+      filho.on('exit', () => {
+        clearTimeout(relogioDaParada);
+        if (!parado) return;
+        // Numa parada, o que o Claude Code abriu e deixou para trás vai junto, mesmo que ele tenha saído sozinho.
+        matarArvore();
+        fecharSaidaNoPrazo();
+      });
       filho.on('close', (codigo) => {
+        clearTimeout(relogioDaParada);
+        clearTimeout(relogioDoFechamento);
         tratarLinha(resto);
         if (parado) {
           ok({ estado: 'parada', texto, sessao });
@@ -136,8 +183,23 @@ export function criarMotorClaudeCode(opcoes: {
     return {
       fim,
       parar: () => {
+        if (parado) return;
         parado = true;
+        // O processo pode já ter saído, com a saída presa por um comando que ele abriu.
+        if (filho.exitCode !== null || filho.signalCode !== null) {
+          matarArvore();
+          fecharSaidaNoPrazo();
+          return;
+        }
+        if (!unix) {
+          // No Windows não há pedido de parada: o sinal já encerra o processo à força, e só ele.
+          matarArvore();
+          return;
+        }
+        // O Claude Code tem como fechar o turno sozinho. Quem não sai no prazo é morto, com o que abriu.
         filho.kill('SIGTERM');
+        relogioDaParada = setTimeout(matarArvore, opcoes.prazoDaParadaMs ?? PRAZO_DA_PARADA_MS);
+        relogioDaParada.unref();
       },
     };
   };
