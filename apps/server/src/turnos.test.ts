@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco, type Banco } from './banco';
-import { criarBot } from './bots';
+import { criarBot, obterBot } from './bots';
 import { listarMensagens } from './conversa';
 import { Barramento } from './eventos';
 import { Ganchos } from './gancho';
@@ -221,5 +221,34 @@ describe('começo de turno que falha', () => {
     expect(turnos.iniciar(bot, 'de novo').ok).toBe(true);
     await esperar(() => !turnos.ativo(bot.id));
     expect(mensagensDe(banco, bot.id).map((m) => m.estado)).toEqual(['completa', 'falhou', 'completa', 'completa']);
+  });
+});
+
+describe('sessão do motor', () => {
+  it('o turno que termina sem sessão apaga a anterior, e o seguinte pede uma conversa nova', async () => {
+    const banco = novoBanco();
+    // Como um driver que corta o turno: a falha volta sem a sessão, para o que agiu sem pedido não voltar ao modelo.
+    const resultados: ResultadoMotor[] = [
+      { estado: 'completa', texto: 'um', sessao: 'conversa-1' },
+      { estado: 'falhou', texto: '[awikabot] Turno interrompido: teste.', sessao: null },
+      { estado: 'completa', texto: 'três', sessao: 'conversa-2' },
+    ];
+    const pedidas: (string | null)[] = [];
+    const motor: Motor = (pedido) => {
+      pedidas.push(pedido.sessao);
+      const resultado = resultados[pedidas.length - 1];
+      if (!resultado) throw new Error('turno a mais');
+      return { parar: () => {}, fim: Promise.resolve(resultado) };
+    };
+    const turnos = new GestorDeTurnos({ banco, barramento: new Barramento(), motor, limite: 4, pastaDosBots: pasta });
+    const { id } = criarBot(banco, { nome: 'Scout', instrucoes: '', modelo: null });
+    for (const texto of ['um', 'dois', 'três']) {
+      const bot = obterBot(banco, id);
+      if (!bot) throw new Error('o bot sumiu');
+      expect(turnos.iniciar(bot, texto).ok).toBe(true);
+      await esperar(() => !turnos.ativo(id));
+    }
+    expect(pedidas).toEqual([null, 'conversa-1', null]);
+    expect(obterBot(banco, id)?.sessaoMotor).toBe('conversa-2');
   });
 });
