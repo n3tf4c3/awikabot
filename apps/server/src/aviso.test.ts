@@ -198,3 +198,98 @@ describe('banco de antes do endereço de aviso', () => {
     }
   });
 });
+
+describe('lotes e fila do aviso push', () => {
+  /** Um serviço de push que segura cada resposta até o teste soltar. */
+  function servicoQueSegura() {
+    const soltar: (() => void)[] = [];
+    const { recebidos, buscar } = servico(
+      (mensagens) =>
+        new Promise<Response>((ok) => {
+          soltar.push(() => ok(tudoCerto(mensagens)));
+        }),
+    );
+    return { recebidos, buscar, soltar };
+  }
+  const esperarQue = async (condicao: () => boolean): Promise<void> => {
+    for (let i = 0; i < 200 && !condicao(); i += 1) await new Promise((ok) => setTimeout(ok, 5));
+    expect(condicao()).toBe(true);
+  };
+
+  it('cada lote confere os aparelhos de novo: o revogado durante o lote anterior não recebe', async () => {
+    const { banco, aparelho, bot } = montar();
+    const aparelhos = Array.from({ length: 102 }, (_, i) => {
+      const id = aparelho(`Aparelho ${i}`);
+      gravarEnderecoDeAviso(banco, id, `ExponentPushToken[lote${String(i).padStart(18, '0')}]`);
+      return id;
+    });
+    const { recebidos, buscar, soltar } = servicoQueSegura();
+    const envio = new AvisoPush({ banco, buscar }).avisarPedido(pedido(bot.id));
+
+    // O primeiro lote, de cem, está no serviço; o último aparelho é revogado enquanto isso.
+    await esperarQue(() => recebidos.length === 1);
+    expect(recebidos[0]!.mensagens).toHaveLength(100);
+    revogar(banco, aparelhos[101]!);
+    soltar[0]!();
+
+    await esperarQue(() => recebidos.length === 2);
+    soltar[1]!();
+    await envio;
+    expect(recebidos[1]!.mensagens.map((mensagem) => mensagem.to)).toEqual([`ExponentPushToken[lote${String(100).padStart(18, '0')}]`]);
+  });
+
+  it('avisa no máximo dois pedidos ao mesmo tempo; os outros esperam a vez', async () => {
+    const { banco, aparelho, bot } = montar();
+    gravarEnderecoDeAviso(banco, aparelho('Celular'), ENDERECO_A);
+    const { recebidos, buscar, soltar } = servicoQueSegura();
+    const aviso = new AvisoPush({ banco, buscar });
+    const envios = Array.from({ length: 5 }, (_, i) => aviso.avisarPedido({ ...pedido(bot.id), id: `aprovacao000000${i}`, criadaEm: Date.now() }));
+
+    await esperarQue(() => recebidos.length === 2);
+    await new Promise((ok) => setTimeout(ok, 20));
+    expect(recebidos).toHaveLength(2);
+    // Cada resposta que volta libera a vez de um pedido que esperava.
+    for (let solto = 0; solto < 5; solto += 1) {
+      await esperarQue(() => soltar.length > solto);
+      soltar[solto]!();
+    }
+    expect(await Promise.all(envios)).toEqual([1, 1, 1, 1, 1]);
+    expect(recebidos).toHaveLength(5);
+  });
+
+  it('com a fila cheia, o aviso do pedido novo é descartado na hora', async () => {
+    const { banco, aparelho, bot } = montar();
+    gravarEnderecoDeAviso(banco, aparelho('Celular'), ENDERECO_A);
+    const { recebidos, buscar, soltar } = servicoQueSegura();
+    const aviso = new AvisoPush({ banco, buscar, simultaneos: 1, esperaMaxima: 1 });
+    const recente = (id: string) => ({ ...pedido(bot.id), id, criadaEm: Date.now() });
+    const primeiro = aviso.avisarPedido(recente('aprovacao0000001'));
+    const segundo = aviso.avisarPedido(recente('aprovacao0000002'));
+    await expect(aviso.avisarPedido(recente('aprovacao0000003'))).resolves.toBe(0);
+
+    await esperarQue(() => soltar.length === 1);
+    soltar[0]!();
+    await esperarQue(() => soltar.length === 2);
+    soltar[1]!();
+    expect([await primeiro, await segundo]).toEqual([1, 1]);
+    expect(recebidos).toHaveLength(2);
+  });
+
+  it('o pedido que vence enquanto espera a vez não é avisado', async () => {
+    const { banco, aparelho, bot } = montar();
+    gravarEnderecoDeAviso(banco, aparelho('Celular'), ENDERECO_A);
+    let agora = 1;
+    const { recebidos, buscar, soltar } = servicoQueSegura();
+    const aviso = new AvisoPush({ banco, buscar, simultaneos: 1, agora: () => agora });
+    const primeiro = aviso.avisarPedido(pedido(bot.id));
+    const vencido = aviso.avisarPedido({ ...pedido(bot.id), id: 'aprovacao0000002' });
+
+    await esperarQue(() => soltar.length === 1);
+    // O prazo do pedido passa enquanto o primeiro aviso está no serviço.
+    agora = 1 + ESPERA_APROVACAO_MS;
+    soltar[0]!();
+    expect(await primeiro).toBe(1);
+    expect(await vencido).toBe(0);
+    expect(recebidos).toHaveLength(1);
+  });
+});

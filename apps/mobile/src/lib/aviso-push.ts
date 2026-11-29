@@ -75,3 +75,20 @@ export function botDoAviso(dados: unknown): string | null {
   const lido = EsquemaBot.shape.id.safeParse((dados as { botId?: unknown }).botId);
   return lido.success ? lido.data : null;
 }
+
+/** O que fazer com o toque num aviso. */
+export type DestinoDoAviso =
+  | { tipo: 'abrir'; botId: string }
+  /** O aviso é de um bot que a sessão atual não conhece: de outro servidor, pareado antes, ou de um bot que sumiu. */
+  | { tipo: 'indisponivel' }
+  | { tipo: 'ignorar' };
+
+/**
+ * Confere o toque num aviso contra os bots da sessão atual. O aviso não diz de qual servidor veio:
+ * depois de parear com outro, um toque antigo abriria uma conversa que não existe ali.
+ */
+export function destinoDoAviso(dados: unknown, botsDaSessao: readonly string[]): DestinoDoAviso {
+  const botId = botDoAviso(dados);
+  if (botId === null) return { tipo: 'ignorar' };
+  return botsDaSessao.includes(botId) ? { tipo: 'abrir', botId } : { tipo: 'indisponivel' };
+}
