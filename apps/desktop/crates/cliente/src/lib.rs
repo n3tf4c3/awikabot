@@ -19,6 +19,7 @@ pub mod lista_de_bots;
 pub(crate) mod opcional_nulo;
 pub mod preferencias;
 pub mod rascunho;
+pub mod recarga;
 #[cfg(feature = "teste-suporte")]
 pub mod servidor_de_teste;
 pub mod sessao;
