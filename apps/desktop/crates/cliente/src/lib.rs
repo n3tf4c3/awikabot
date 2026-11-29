@@ -11,6 +11,7 @@ pub mod aprovacoes;
 pub mod atualizacao;
 pub mod catalogo;
 pub mod conversa;
+pub mod despareamento;
 pub mod endereco;
 pub mod fluxo;
 pub mod formulario_bot;

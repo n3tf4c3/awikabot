@@ -2,7 +2,8 @@
 # motor simulado e percorre o que só a tela mostra, gravando capturas da janela dele em cada passo:
 # parear, criar um bot pelo formulário, aprovar e negar um pedido no cartão, parar uma resposta,
 # receber o aviso do sistema com a janela minimizada, fechar e reabrir com a sessão que estava no
-# cofre do sistema, no tema claro, e desparear.
+# cofre do sistema, no tema claro, e desparear com o servidor fora do ar, que deixa um aviso na tela
+# de pareamento até o "Tentar de novo" depois de o servidor voltar.
 #
 #   pnpm server:build
 #   cargo build -p awikabot-desktop      (em apps/desktop)
@@ -56,7 +57,7 @@ $identidade = 'awikabot.desktop.desenvolvimento'
 $registroDaIdentidade = "HKCU:\Software\Classes\AppUserModelId\$identidade"
 $registroJaExistia = Test-Path $registroDaIdentidade
 $base = "http://127.0.0.1:$Porta"
-$servidor = Start-Process -FilePath 'node' -ArgumentList "`"$pacote`"" -PassThru -WindowStyle Hidden
+$script:servidor = $null
 $script:app = $null
 $script:janela = [IntPtr]::Zero
 
@@ -134,6 +135,23 @@ function Pedir([string]$metodo, [string]$caminho, $corpo, [string]$token) {
 function CodigoDePareamento {
     ((& node $pacote parear) -join ' ') -replace '.*?([A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}).*', '$1'
 }
+# Sobe o servidor de teste, sempre com a mesma pasta de dados, e espera ele responder.
+function SubirServidor {
+    $script:servidor = Start-Process -FilePath 'node' -ArgumentList "`"$pacote`"" -PassThru -WindowStyle Hidden
+    $no_ar = $false
+    for ($i = 0; $i -lt 40 -and -not $no_ar; $i++) {
+        Start-Sleep -Milliseconds 250
+        try { $no_ar = (Invoke-WebRequest -UseBasicParsing "$base/healthz" -TimeoutSec 2).StatusCode -eq 200 } catch { }
+    }
+    if (-not $no_ar) { throw "o servidor de teste nao subiu na porta $Porta" }
+}
+function PararServidor {
+    if ($script:servidor -and -not $script:servidor.HasExited) {
+        Stop-Process -Id $script:servidor.Id -Force -Confirm:$false
+        $script:servidor.WaitForExit(5000) | Out-Null
+    }
+}
+function AparelhosAtivos { @((& node $pacote dispositivos) -match '  ativo  ').Count }
 
 # Onde ficam os botões, na janela do tamanho em que o app abre (980 por 680).
 $novoBot = @(190, 27)        # no alto da lateral
@@ -142,14 +160,10 @@ $negar = @(380, 295)
 $segundoBot = @(120, 104)    # a segunda linha da lista de bots
 $parar = @(938, 653)         # à direita do campo de mensagem, no lugar do "Enviar"
 $desparear = @(119, 653)     # no pé da lateral
+$tentarDesparear = @(356, 274) # abaixo do aviso do despareamento sem servidor, que ocupa três linhas
 
 try {
-    $no_ar = $false
-    for ($i = 0; $i -lt 40 -and -not $no_ar; $i++) {
-        Start-Sleep -Milliseconds 250
-        try { $no_ar = (Invoke-WebRequest -UseBasicParsing "$base/healthz" -TimeoutSec 2).StatusCode -eq 200 } catch { }
-    }
-    if (-not $no_ar) { throw "o servidor de teste nao subiu na porta $Porta" }
+    SubirServidor
 
     # --- Parear -------------------------------------------------------------------
     AbrirApp 'escuro'
@@ -239,16 +253,28 @@ try {
     Capturar '14-formulario-no-tema-claro.png'
     Tecla 0x1B                 # Esc fecha o formulário
     Start-Sleep -Milliseconds 500
+
+    # --- Desparear com o servidor fora do ar: a tela diz que o acesso pode continuar -----
+    "aparelhos ativos no servidor antes de desparear: $(AparelhosAtivos)"
+    PararServidor
     Clicar $desparear[0] $desparear[1]
-    Start-Sleep -Milliseconds 1200
-    Capturar '15-despareado-no-tema-claro.png'
+    # No Windows, a conexão recusada só falha depois de uns dois segundos de novas tentativas.
+    Start-Sleep -Milliseconds 4000
+    Capturar '15-despareado-sem-servidor.png'
     "sessao no cofre do sistema depois de desparear: $(NoCofre)"
+
+    # --- O servidor volta, e "Tentar de novo" termina o despareamento -------------------
+    SubirServidor
+    Clicar $tentarDesparear[0] $tentarDesparear[1]
+    Start-Sleep -Milliseconds 1500
+    Capturar '16-despareamento-confirmado.png'
+    "aparelhos ativos no servidor depois de tentar de novo: $(AparelhosAtivos)"
     "app vivo no fim: $(-not $script:app.HasExited)"
     "capturas em: $saida"
 }
 finally {
     FecharApp
-    if ($servidor -and -not $servidor.HasExited) { Stop-Process -Id $servidor.Id -Force -Confirm:$false }
+    PararServidor
     Start-Sleep -Milliseconds 500
     # Só a pasta de dados que este script criou, dentro da pasta de saída dele.
     Remove-Item -Recurse -Force $dados -ErrorAction SilentlyContinue
