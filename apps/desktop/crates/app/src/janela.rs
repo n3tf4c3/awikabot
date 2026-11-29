@@ -20,6 +20,7 @@ use awikabot_cliente::contrato::{
     MensagemPapel, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno, VERSAO_PROTOCOLO, limites,
 };
 use awikabot_cliente::conversa::{Conversa, Efeito, TurnosTerminados};
+use awikabot_cliente::despareamento::Despareamento;
 use awikabot_cliente::endereco::normalizar_endereco;
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
 use awikabot_cliente::formulario_bot::{CamposBot, ErrosBot, campos_do_bot, edicao_do_bot, validar_bot};
@@ -104,6 +105,8 @@ struct Pareamento {
     nome: Entity<CampoDeTexto>,
     ocupado: bool,
     aviso: Option<SharedString>,
+    /// O "Desparear" que trouxe a pessoa até aqui, enquanto não terminou ou se algo dele falhou.
+    despareamento: Option<Box<Despareamento>>,
     _assinaturas: Vec<Subscription>,
 }
 
@@ -267,7 +270,7 @@ impl Janela {
         let assinaturas = [&servidor, &codigo, &nome]
             .map(|campo| cx.subscribe(campo, |janela: &mut Self, _, _: &Confirmado, cx| janela.parear(cx)))
             .into();
-        Pareamento { servidor, codigo, nome, ocupado: false, aviso, _assinaturas: assinaturas }
+        Pareamento { servidor, codigo, nome, ocupado: false, aviso, despareamento: None, _assinaturas: assinaturas }
     }
 
     /// Roda um pedido em segundo plano e entrega o resultado de volta à janela.
@@ -422,14 +425,19 @@ impl Janela {
     /// qualquer outra coisa: um pareamento feito em seguida não corre o risco de ser apagado por
     /// uma limpeza atrasada.
     fn sair(&mut self, aviso: Option<SharedString>, cx: &mut Context<Self>) {
-        // Se nem apagar nem sobrescrever deu certo, a sessão antiga volta na próxima abertura, e
-        // quem a recusa é o servidor.
+        // Quem chama é a recusa do token pelo servidor. Se nem apagar nem sobrescrever deu certo,
+        // a sessão antiga volta na próxima abertura, e o servidor a recusa de novo.
         let _ = sessao::esquecer(self.cofre.as_ref());
+        self.ir_ao_pareamento(aviso, None, cx);
+    }
+
+    fn ir_ao_pareamento(&mut self, aviso: Option<SharedString>, despareamento: Option<Despareamento>, cx: &mut Context<Self>) {
         // Os avisos do sistema eram da sessão que acabou.
         for aprovacao_id in std::mem::take(&mut self.avisados) {
             cx.dismiss_system_notification(&etiqueta_do_aviso(&aprovacao_id));
         }
-        let pareamento = Self::tela_de_pareamento(aviso, cx);
+        let mut pareamento = Self::tela_de_pareamento(aviso, cx);
+        pareamento.despareamento = despareamento.map(Box::new);
         self.foco_pendente = Some(pareamento.servidor.focus_handle(cx));
         self.tela = Tela::Pareamento(pareamento);
         cx.notify();
@@ -691,9 +699,46 @@ impl Janela {
     fn desparear(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &self.tela else { return };
         let credencial = sessao.credencial.clone();
-        // O servidor é avisado por melhor esforço; a sessão local acaba de qualquer jeito.
-        self.em_segundo_plano(cx, move |api| api.revogar_dispositivo(&credencial), |_, _, _| {});
-        self.sair(None, cx);
+        // A sessão local acaba de qualquer jeito, com o cofre esvaziado antes de qualquer outra
+        // coisa. O que não der certo, no cofre ou no servidor, fica dito na tela de pareamento.
+        let (despareamento, tentativa) = Despareamento::comecar(credencial.clone(), self.cofre.as_ref());
+        self.ir_ao_pareamento(None, Some(despareamento), cx);
+        self.revogar_despareado(credencial, tentativa, cx);
+    }
+
+    fn revogar_despareado(&mut self, credencial: Credencial, tentativa: u32, cx: &mut Context<Self>) {
+        let da_resposta = credencial.clone();
+        self.em_segundo_plano(
+            cx,
+            move |api| api.revogar_dispositivo(&credencial),
+            move |janela, resposta, cx| {
+                // Vale só para o despareamento desta credencial, se a tela ainda for a dele.
+                let Tela::Pareamento(tela) = &mut janela.tela else { return };
+                let Some(despareamento) = tela.despareamento.as_mut().filter(|em_curso| em_curso.credencial() == &da_resposta) else {
+                    return;
+                };
+                despareamento.ao_revogar(tentativa, &resposta);
+                if despareamento.concluido() {
+                    tela.despareamento = None;
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Repete o que falhou no despareamento: apagar o cofre, avisar o servidor, ou os dois.
+    fn tentar_desparear_de_novo(&mut self, cx: &mut Context<Self>) {
+        let Tela::Pareamento(tela) = &mut self.tela else { return };
+        let Some(despareamento) = tela.despareamento.as_mut() else { return };
+        let nova_tentativa = despareamento.tentar_de_novo(self.cofre.as_ref());
+        let credencial = despareamento.credencial().clone();
+        if despareamento.concluido() {
+            tela.despareamento = None;
+        }
+        if let Some(tentativa) = nova_tentativa {
+            self.revogar_despareado(credencial, tentativa, cx);
+        }
+        cx.notify();
     }
 
     // --- Aprovações ---------------------------------------------------------------
@@ -1245,6 +1290,25 @@ fn cor_do_desfecho(estado: AprovacaoEstado) -> gpui::Rgba {
 impl Janela {
     fn desenhar_pareamento(&self, tela: &Pareamento, cx: &mut Context<Self>) -> gpui::Div {
         let aviso = tela.aviso.clone().map(|texto| div().text_color(tema::estado_de_erro()).child(texto));
+        // O que ficou por fazer do "Desparear": o acesso deste computador pode continuar valendo.
+        let despareamento = tela.despareamento.as_ref().and_then(|despareamento| {
+            let texto = despareamento.aviso()?;
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_2()
+                    .child(div().text_color(tema::estado_de_erro()).debug_selector(|| "aviso-de-despareamento".into()).child(texto))
+                    .when(despareamento.pode_tentar_de_novo(), |bloco| {
+                        bloco.child(
+                            botao("tentar-desparear", "Tentar de novo", false)
+                                .debug_selector(|| "tentar-desparear".into())
+                                .on_click(cx.listener(|janela, _, _, cx| janela.tentar_desparear_de_novo(cx))),
+                        )
+                    }),
+            )
+        });
         div().size_full().flex().items_center().justify_center().child(
             div()
                 .w(px(380.))
@@ -1257,6 +1321,7 @@ impl Janela {
                         .text_color(tema::texto_secundario())
                         .child("Para parear, gere um código no servidor com o comando parear e informe abaixo."),
                 )
+                .children(despareamento)
                 .child(div().flex().flex_col().gap_1().child(rotulo_do_campo("Endereço do servidor")).child(tela.servidor.clone()))
                 .child(div().flex().flex_col().gap_1().child(rotulo_do_campo("Código de pareamento")).child(tela.codigo.clone()))
                 .child(div().flex().flex_col().gap_1().child(rotulo_do_campo("Nome deste computador")).child(tela.nome.clone()))
@@ -1339,7 +1404,11 @@ impl Janela {
                     .border_color(tema::divisoria())
                     .children(self.atualizacao.clone())
                     .child(texto_pequeno(estado, cor))
-                    .child(botao("desparear", "Desparear", false).on_click(cx.listener(|janela, _, _, cx| janela.desparear(cx)))),
+                    .child(
+                        botao("desparear", "Desparear", false)
+                            .debug_selector(|| "desparear".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.desparear(cx))),
+                    ),
             )
     }
 
@@ -1752,6 +1821,7 @@ mod testes {
     use std::time::{Duration, Instant};
 
     use awikabot_cliente::contrato::BotEntrada;
+    use awikabot_cliente::despareamento::Revogacao;
     use awikabot_cliente::servidor_de_teste::{RespostaFalsa, ServidorDeTeste, ServidorFalso};
     use awikabot_cliente::sessao::CofreEmMemoria;
     use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point};
@@ -1822,6 +1892,24 @@ mod testes {
         match &janela.tela {
             Tela::Pareamento(tela) => tela.aviso.as_ref().map(ToString::to_string),
             Tela::Sessao(_) => None,
+        }
+    }
+
+    fn despareamento(janela: &Janela) -> Option<&Despareamento> {
+        match &janela.tela {
+            Tela::Pareamento(tela) => tela.despareamento.as_deref(),
+            Tela::Sessao(_) => None,
+        }
+    }
+
+    /// Uma sessão guardada para um endereço onde ninguém ouve: o servidor fora do ar.
+    fn sessao_sem_servidor() -> Sessao {
+        let escuta = std::net::TcpListener::bind("127.0.0.1:0").expect("porta livre");
+        let servidor = format!("http://127.0.0.1:{}", escuta.local_addr().expect("endereço").port());
+        Sessao {
+            servidor,
+            token: "t".repeat(43),
+            dispositivo: awikabot_cliente::contrato::Dispositivo { id: "abcdefgh12345678".into(), nome: "Computador".into(), criado_em: 1 },
         }
     }
 
@@ -1949,10 +2037,16 @@ mod testes {
         });
 
         // Desparear volta ao começo, esvazia o cofre, e o servidor passa a recusar o token.
-        janela.update(&mut cx, |janela, cx| janela.desparear(cx));
-        cx.run_until_parked();
+        clicar(&mut cx, "desparear");
         janela.read_with(&cx, |janela, _| assert!(aberta(janela).is_none()));
         assert_eq!(cofre.valor(), None);
+        esperar(
+            &mut cx,
+            &janela,
+            "o servidor confirma o despareamento",
+            |janela| matches!(&janela.tela, Tela::Pareamento(tela) if tela.despareamento.is_none()),
+        );
+        assert!(!na_tela(&mut cx, "aviso-de-despareamento"), "com tudo feito, não há aviso");
         assert_eq!(Api::new().listar_bots(&guardada.credencial()), Err(ErroApi::NaoAutenticado));
 
         // De volta ao pareamento, o teclado cai no endereço do servidor.
@@ -2032,6 +2126,75 @@ mod testes {
             janela.read_with(&cx, |janela, _| assert!(aberta(janela).is_some(), "{caso}: a sessão devia continuar"));
             assert_eq!(sessao::carregar(cofre.as_ref()), Some(guardada), "{caso}: o cofre devia continuar com a sessão");
         }
+    }
+
+    #[gpui::test]
+    fn desparear_com_o_cofre_so_de_leitura_e_o_servidor_fora_do_ar_avisa_que_o_acesso_continua(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let guardada = sessao_sem_servidor();
+        let cofre = cofre_com(&guardada);
+        // O cofre ainda lê, mas recusa apagar e sobrescrever.
+        cofre.falhar_ao_apagar(true);
+        cofre.falhar_ao_gravar(true);
+        let (janela, mut cx) = abrir(&cofre, cx);
+        esperar(&mut cx, &janela, "sessão aberta sem servidor", |janela| aberta(janela).is_some_and(|sessao| sessao.aviso.is_some()));
+
+        clicar(&mut cx, "desparear");
+        janela.read_with(&cx, |janela, _| assert!(aberta(janela).is_none(), "a sessão local acaba de qualquer jeito"));
+        esperar(&mut cx, &janela, "a revogação sem resposta", |janela| {
+            despareamento(janela).is_some_and(|despareamento| despareamento.revogacao() == Revogacao::SemConfirmacao)
+        });
+        janela.read_with(&cx, |janela, _| {
+            let aviso = despareamento(janela).and_then(Despareamento::aviso).expect("aviso do despareamento");
+            assert!(aviso.starts_with("Este computador continua com acesso ao servidor"), "{aviso}");
+        });
+        assert!(na_tela(&mut cx, "aviso-de-despareamento"));
+        assert!(na_tela(&mut cx, "tentar-desparear"));
+
+        // O aviso diz a verdade: reaberto, o app volta à mesma sessão.
+        assert_eq!(sessao::carregar(cofre.as_ref()), Some(guardada.clone()));
+        let (reaberta, cx) = abrir(&cofre, &mut cx);
+        reaberta.read_with(&cx, |janela, _| {
+            assert_eq!(aberta(janela).map(|sessao| &sessao.credencial), Some(&guardada.credencial()));
+        });
+    }
+
+    #[gpui::test]
+    fn tentar_de_novo_termina_o_despareamento_que_o_servidor_nao_confirmou(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        // Um caminho que responde 502 a tudo até ser consertado; depois, aceita a revogação.
+        let consertado = Arc::new(AtomicBool::new(false));
+        let do_servidor = consertado.clone();
+        let falso = ServidorFalso::subir(move |_, pedido| {
+            if do_servidor.load(Ordering::SeqCst) && pedido.linha.starts_with("DELETE /v1/dispositivo ") {
+                RespostaFalsa::json(204, "")
+            } else {
+                RespostaFalsa::html(502)
+            }
+        });
+        let guardada = Sessao { servidor: falso.base.clone(), ..sessao_sem_servidor() };
+        let cofre = cofre_com(&guardada);
+        let (janela, mut cx) = abrir(&cofre, cx);
+        esperar(&mut cx, &janela, "sessão aberta com o caminho fora do ar", |janela| {
+            aberta(janela).is_some_and(|sessao| sessao.aviso.is_some())
+        });
+
+        clicar(&mut cx, "desparear");
+        assert_eq!(cofre.valor(), None, "o cofre se esvazia na hora");
+        esperar(&mut cx, &janela, "a revogação sem confirmação", |janela| {
+            despareamento(janela).is_some_and(|despareamento| despareamento.revogacao() == Revogacao::SemConfirmacao)
+        });
+        janela.read_with(&cx, |janela, _| {
+            let aviso = despareamento(janela).and_then(Despareamento::aviso).expect("aviso do despareamento");
+            assert!(aviso.contains("pode continuar valendo"), "{aviso}");
+        });
+
+        consertado.store(true, Ordering::SeqCst);
+        clicar(&mut cx, "tentar-desparear");
+        esperar(&mut cx, &janela, "o despareamento terminado", |janela| despareamento(janela).is_none());
+        assert!(!na_tela(&mut cx, "aviso-de-despareamento"));
+        let revogacoes = falso.pedidos().iter().filter(|pedido| pedido.linha.starts_with("DELETE /v1/dispositivo ")).count();
+        assert_eq!(revogacoes, 2, "uma revogação a cada tentativa");
     }
 
     #[gpui::test]
