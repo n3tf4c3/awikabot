@@ -7,7 +7,7 @@
 //! não conhecia; não tira nem troca nada.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::contrato::{Aprovacao, AprovacaoEstado, Bot, Mensagem};
 
@@ -151,16 +151,23 @@ pub enum Item<'a> {
 /// celular. Cada mensagem vem seguida das aprovações que surgiram nela, a mais antiga primeiro.
 /// O pedido pendente cuja mensagem o app ainda não tem fica no fim da conversa, à vista; o
 /// resolvido nessa situação não aparece, porque não haveria onde encaixá-lo.
+///
+/// As aprovações são agrupadas pela mensagem numa passagem só, antes de percorrer a conversa: a
+/// conta cresce com mensagens mais aprovações, não com o produto das duas.
 pub fn intercalar<'a>(mensagens: &'a [Mensagem], aprovacoes: &[&'a Aprovacao]) -> Vec<Item<'a>> {
     let mut da_mais_antiga: Vec<&'a Aprovacao> = aprovacoes.to_vec();
     da_mais_antiga.sort_by(|a, b| por_criacao(a, b));
+    let mut por_mensagem: HashMap<&'a str, Vec<&'a Aprovacao>> = HashMap::new();
+    for &aprovacao in &da_mais_antiga {
+        por_mensagem.entry(aprovacao.mensagem_id.as_str()).or_default().push(aprovacao);
+    }
 
     let mut itens = Vec::with_capacity(mensagens.len() + da_mais_antiga.len());
     for mensagem in mensagens {
         itens.push(Item::Mensagem(mensagem));
-        itens.extend(
-            da_mais_antiga.iter().filter(|aprovacao| aprovacao.mensagem_id == mensagem.id).map(|aprovacao| Item::Aprovacao(aprovacao)),
-        );
+        if let Some(da_mensagem) = por_mensagem.get(mensagem.id.as_str()) {
+            itens.extend(da_mensagem.iter().map(|&aprovacao| Item::Aprovacao(aprovacao)));
+        }
     }
     let conhecidas: HashSet<&str> = mensagens.iter().map(|mensagem| mensagem.id.as_str()).collect();
     itens.extend(
@@ -667,5 +674,58 @@ mod testes {
             na_mensagem(2, resolvida(1, Aprovada)),
         ]);
         assert_eq!(chaves(&intercalar(&mensagens, &estado.do_bot(BOT_A))), ["m1", "m2", "a1", "m3", "m4", "a3"]);
+    }
+
+    /// A regra anterior, que filtra as aprovações de novo para cada mensagem: a referência do
+    /// resultado, não do custo.
+    fn intercalar_mensagem_por_mensagem<'a>(mensagens: &'a [Mensagem], aprovacoes: &[&'a Aprovacao]) -> Vec<Item<'a>> {
+        let mut da_mais_antiga: Vec<&'a Aprovacao> = aprovacoes.to_vec();
+        da_mais_antiga.sort_by(|a, b| por_criacao(a, b));
+        let mut itens = Vec::new();
+        for mensagem in mensagens {
+            itens.push(Item::Mensagem(mensagem));
+            itens.extend(
+                da_mais_antiga.iter().filter(|aprovacao| aprovacao.mensagem_id == mensagem.id).map(|aprovacao| Item::Aprovacao(aprovacao)),
+            );
+        }
+        let conhecidas: HashSet<&str> = mensagens.iter().map(|mensagem| mensagem.id.as_str()).collect();
+        itens.extend(
+            da_mais_antiga
+                .iter()
+                .filter(|aprovacao| pendente(aprovacao) && !conhecidas.contains(aprovacao.mensagem_id.as_str()))
+                .map(|aprovacao| Item::Aprovacao(aprovacao)),
+        );
+        itens
+    }
+
+    #[test]
+    fn o_indice_por_mensagem_da_a_mesma_conversa_que_o_filtro_por_mensagem() {
+        // Uma conversa longa: várias aprovações por resposta, mensagens sem nenhuma, instantes
+        // repetidos (o id desempata), pedidos de mensagens que o app não tem, pendentes e
+        // resolvidos, e a entrada fora de ordem.
+        let mensagens: Vec<Mensagem> = (1..=200).map(|seq| mensagem(seq, MensagemEstado::Completa)).collect();
+        let estados = [Pendente, Aprovada, Negada, Expirada];
+        let aprovacoes: Vec<Aprovacao> = (0..600u64)
+            .map(|n| {
+                let estado = estados[(n % 4) as usize];
+                let base = if estado == Pendente { aprovacao(n) } else { resolvida(n, estado) };
+                let seq = (n * 7919) % 230 + 1;
+                Aprovacao { criada_em: n / 3, ..na_mensagem(seq, base) }
+            })
+            .collect();
+        let mut entrada: Vec<&Aprovacao> = aprovacoes.iter().collect();
+        entrada.reverse();
+        entrada.swap(10, 400);
+
+        let novo = intercalar(&mensagens, &entrada);
+        assert_eq!(novo, intercalar_mensagem_por_mensagem(&mensagens, &entrada));
+        // O cenário passa pelos dois casos do fim da conversa: pendentes de mensagens que o app
+        // não tem aparecem, e os resolvidos delas somem.
+        let desconhecida = |aprovacao: &Aprovacao| aprovacao.mensagem_id > id_mensagem(200);
+        assert!(novo.iter().any(|item| matches!(item, Item::Aprovacao(aprovacao) if desconhecida(aprovacao))));
+        let mostradas = novo.iter().filter(|item| matches!(item, Item::Aprovacao(_))).count();
+        let resolvidas_sem_lugar = aprovacoes.iter().filter(|aprovacao| desconhecida(aprovacao) && !pendente(aprovacao)).count();
+        assert!(resolvidas_sem_lugar > 0);
+        assert_eq!(mostradas, aprovacoes.len() - resolvidas_sem_lugar);
     }
 }

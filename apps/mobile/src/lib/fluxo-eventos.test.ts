@@ -82,6 +82,48 @@ function servidorFalso(planos: Plano[] = []) {
   return { buscar, tentativas };
 }
 
+/**
+ * Fluxo que entrega os pedaços que o teste manda e cuja leitura seguinte fica pendente para
+ * sempre, nem o cancelamento a termina: só a espera do próprio cliente pode desistir dela.
+ */
+function fluxoTravado() {
+  const sinais: AbortSignal[] = [];
+  const fila: Uint8Array[] = [];
+  const pendente: { entregar: ((leitura: Leitura) => void) | null } = { entregar: null };
+  const buscar: BuscarFluxo = (_url, pedido) => {
+    sinais.push(pedido.signal);
+    const read = (): Promise<Leitura> =>
+      new Promise((resolver) => {
+        const pedaco = fila.shift();
+        if (pedaco === undefined) pendente.entregar = resolver;
+        else resolver({ done: false, value: pedaco });
+      });
+    return Promise.resolve({ status: 200, body: { getReader: () => ({ read }) }, text: () => Promise.resolve('') });
+  };
+  const enviar = (pedaco: Uint8Array): void => {
+    const entregar = pendente.entregar;
+    pendente.entregar = null;
+    if (entregar) entregar({ done: false, value: pedaco });
+    else fila.push(pedaco);
+  };
+  return { buscar, sinais, enviar };
+}
+
+/**
+ * Os módulos do Node de que o teste precisa. O app não carrega os tipos do Node, e o teste roda
+ * no Node: os módulos vêm do próprio processo, com os tipos só do que é usado.
+ */
+const doNode = (globalThis as unknown as { process: { getBuiltinModule(nome: string): unknown } }).process;
+const { getEventListeners } = doNode.getBuiltinModule('node:events') as { getEventListeners(alvo: EventTarget, evento: string): unknown[] };
+const { setFlagsFromString } = doNode.getBuiltinModule('node:v8') as { setFlagsFromString(opcoes: string): void };
+const { runInNewContext } = doNode.getBuiltinModule('node:vm') as { runInNewContext(codigo: string): unknown };
+
+/** Coleta de lixo sob pedido, sem mudar a linha de comando do runner. */
+function coletorDeLixo(): () => void {
+  setFlagsFromString('--expose-gc');
+  return runInNewContext('gc') as () => void;
+}
+
 function quadro(evento: Evento, id?: string): string {
   return `${id === undefined ? '' : `id: ${id}\n`}event: evento\ndata: ${JSON.stringify(evento)}\n\n`;
 }
@@ -102,7 +144,7 @@ describe('iniciarFluxoEventos', () => {
   const conexoes: Conexao[] = [];
   const aoNaoAutenticado = vi.fn();
 
-  function iniciar(servidor: ReturnType<typeof servidorFalso>): FluxoEventos {
+  function iniciar(servidor: { buscar: BuscarFluxo }): FluxoEventos {
     fluxo = iniciarFluxoEventos({
       buscar: servidor.buscar,
       url: URL_EVENTOS,
@@ -696,6 +738,53 @@ describe('iniciarFluxoEventos', () => {
       await vi.advanceTimersByTimeAsync(60_000);
 
       expect(servidor.tentativas).toHaveLength(1);
+    });
+  });
+
+  describe('inscrições da espera', () => {
+    it('num fluxo longo, uma inscrição de cancelamento por vez, e os pedaços lidos podem ser coletados', async () => {
+      const coletar = coletorDeLixo();
+      const fonte = fluxoTravado();
+      iniciar(fonte);
+      await assentar();
+      const sinal = fonte.sinais[0];
+      if (!sinal) throw new Error('a conexão não abriu');
+
+      const lidos: WeakRef<Uint8Array>[] = [];
+      for (let i = 0; i < 50; i += 1) {
+        const pedaco = new TextEncoder().encode(PING);
+        lidos.push(new WeakRef(pedaco));
+        fonte.enviar(pedaco);
+        await assentar();
+        expect(getEventListeners(sinal, 'abort').length, `depois do pedaço ${i}`).toBeLessThanOrEqual(1);
+      }
+      expect(conexoes).toEqual(['conectada']);
+
+      await assentar();
+      coletar();
+      await assentar();
+      coletar();
+      const vivos = lidos.filter((lido) => lido.deref() !== undefined).length;
+      expect(vivos, 'pedaços já lidos que continuam na memória').toBeLessThanOrEqual(2);
+    });
+
+    it('o cancelamento com a leitura travada não deixa inscrição no sinal', async () => {
+      const fonte = fluxoTravado();
+      const iniciado = iniciar(fonte);
+      await assentar();
+      fonte.enviar(new TextEncoder().encode(PING));
+      await assentar();
+      const sinal = fonte.sinais[0];
+      if (!sinal) throw new Error('a conexão não abriu');
+      expect(getEventListeners(sinal, 'abort'), 'a leitura pendente').toHaveLength(1);
+
+      iniciado.parar();
+      await assentar();
+
+      expect(sinal.aborted).toBe(true);
+      expect(getEventListeners(sinal, 'abort'), 'depois do cancelamento').toHaveLength(0);
+      expect(fonte.sinais).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 });

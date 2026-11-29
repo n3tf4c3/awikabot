@@ -121,17 +121,33 @@ export function iniciarFluxoEventos(opcoes: OpcoesFluxoEventos): FluxoEventos {
     const minha = vez;
     const meu = new AbortController();
     controlador = meu;
-    const cancelado = semErroSolto(
-      new Promise<never>((_resolver, rejeitar) => {
-        meu.signal.addEventListener('abort', () => rejeitar(new Error('cancelado')));
-      }),
-    );
-    /** Espera por `promessa`, mas desiste assim que a conexão é cancelada. */
-    const aguardar = async <T>(promessa: Promise<T>): Promise<T> => {
-      const valor = await Promise.race([semErroSolto(promessa), cancelado]);
-      if (meu.signal.aborted) throw new Error('cancelado');
-      return valor;
-    };
+    /**
+     * Espera por `promessa`, mas desiste assim que a conexão é cancelada. Cada espera inscreve o
+     * próprio aviso de cancelamento e o tira quando acaba: uma promessa de cancelamento que durasse
+     * a conexão guardaria uma reação a cada leitura, e com ela o pedaço lido.
+     */
+    const aguardar = <T>(promessa: Promise<T>): Promise<T> =>
+      new Promise<T>((resolver, rejeitar) => {
+        const sinal = meu.signal;
+        const aoCancelar = (): void => rejeitar(new Error('cancelado'));
+        if (sinal.aborted) {
+          semErroSolto(promessa);
+          aoCancelar();
+          return;
+        }
+        sinal.addEventListener('abort', aoCancelar, { once: true });
+        promessa.then(
+          (valor) => {
+            sinal.removeEventListener('abort', aoCancelar);
+            if (sinal.aborted) aoCancelar();
+            else resolver(valor);
+          },
+          (erro: unknown) => {
+            sinal.removeEventListener('abort', aoCancelar);
+            rejeitar(erro);
+          },
+        );
+      });
     let vigia: ReturnType<typeof setTimeout> | null = null;
     const vigiar = (): void => {
       if (vigia !== null) clearTimeout(vigia);

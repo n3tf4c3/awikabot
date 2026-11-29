@@ -96,10 +96,15 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
   });
   app.notFound((c) => c.json({ erro: 'nao_encontrado' }, 404));
 
-  // A saúde passa pelo banco: "ok" quer dizer que o servidor atende e que o banco responde.
+  // A saúde passa pelo banco: "ok" quer dizer que o servidor atende e que o banco responde, com as
+  // tabelas do produto. A leitura de cada uma termina num banco vazio e falha se a tabela falta.
   app.get('/healthz', (c) => {
     try {
-      deps.banco.prepare('SELECT 1').get();
+      deps.banco
+        .prepare(
+          'SELECT (SELECT 1 FROM dispositivos LIMIT 1), (SELECT 1 FROM codigos_pareamento LIMIT 1), (SELECT 1 FROM bots LIMIT 1), (SELECT 1 FROM mensagens LIMIT 1), (SELECT 1 FROM aprovacoes LIMIT 1)',
+        )
+        .get();
     } catch {
       return c.json({ erro: 'banco_indisponivel' }, 503);
     }
