@@ -362,7 +362,9 @@ export function criarMotorAntigravity(opcoes: {
         pendentes.clear();
         if (corte !== null) {
           acrescentar(`${texto === '' ? '' : '\n\n'}[awikabot] Turno interrompido: ${corte}.`);
-          ok({ estado: 'falhou', texto, sessao });
+          // Como no Codex: o que agiu sem pedido pode ter ficado na conversa do Antigravity, e
+          // voltaria ao modelo no turno seguinte. A conversa não é retomada, e o bot recomeça.
+          ok({ estado: 'falhou', texto, sessao: null });
           return;
         }
         if (parado) {

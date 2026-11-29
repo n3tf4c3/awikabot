@@ -317,6 +317,19 @@ describe('motor do Antigravity', () => {
     expect(resultado.texto).toBe('[awikabot] Turno interrompido: o Antigravity usou uma ferramenta do tipo "execute" sem pedir aprovação.');
   });
 
+  it('o turno cortado não deixa a conversa para o turno seguinte, que começa uma nova', async () => {
+    // O corte numa conversa retomada: o que agiu sem pedido pode ter ficado nela.
+    const cortado = await turno('escapa', { sessao: 'sessao-antiga' });
+    expect(recebido(cortado.recebidas, 'session/resume')).toMatchObject({ sessionId: 'sessao-antiga' });
+    expect(cortado.resultado).toMatchObject({ estado: 'falhou', sessao: null });
+
+    // O turno seguinte recebe a sessão que o gestor gravou, e o Antigravity abre uma conversa nova.
+    const seguinte = await turno('eco oi', { sessao: cortado.resultado.sessao });
+    expect(recebido(seguinte.recebidas, 'session/resume')).toBeUndefined();
+    expect(recebido(seguinte.recebidas, 'session/new')).toBeDefined();
+    expect(seguinte.resultado).toMatchObject({ estado: 'completa', texto: 'oi' });
+  });
+
   it('a busca na web que o gancho nega não corta o turno', async () => {
     const { resultado } = await turno('busca');
     expect(resultado).toMatchObject({ estado: 'completa', texto: 'negado' });
@@ -325,6 +338,8 @@ describe('motor do Antigravity', () => {
   it('a busca na web que roda, sem o gancho, corta o turno', async () => {
     const { resultado } = await turno('busca-escapa');
     expect(resultado.estado).toBe('falhou');
+    // Nem a conversa aberta neste turno fica para o seguinte.
+    expect(resultado.sessao).toBeNull();
     expect(resultado.texto).toContain('uma ferramenta do tipo "search" sem pedir aprovação');
     expect(resultado.texto).not.toContain('achei');
   });
