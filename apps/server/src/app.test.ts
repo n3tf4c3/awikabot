@@ -23,6 +23,7 @@ import { GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco } from './banco';
 import { criarCodigo, LimitadorDeTentativas, revogar, VALIDADE_CODIGO_MS } from './dispositivos';
 import { Barramento } from './eventos';
+import type { Motor, PedidoMotor, ResultadoMotor } from './motor';
 import { criarMotorSimulado } from './motor-simulado';
 import { GestorDeTurnos } from './turnos';
 
@@ -38,6 +39,8 @@ function montar(
     intervaloPingMs?: number;
     motoresEmProva?: string[];
     filaDeEventos?: { itens: number; caracteres: number };
+    /** No lugar do motor simulado, para o teste decidir quando cada turno termina. */
+    motor?: Motor;
   } = {},
 ) {
   const banco = abrirBanco(':memory:');
@@ -45,7 +48,7 @@ function montar(
   const turnos = new GestorDeTurnos({
     banco,
     barramento,
-    motor: criarMotorSimulado({ atrasoMs: opcoes.atrasoMs ?? 1 }),
+    motor: opcoes.motor ?? criarMotorSimulado({ atrasoMs: opcoes.atrasoMs ?? 1 }),
     limite: opcoes.limite ?? 4,
     pastaDosBots: pastaTemporaria,
   });
@@ -458,6 +461,58 @@ describe('conversa (F3)', () => {
     const trechos = eventos.flatMap((evento) => (evento.tipo === 'texto' ? [evento.trecho] : []));
     expect(trechos.join('')).toBe('Você disse: olá mundo');
     for (const evento of eventos) EsquemaEvento.parse(evento);
+  });
+
+  it('começa o turno com a sessão e as instruções de quando o corpo do pedido termina de chegar', async () => {
+    // Um motor em que o teste decide quando o primeiro turno acaba; o segundo acaba na hora.
+    const pedidos: PedidoMotor[] = [];
+    let terminarOPrimeiro = (): void => {};
+    const motor: Motor = (pedido) => {
+      pedidos.push(pedido);
+      if (pedidos.length > 1) {
+        return { parar: () => {}, fim: Promise.resolve({ estado: 'completa', texto: 'segunda', sessao: pedido.sessao }) };
+      }
+      const fim = new Promise<ResultadoMotor>((ok) => {
+        terminarOPrimeiro = () => ok({ estado: 'completa', texto: 'primeira', sessao: 'sessao-do-primeiro-turno' });
+      });
+      return { parar: () => {}, fim };
+    };
+    ambiente = montar({ motor });
+    token = (await ambiente.parearAparelho()).token;
+    const botId = await criarBot();
+    expect((await ambiente.pedir(`/v1/bots/${botId}/turnos`, { token, corpo: { texto: 'primeira' } })).status).toBe(201);
+
+    // O segundo pedido chega com o corpo ainda a caminho, e a rota fica esperando por ele. Com o
+    // tamanho declarado, como os apps mandam, o limite do corpo não o lê antes da rota.
+    const bytes = new TextEncoder().encode(JSON.stringify({ texto: 'segunda' }));
+    let enviarOCorpo = (): void => {};
+    const corpo = new ReadableStream<Uint8Array>({
+      start(controle) {
+        enviarOCorpo = () => {
+          controle.enqueue(bytes);
+          controle.close();
+        };
+      },
+    });
+    const segundo = ambiente.app.request(`/v1/bots/${botId}/turnos`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': String(bytes.length), authorization: `Bearer ${token}` },
+      body: corpo,
+      duplex: 'half',
+    } as RequestInit);
+    await new Promise((ok) => setImmediate(ok));
+
+    // Enquanto isso, o primeiro turno termina e grava a sessão do motor, e outro aparelho troca as instruções.
+    terminarOPrimeiro();
+    await ambiente.esperarFimDoTurno(botId);
+    const editado = await ambiente.pedir(`/v1/bots/${botId}`, { metodo: 'PATCH', token, corpo: { instrucoes: 'Responda em inglês.' } });
+    expect(editado.status).toBe(200);
+
+    enviarOCorpo();
+    expect((await segundo).status).toBe(201);
+    expect(pedidos).toHaveLength(2);
+    expect(pedidos[1]).toMatchObject({ texto: 'segunda', sessao: 'sessao-do-primeiro-turno', instrucoes: 'Responda em inglês.' });
+    await ambiente.esperarFimDoTurno(botId);
   });
 
   it('recusa um segundo turno no mesmo bot enquanto o primeiro roda', async () => {
