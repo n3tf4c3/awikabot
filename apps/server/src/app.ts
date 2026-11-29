@@ -151,12 +151,15 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
   app.put('/v1/dispositivo/aviso', async (c) => {
     const corpo = await lerCorpo(c, EsquemaAvisoDoDispositivo);
     if ('resposta' in corpo) return corpo.resposta;
-    gravarEnderecoDeAviso(deps.banco, c.get('dispositivo').id, corpo.dados.endereco);
+    // O aparelho pode ter sido revogado enquanto o corpo chegava: a gravação confere de novo e recusa.
+    if (!gravarEnderecoDeAviso(deps.banco, c.get('dispositivo').id, corpo.dados.endereco)) {
+      return c.json({ erro: 'nao_autenticado' }, 401);
+    }
     return c.body(null, 204);
   });
 
   app.delete('/v1/dispositivo/aviso', (c) => {
-    gravarEnderecoDeAviso(deps.banco, c.get('dispositivo').id, null);
+    if (!gravarEnderecoDeAviso(deps.banco, c.get('dispositivo').id, null)) return c.json({ erro: 'nao_autenticado' }, 401);
     return c.body(null, 204);
   });
 

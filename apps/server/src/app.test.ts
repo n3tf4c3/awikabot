@@ -21,7 +21,7 @@ import {
 import { criarApp } from './app';
 import { GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco } from './banco';
-import { criarCodigo, LimitadorDeTentativas, revogar, VALIDADE_CODIGO_MS } from './dispositivos';
+import { criarCodigo, enderecosDeAviso, LimitadorDeTentativas, revogar, VALIDADE_CODIGO_MS } from './dispositivos';
 import { Barramento } from './eventos';
 import type { Motor, PedidoMotor, ResultadoMotor } from './motor';
 import { criarMotorSimulado } from './motor-simulado';
@@ -792,5 +792,41 @@ describe('fluxo de eventos pela rede', () => {
       servidor.closeAllConnections();
       await new Promise<void>((fim) => servidor.close(() => fim()));
     }
+  });
+});
+
+describe('endereço de aviso push', () => {
+  it('a gravação que chega depois de o aparelho ser revogado é recusada e não tira o endereço do pareamento novo', async () => {
+    const endereco = 'ExponentPushToken[atrasadoatrasadoatras]';
+    const antigo = await ambiente.parearAparelho('Celular');
+    // O pedido do pareamento antigo passa pela autenticação e fica esperando o corpo.
+    const bytes = new TextEncoder().encode(JSON.stringify({ endereco }));
+    let enviarOCorpo = (): void => {};
+    const corpo = new ReadableStream<Uint8Array>({
+      start(controle) {
+        enviarOCorpo = () => {
+          controle.enqueue(bytes);
+          controle.close();
+        };
+      },
+    });
+    const atrasado = ambiente.app.request('/v1/dispositivo/aviso', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'content-length': String(bytes.length), authorization: `Bearer ${antigo.token}` },
+      body: corpo,
+      duplex: 'half',
+    } as RequestInit);
+    await new Promise((ok) => setImmediate(ok));
+
+    // Enquanto isso, o celular é despareado, pareia de novo e deixa o mesmo endereço.
+    revogar(ambiente.banco, antigo.dispositivo.id);
+    const novo = await ambiente.parearAparelho('Celular, de novo');
+    expect((await ambiente.pedir('/v1/dispositivo/aviso', { metodo: 'PUT', token: novo.token, corpo: { endereco } })).status).toBe(204);
+
+    enviarOCorpo();
+    const resposta = await atrasado;
+    expect(resposta.status).toBe(401);
+    expect(await erroDe(resposta)).toBe('nao_autenticado');
+    expect(enderecosDeAviso(ambiente.banco)).toEqual([{ dispositivoId: novo.dispositivo.id, endereco }]);
   });
 });
