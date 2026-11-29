@@ -16,8 +16,9 @@ use awikabot_cliente::catalogo::{
     texto_ao_escolher_outro, trocar_motor,
 };
 use awikabot_cliente::contrato::{
-    Aprovacao, AprovacaoEstado, Bot, Catalogo, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, ListaBots, ListaMensagens, Mensagem,
-    MensagemEstado, MensagemPapel, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno, VERSAO_PROTOCOLO, limites,
+    Aprovacao, AprovacaoEstado, Bot, Catalogo, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, ListaAprovacoes, ListaBots,
+    ListaMensagens, Mensagem, MensagemEstado, MensagemPapel, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno,
+    VERSAO_PROTOCOLO, limites,
 };
 use awikabot_cliente::conversa::{Conversa, Efeito, TurnosTerminados};
 use awikabot_cliente::despareamento::Despareamento;
@@ -26,6 +27,7 @@ use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
 use awikabot_cliente::formulario_bot::{CamposBot, ErrosBot, campos_do_bot, edicao_do_bot, validar_bot};
 use awikabot_cliente::lista_de_bots::ListaDeBots;
 use awikabot_cliente::rascunho::{Envio, Rascunhos};
+use awikabot_cliente::recarga::{Carga, Recarga};
 use awikabot_cliente::sessao::{self, Cofre, Sessao};
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -150,6 +152,12 @@ struct SessaoAberta {
     /// Os pedidos de aprovação de todos os bots: os pendentes, os resolvidos nesta execução e os
     /// já resolvidos que vieram com a página de cada conversa.
     aprovacoes: Aprovacoes,
+    /// A busca dos pendentes: o pedido que já esperava antes de o app conectar só chega por ela.
+    /// Se falha, tenta de novo sozinha, e a tela avisa enquanto isso.
+    carga_de_aprovacoes: Carga,
+    recarga_de_aprovacoes: Recarga,
+    /// A tentativa marcada. Sai de cena com a sessão, e um pedido novo a troca.
+    _espera_de_aprovacoes: Option<Task<()>>,
     /// Pedidos cuja decisão já saiu daqui e ainda não voltou do servidor.
     decidindo: HashSet<String>,
     /// O foco dos botões dos cartões pendentes que estão na tela, pelo id do pedido.
@@ -397,6 +405,9 @@ impl Janela {
             terminados: TurnosTerminados::default(),
             rascunhos: Rascunhos::default(),
             aprovacoes: Aprovacoes::default(),
+            carga_de_aprovacoes: Carga::default(),
+            recarga_de_aprovacoes: Recarga::default(),
+            _espera_de_aprovacoes: None,
             decidindo: HashSet::new(),
             foco_dos_cartoes: HashMap::new(),
             parando: false,
@@ -755,25 +766,79 @@ impl Janela {
 
     // --- Aprovações ---------------------------------------------------------------
 
-    /// Busca os pedidos pendentes. Se um evento de aprovação chegar durante a busca, a lista pode
-    /// ser mais velha que ele: ela só acrescenta o que faltava, e a busca é refeita.
+    /// Busca os pedidos pendentes, numa rodada nova que desliga a tentativa marcada. Se a busca
+    /// falha, tenta de novo sozinha, com espera crescente, até dar certo ou a sessão acabar.
     fn carregar_aprovacoes(&mut self, credencial: &Credencial, cx: &mut Context<Self>) {
+        let Some(sessao) = self.sessao_de(credencial) else { return };
+        let rodada = sessao.recarga_de_aprovacoes.pedir();
+        sessao._espera_de_aprovacoes = None;
+        self.buscar_aprovacoes(credencial, rodada, cx);
+    }
+
+    /// Se um evento de aprovação chegar durante a busca, a lista pode ser mais velha que ele: ela só
+    /// acrescenta o que faltava, e a busca é refeita.
+    fn buscar_aprovacoes(&mut self, credencial: &Credencial, rodada: u64, cx: &mut Context<Self>) {
         let Some(sessao) = self.sessao_de(credencial) else { return };
         let revisao = sessao.aprovacoes.revisao();
         let (do_pedido, da_resposta) = (credencial.clone(), credencial.clone());
         self.em_segundo_plano(
             cx,
             move |api| api.listar_aprovacoes(&do_pedido),
-            move |janela, resposta, cx| {
-                let Some(lista) = janela.conferir(&da_resposta, resposta, cx) else { return };
-                let Some(sessao) = janela.sessao_de(&da_resposta) else { return };
-                let em_dia = sessao.aprovacoes.aplicar_pendentes(lista.aprovacoes, revisao);
-                cx.notify();
-                if !em_dia {
-                    janela.carregar_aprovacoes(&da_resposta, cx);
-                }
-            },
+            move |janela, resposta, cx| janela.ao_buscar_aprovacoes(&da_resposta, rodada, revisao, resposta, cx),
         );
+    }
+
+    fn ao_buscar_aprovacoes(
+        &mut self,
+        credencial: &Credencial,
+        rodada: u64,
+        revisao: u64,
+        resposta: Result<ListaAprovacoes, ErroApi>,
+        cx: &mut Context<Self>,
+    ) {
+        let lista = match resposta {
+            Ok(lista) => lista,
+            // A recusa do token segue o caminho de todos os pedidos: desfaz o pareamento.
+            Err(ErroApi::NaoAutenticado) => {
+                self.conferir::<ListaAprovacoes>(credencial, Err(ErroApi::NaoAutenticado), cx);
+                return;
+            }
+            Err(_) => {
+                let Some(sessao) = self.sessao_de(credencial) else { return };
+                // A falha de uma rodada que já não vale não marca tentativa nenhuma.
+                let Some(espera) = sessao.recarga_de_aprovacoes.ao_falhar(rodada) else { return };
+                sessao.carga_de_aprovacoes = Carga::Falhou;
+                let da_espera = credencial.clone();
+                sessao._espera_de_aprovacoes = Some(cx.spawn(async move |janela, cx| {
+                    cx.background_executor().timer(espera).await;
+                    janela.update(cx, |janela, cx| janela.tentar_aprovacoes_de_novo(&da_espera, rodada, cx)).ok();
+                }));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(sessao) = self.sessao_de(credencial) else { return };
+        sessao.carga_de_aprovacoes = Carga::Pronta;
+        let em_dia = sessao.aprovacoes.aplicar_pendentes(lista.aprovacoes, revisao);
+        cx.notify();
+        if !em_dia {
+            self.carregar_aprovacoes(credencial, cx);
+        }
+    }
+
+    /// "Buscar pedidos de novo": uma rodada nova, na hora, sem esperar a tentativa marcada.
+    fn buscar_pedidos_agora(&mut self, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &self.tela else { return };
+        let credencial = sessao.credencial.clone();
+        self.carregar_aprovacoes(&credencial, cx);
+    }
+
+    /// A tentativa marcada depois de uma falha. Só sai se a rodada dela ainda for a atual.
+    fn tentar_aprovacoes_de_novo(&mut self, credencial: &Credencial, rodada: u64, cx: &mut Context<Self>) {
+        let Some(sessao) = self.sessao_de(credencial) else { return };
+        if sessao.recarga_de_aprovacoes.vale(rodada) {
+            self.buscar_aprovacoes(credencial, rodada, cx);
+        }
     }
 
     /// Aprova ou nega um pedido. A decisão só vale quando o servidor responde.
@@ -1563,6 +1628,27 @@ impl Janela {
             )
         });
         let aviso = sessao.aviso.clone().map(|texto| div().px_4().pb_2().text_color(tema::estado_de_aviso()).child(texto));
+        // A busca dos pendentes falhou e tenta de novo sozinha; enquanto isso, a pessoa sabe e pode pedir já.
+        let sem_pedidos = (sessao.carga_de_aprovacoes == Carga::Falhou).then(|| {
+            div()
+                .px_4()
+                .pb_2()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(tema::estado_de_aviso())
+                        .debug_selector(|| "pedidos-sem-conferir".into())
+                        .child("Não foi possível buscar os pedidos de aprovação. Pode haver um pedido esperando por você."),
+                )
+                .child(
+                    botao("buscar-pedidos", "Buscar pedidos de novo", false)
+                        .debug_selector(|| "buscar-pedidos".into())
+                        .on_click(cx.listener(|janela, _, _, cx| janela.buscar_pedidos_agora(cx))),
+                )
+        });
         let acao = if respondendo(bot, &sessao.conversa) {
             botao("parar", if sessao.parando { "Parando…" } else { "Parar" }, false)
                 .debug_selector(|| "parar".into())
@@ -1617,6 +1703,7 @@ impl Janela {
                     .children(anteriores)
                     .children(itens),
             )
+            .children(sem_pedidos)
             .children(aviso)
             .child(
                 div()
@@ -1816,6 +1903,7 @@ mod testes {
     //! o que se digita, as teclas e os cliques passam pelo mesmo caminho de uma pessoa usando o
     //! app. O cofre é o de memória; o do sistema tem teste próprio em `cofre_do_sistema.rs`.
 
+    use std::sync::atomic::AtomicUsize;
     use std::time::{Duration, Instant};
 
     use awikabot_cliente::contrato::{BotEdicao, BotEntrada};
@@ -2523,6 +2611,97 @@ mod testes {
     }
 
     // --- Cartões de aprovação -----------------------------------------------------
+
+    const BOT_COM_PEDIDO: &str = "botbotbotbotbot1";
+
+    /// Um servidor em que o fluxo de eventos abre e fica aberto, sem contar nada do pedido, e em que
+    /// as primeiras `quedas` buscas dos pendentes caem no caminho; as seguintes trazem um pedido
+    /// que já esperava antes de o app conectar. Devolve também quantas buscas dos pendentes chegaram.
+    fn servidor_com_pedido_que_ja_esperava(quedas: usize) -> (ServidorFalso, Arc<AtomicUsize>) {
+        let bot = format!(
+            r#"{{"id":"{BOT_COM_PEDIDO}","nome":"Vigia","instrucoes":"","modelo":null,"motor":"claude-code","esforco":null,"criadoEm":1,"atualizadoEm":1,"turnoAtivo":true}}"#
+        );
+        let pedido = format!(
+            r#"{{"id":"pedidopedido0001","botId":"{BOT_COM_PEDIDO}","mensagemId":"mensagemmensag01","ferramenta":"Bash","resumo":"echo oi","estado":"pendente","criadaEm":1,"resolvidaEm":null}}"#
+        );
+        let buscas = Arc::new(AtomicUsize::new(0));
+        let do_servidor = buscas.clone();
+        let falso = ServidorFalso::subir(move |_, recebido| {
+            let caminho = recebido.linha.split(' ').nth(1).unwrap_or_default();
+            if caminho.starts_with("/v1/eventos") {
+                return RespostaFalsa::fluxo("id: p-1\nevent: ping\ndata: \n\n").segurando(Duration::from_secs(30));
+            }
+            if caminho == "/v1/aprovacoes" {
+                return if do_servidor.fetch_add(1, Ordering::SeqCst) < quedas {
+                    RespostaFalsa::html(502)
+                } else {
+                    RespostaFalsa::json(200, &format!(r#"{{"aprovacoes":[{pedido}]}}"#))
+                };
+            }
+            if caminho == "/v1/bots" {
+                return RespostaFalsa::json(200, &format!(r#"{{"bots":[{bot}]}}"#));
+            }
+            if caminho.starts_with(&format!("/v1/bots/{BOT_COM_PEDIDO}/mensagens")) {
+                return RespostaFalsa::json(200, r#"{"mensagens":[],"temMais":false}"#);
+            }
+            RespostaFalsa::json(404, r#"{"erro":"nao_encontrado"}"#)
+        });
+        (falso, buscas)
+    }
+
+    /// Abre a janela no servidor falso e espera as duas primeiras buscas dos pendentes caírem: a da
+    /// abertura e a do primeiro contato do fluxo de eventos, com a nova tentativa marcada.
+    fn abrir_com_duas_buscas_caidas(
+        falso: &ServidorFalso,
+        buscas: &Arc<AtomicUsize>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Janela>, VisualTestContext) {
+        let guardada = Sessao { servidor: falso.base.clone(), ..sessao_sem_servidor() };
+        let (janela, mut cx) = abrir(&cofre_com(&guardada), cx);
+        let contadas = buscas.clone();
+        esperar(&mut cx, &janela, "as duas buscas caídas, com a nova tentativa marcada", move |janela| {
+            aberta(janela).is_some_and(|sessao| {
+                sessao.conexao == Some(Conexao::Conectada)
+                    && sessao.carga_de_aprovacoes == Carga::Falhou
+                    && sessao._espera_de_aprovacoes.is_some()
+                    && contadas.load(Ordering::SeqCst) == 2
+            })
+        });
+        assert!(na_tela(&mut cx, "pedidos-sem-conferir"));
+        assert!(!na_tela(&mut cx, "aprovar"));
+        (janela, cx)
+    }
+
+    fn com_o_cartao_do_pedido(janela: &Janela) -> bool {
+        aberta(janela).is_some_and(|sessao| sessao.carga_de_aprovacoes == Carga::Pronta && sessao.aprovacoes.tem_pendente(BOT_COM_PEDIDO))
+    }
+
+    #[gpui::test]
+    fn o_pedido_que_ja_esperava_aparece_quando_a_busca_volta_sozinha_depois_de_cair_duas_vezes(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (falso, buscas) = servidor_com_pedido_que_ja_esperava(2);
+        let (janela, mut cx) = abrir_com_duas_buscas_caidas(&falso, &buscas, cx);
+
+        // A tentativa marcada sai sozinha, com o fluxo de eventos aberto e sem reabrir o app.
+        cx.executor().advance_clock(Duration::from_secs(30));
+        esperar(&mut cx, &janela, "o cartão do pedido que já esperava", com_o_cartao_do_pedido);
+        assert!(na_tela(&mut cx, "aprovar"));
+        assert!(!na_tela(&mut cx, "pedidos-sem-conferir"));
+        assert_eq!(buscas.load(Ordering::SeqCst), 3);
+    }
+
+    #[gpui::test]
+    fn buscar_pedidos_de_novo_traz_o_cartao_na_hora(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (falso, buscas) = servidor_com_pedido_que_ja_esperava(2);
+        let (janela, mut cx) = abrir_com_duas_buscas_caidas(&falso, &buscas, cx);
+
+        // Sem o relógio andar: o botão pede a lista na hora.
+        clicar(&mut cx, "buscar-pedidos");
+        esperar(&mut cx, &janela, "o cartão do pedido que já esperava", com_o_cartao_do_pedido);
+        assert!(na_tela(&mut cx, "aprovar"));
+        assert_eq!(buscas.load(Ordering::SeqCst), 3);
+    }
 
     #[gpui::test]
     fn o_cartao_aprova_pelo_botao_e_o_bot_segue(cx: &mut TestAppContext) {
