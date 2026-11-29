@@ -217,10 +217,12 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
   });
 
   app.post('/v1/bots/:id/turnos', async (c) => {
-    const bot = obterBot(deps.banco, c.req.param('id'));
-    if (!bot) return c.json({ erro: 'nao_encontrado' }, 404);
     const corpo = await lerCorpo(c, EsquemaPedidoTurno);
     if ('resposta' in corpo) return corpo.resposta;
+    // O bot é lido depois do corpo, no mesmo trecho síncrono que começa o turno: enquanto o corpo
+    // chegava, o turno anterior pode ter gravado a sessão do motor, e outro aparelho, editado o bot.
+    const bot = obterBot(deps.banco, c.req.param('id'));
+    if (!bot) return c.json({ erro: 'nao_encontrado' }, 404);
     const inicio = deps.turnos.iniciar(bot, corpo.dados.texto);
     if (!inicio.ok) {
       // O servidor saindo é indisponibilidade, não erro do pedido: o app tenta de novo depois.
