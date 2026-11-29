@@ -1,14 +1,17 @@
-// Um `claude` de mentira, para os testes do juiz no driver do Claude Code (`juiz.test.ts`). Só faz
-// o turno de decisão, como o Claude Code 2.1.330 fez na prova da etapa 7: com `--json-schema`, a
-// resposta sai pela ferramenta `StructuredOutput`, que passa antes pelo gancho; negada, o turno
-// termina sem erro e sem `structured_output`. Não fala com modelo nenhum.
+// Um `claude` de mentira, para os testes do driver do Claude Code (`juiz.test.ts` e
+// `motor-claude-code.test.ts`). Faz o turno de decisão, como o Claude Code 2.1.330 fez na prova da
+// etapa 7: com `--json-schema`, a resposta sai pela ferramenta `StructuredOutput`, que passa antes
+// pelo gancho; negada, o turno termina sem erro e sem `structured_output`. Não fala com modelo nenhum.
 //
 // CLAUDE_DE_MENTIRA_RESPOSTA  o JSON que vai em `structured_output` (padrão: uma resposta de afirmação)
 // CLAUDE_DE_MENTIRA_ATRASO_MS espera antes de responder
 // CLAUDE_DE_MENTIRA_REGISTRO  arquivo onde grava as opções recebidas e a entrada padrão
+// CLAUDE_DE_MENTIRA_TEIMOSO   ignora o pedido de parada: abre um processo que herda a saída dele,
+//                             manda um trecho de texto e não sai mais. O registro leva os dois pids.
 //
 // O gancho é chamado como o gancho gerenciado da imagem chamaria: pela porta e pelo token que o
 // driver põe no ambiente. Sem eles, nega, como o gancho de verdade.
+import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 
 const escrever = (evento: Record<string, unknown>): void => {
@@ -42,7 +45,16 @@ const comEsquema = argv.some((opcao) => opcao.startsWith('--json-schema='));
 escrever({ type: 'system', subtype: 'init', session_id: sessao, tools: comEsquema ? ['StructuredOutput'] : ['Bash', 'Read'] });
 await new Promise((ok) => setTimeout(ok, Number(process.env.CLAUDE_DE_MENTIRA_ATRASO_MS ?? 0)));
 
-if (!comEsquema) {
+if (process.env.CLAUDE_DE_MENTIRA_TEIMOSO) {
+  // Como um comando que o motor abriu e ficou rodando: herda a saída e a mantém aberta.
+  const neto = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'] });
+  process.on('SIGTERM', () => {});
+  if (process.env.CLAUDE_DE_MENTIRA_REGISTRO) {
+    writeFileSync(process.env.CLAUDE_DE_MENTIRA_REGISTRO, JSON.stringify({ argv, entrada, claude: process.pid, neto: neto.pid }));
+  }
+  escrever({ type: 'stream_event', session_id: sessao, event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'até aqui' } } });
+  setInterval(() => {}, 1000);
+} else if (!comEsquema) {
   escrever({ type: 'result', subtype: 'success', is_error: false, result: 'sem esquema', session_id: sessao });
 } else {
   const resposta: unknown = JSON.parse(process.env.CLAUDE_DE_MENTIRA_RESPOSTA ?? '{"resposta":false,"motivo":"2 + 2 = 4"}');
