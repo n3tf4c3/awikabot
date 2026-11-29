@@ -4,9 +4,9 @@ import * as Notifications from 'expo-notifications';
 import { AndroidImportance } from 'expo-notifications';
 import { router } from 'expo-router';
 import { useEffect, useRef } from 'react';
-import { AppState, Platform } from 'react-native';
+import { Alert, AppState, Platform } from 'react-native';
 
-import { botDoAviso, prepararAviso, type Permissao, type RecursosDoAviso } from '@/lib/aviso-push';
+import { botDoAviso, destinoDoAviso, prepararAviso, type Permissao, type RecursosDoAviso } from '@/lib/aviso-push';
 import { criarRecarga } from '@/lib/recarga';
 import type { Sessao } from '@/lib/sessao';
 import { api } from '@/servicos';
@@ -91,7 +91,29 @@ export function useAvisoPush(sessao: Sessao | null): void {
     const id = resposta.notification.request.identifier;
     if (tratada.current === id) return;
     tratada.current = id;
-    const botId = botDoAviso(resposta.notification.request.content.data);
-    if (botId !== null) router.push({ pathname: '/bots/[id]', params: { id: botId } });
+    const dados = resposta.notification.request.content.data;
+    const botId = botDoAviso(dados);
+    if (botId === null) return;
+    const abrir = (alvo: string): void => router.push({ pathname: '/bots/[id]', params: { id: alvo } });
+    // O aviso pode ser de outro servidor, pareado antes desta sessão: só abre a conversa de um bot
+    // que esta sessão conhece. Sem a lista, abre como antes, e a conversa mostra o erro. Trocada a
+    // sessão no meio da busca, o resultado não vale mais.
+    let valida = true;
+    api.listarBots().then(
+      ({ bots }) => {
+        if (!valida) return;
+        const destino = destinoDoAviso(dados, bots.map((bot) => bot.id));
+        if (destino.tipo === 'abrir') abrir(destino.botId);
+        else if (destino.tipo === 'indisponivel') {
+          Alert.alert('Conversa indisponível', 'Este aviso é de uma conversa que não está no servidor pareado agora.');
+        }
+      },
+      () => {
+        if (valida) abrir(botId);
+      },
+    );
+    return () => {
+      valida = false;
+    };
   }, [sessao, resposta]);
 }

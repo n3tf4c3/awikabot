@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { botDoAviso, prepararAviso, type Permissao, type RecursosDoAviso } from './aviso-push';
+import { botDoAviso, destinoDoAviso, prepararAviso, type Permissao, type RecursosDoAviso } from './aviso-push';
 
 const ENDERECO = 'ExponentPushToken[aaaaaaaaaaaaaaaaaaaaaa]';
 
@@ -107,5 +107,23 @@ describe('botDoAviso', () => {
     ['um bot que não é texto', { botId: 12345678 }],
   ])('%s: não abre conversa nenhuma', (_caso, dados) => {
     expect(botDoAviso(dados)).toBeNull();
+  });
+});
+
+describe('destinoDoAviso', () => {
+  const BOT = 'abcdefgh12345678';
+
+  it('abre a conversa do bot que a sessão atual conhece', () => {
+    expect(destinoDoAviso({ botId: BOT }, ['outroboto0000001', BOT])).toEqual({ tipo: 'abrir', botId: BOT });
+  });
+
+  it('o aviso de um bot que a sessão atual não conhece, como o de outro servidor, não abre nada e avisa', () => {
+    expect(destinoDoAviso({ botId: BOT }, ['outroboto0000001'])).toEqual({ tipo: 'indisponivel' });
+    expect(destinoDoAviso({ botId: BOT }, [])).toEqual({ tipo: 'indisponivel' });
+  });
+
+  it('o que não é aviso do awikabot é ignorado', () => {
+    expect(destinoDoAviso({ botId: '../parear' }, [BOT])).toEqual({ tipo: 'ignorar' });
+    expect(destinoDoAviso(undefined, [BOT])).toEqual({ tipo: 'ignorar' });
   });
 });
