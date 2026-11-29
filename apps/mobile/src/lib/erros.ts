@@ -25,6 +25,11 @@ export const CODIGOS_DO_APP = {
   erroHttp: 'erro_http',
   /** 401 sem o corpo do contrato: quem respondeu foi um proxy, um túnel ou uma página de login. */
   recusaNoCaminho: 'recusa_no_caminho',
+  /**
+   * O envio de uma mensagem estourou o prazo: o servidor pode ter criado o turno ou não, e nada na
+   * conversa diz de qual aparelho veio uma mensagem. O rascunho fica, e a pessoa confere.
+   */
+  envioSemConfirmacao: 'envio_sem_confirmacao',
 } as const;
 
 /** O código de erro de um corpo no formato do contrato (`EsquemaErro`), ou `null` se o corpo é outra coisa. */
@@ -64,6 +69,8 @@ const MENSAGENS: Readonly<Record<string, string>> = {
     'O servidor respondeu de um jeito que este app não entende. Confira se o app e o servidor estão na mesma versão.',
   [CODIGOS_DO_APP.recusaNoCaminho]:
     'O acesso foi recusado antes de chegar ao servidor awikabot. Confira o endereço e o túnel ou proxy no caminho.',
+  [CODIGOS_DO_APP.envioSemConfirmacao]:
+    'O servidor demorou demais e não deu para confirmar se a mensagem chegou. Confira a conversa antes de mandar de novo.',
 };
 
 /** Texto de tela para um código de erro. Código desconhecido vira uma frase genérica com o status. */

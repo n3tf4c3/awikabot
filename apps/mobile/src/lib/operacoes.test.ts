@@ -399,56 +399,37 @@ describe('enviar', () => {
     const demorou = (): Promise<never> => Promise.reject(new ErroApi('tempo_esgotado', null));
     const usuario: Mensagem = { ...msg(3), texto: 'oi' };
 
-    it('busca a conversa; se o servidor criou o turno, ele aparece e o envio conta como feito', async () => {
+    it('busca a conversa e mostra o turno criado, mas a mensagem igual não confirma o envio: pode ser de outro aparelho', async () => {
       const listarMensagens = vi.fn(async () => ({
         mensagens: [...faixa(1, 2), usuario, msg(4, 'em_andamento')],
         temMais: false,
       }));
       const { armazem, operacoes } = comConversa({ enviarTurno: demorou, listarMensagens });
 
-      await expect(operacoes.enviar(BOT, ' oi ')).resolves.toBeUndefined();
+      // Sem confirmação, o envio falha, e a tela deixa o texto no campo.
+      await expect(operacoes.enviar(BOT, ' oi ')).rejects.toMatchObject({ codigo: 'envio_sem_confirmacao' });
 
       expect(listarMensagens).toHaveBeenCalledTimes(1);
+      // A conversa fica em dia, para a pessoa ver o que chegou.
       expect(seqsDe(armazem)).toEqual([1, 2, 3, 4]);
     });
 
-    it('se o servidor não criou o turno, devolve o erro da demora', async () => {
+    it('sem mensagem nova na conversa, também não confirma: o pedido ainda pode estar a caminho', async () => {
       const listarMensagens = vi.fn(async () => ({ mensagens: faixa(1, 2), temMais: false }));
       const { armazem, operacoes } = comConversa({ enviarTurno: demorou, listarMensagens });
 
-      await expect(operacoes.enviar(BOT, 'oi')).rejects.toMatchObject({ codigo: 'tempo_esgotado' });
+      await expect(operacoes.enviar(BOT, 'oi')).rejects.toMatchObject({ codigo: 'envio_sem_confirmacao' });
 
       expect(listarMensagens).toHaveBeenCalledTimes(1);
       expect(seqsDe(armazem)).toEqual([1, 2]);
     });
 
-    it('mensagem igual que já estava na conversa antes do envio não conta como turno criado', async () => {
-      const montado = comConversa({ enviarTurno: demorou });
-      const antiga = { mensagens: [...faixa(1, 2), usuario, msg(4)], temMais: false };
-      montado.armazem.despachar({ tipo: 'pagina_recente', botId: BOT, pagina: antiga });
-      const operacoes = criarOperacoes({ ...montado.api, listarMensagens: async () => antiga }, montado.armazem);
-
-      await expect(operacoes.enviar(BOT, 'oi')).rejects.toMatchObject({ codigo: 'tempo_esgotado' });
-    });
-
-    it('mensagem nova de texto diferente não conta como o turno enviado', async () => {
-      const listarMensagens = vi.fn(async () => ({
-        mensagens: [...faixa(1, 2), { ...usuario, texto: 'outra coisa' }, msg(4, 'em_andamento')],
-        temMais: false,
-      }));
-      const { armazem, operacoes } = comConversa({ enviarTurno: demorou, listarMensagens });
-
-      await expect(operacoes.enviar(BOT, 'oi')).rejects.toMatchObject({ codigo: 'tempo_esgotado' });
-      // A conversa fica em dia mesmo assim.
-      expect(seqsDe(armazem)).toEqual([1, 2, 3, 4]);
-    });
-
-    it('se a busca também falha, devolve o erro da demora', async () => {
+    it('se a busca também falha, o envio continua sem confirmação', async () => {
       const { operacoes } = comConversa({
         enviarTurno: demorou,
         listarMensagens: () => Promise.reject(new ErroApi('rede', null)),
       });
-      await expect(operacoes.enviar(BOT, 'oi')).rejects.toMatchObject({ codigo: 'tempo_esgotado' });
+      await expect(operacoes.enviar(BOT, 'oi')).rejects.toMatchObject({ codigo: 'envio_sem_confirmacao' });
     });
   });
 });

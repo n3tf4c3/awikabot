@@ -126,12 +126,6 @@ export function criarOperacoes(api: Api, armazem: ArmazemDados): Operacoes {
     return carga;
   }
 
-  /** `seq` da mensagem mais nova que o app tem do bot; 0 se não tem nenhuma. */
-  function ultimoSeq(botId: string): number {
-    const mensagens = armazem.estado().conversas[botId]?.mensagens ?? [];
-    return mensagens[mensagens.length - 1]?.seq ?? 0;
-  }
-
   return {
     carregarBots,
     carregarConversa,
@@ -167,7 +161,6 @@ export function criarOperacoes(api: Api, armazem: ArmazemDados): Operacoes {
     async enviar(botId, texto) {
       const pedido = EsquemaPedidoTurno.safeParse({ texto });
       if (!pedido.success) throw new ErroApi('dados_invalidos', null);
-      const ultimoSeqAntes = ultimoSeq(botId);
       try {
         const resposta = await api.enviarTurno(botId, pedido.data);
         armazem.despachar({ tipo: 'turno_enviado', botId, resposta });
@@ -176,13 +169,10 @@ export function criarOperacoes(api: Api, armazem: ArmazemDados): Operacoes {
         if (temCodigo(erro, 'turno_em_andamento')) void carregarBots().catch(() => {});
         if (temCodigo(erro, CODIGOS_DO_APP.tempoEsgotado)) {
           // A resposta não chegou a tempo, mas o servidor pode ter criado o turno: a busca mostra.
+          // Uma mensagem igual na conversa não confirma o envio, porque pode ter vindo de outro
+          // aparelho. O rascunho fica, e quem decide se manda de novo é a pessoa.
           await carregarConversa(botId).catch(() => {});
-          // Se a mensagem está lá, o envio deu certo e a pessoa não precisa mandar de novo.
-          const mensagens = armazem.estado().conversas[botId]?.mensagens ?? [];
-          const criado = mensagens.some(
-            (mensagem) => mensagem.seq > ultimoSeqAntes && mensagem.papel === 'usuario' && mensagem.texto === pedido.data.texto,
-          );
-          if (criado) return;
+          throw new ErroApi(CODIGOS_DO_APP.envioSemConfirmacao, null);
         }
         throw erro;
       }
