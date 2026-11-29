@@ -13,6 +13,7 @@ import { aprovacoesDoBot, ehAprovacao, intercalarAprovacoes, situacaoDoBot } fro
 import { motoresParaCriar, opcoesDeModelo } from '../../mobile/src/lib/catalogo';
 import { mensagensVisiveis } from '../../mobile/src/lib/conversa';
 import { criarArmazemDados } from '../../mobile/src/lib/dados';
+import { CODIGOS_DO_APP, ErroApi } from '../../mobile/src/lib/erros';
 import { iniciarFluxoEventos, type BuscarFluxo, type FluxoEventos } from '../../mobile/src/lib/fluxo-eventos';
 import { criarOperacoes } from '../../mobile/src/lib/operacoes';
 import { criarRecarga } from '../../mobile/src/lib/recarga';
@@ -239,6 +240,37 @@ describe('cliente do app contra o servidor', () => {
       recarga.parar();
       const pendente = (await api.listarAprovacoes()).aprovacoes[0];
       if (pendente) await api.decidirAprovacao(pendente.id, { decisao: 'negar' });
+      await esperar(() => !turnos.ativo(botId));
+    }
+  });
+
+  it('o envio que estoura o prazo não fica com a mensagem igual que outro aparelho mandou', async () => {
+    const botId = (await api.listarBots()).bots[0]!.id;
+    const outro = await api.parear(base, { codigo: criarCodigo(banco), nome: 'Outro aparelho' });
+    const doOutro = criarApi({
+      buscar,
+      sessaoAtual: () => ({ servidor: base, token: outro.token, dispositivo: outro.dispositivo }),
+      aoNaoAutenticado: () => {},
+    });
+    // Este aparelho manda "ok", e o pedido estoura o prazo antes de chegar. Enquanto isso, o outro
+    // manda o mesmo texto, e o dele chega.
+    const armazem = criarArmazemDados();
+    const operacoes = criarOperacoes(
+      {
+        ...api,
+        enviarTurno: async () => {
+          await doOutro.enviarTurno(botId, { texto: 'ok' });
+          throw new ErroApi(CODIGOS_DO_APP.tempoEsgotado, null);
+        },
+      },
+      armazem,
+    );
+    try {
+      await expect(operacoes.enviar(botId, 'ok')).rejects.toMatchObject({ codigo: CODIGOS_DO_APP.envioSemConfirmacao });
+      // A conversa foi buscada de novo e mostra a mensagem do outro: quem decide se manda de novo é a pessoa.
+      const doUsuario = mensagensVisiveis(armazem.estado().conversas[botId]!).filter((m) => m.papel === 'usuario');
+      expect(doUsuario[0]).toMatchObject({ texto: 'ok' });
+    } finally {
       await esperar(() => !turnos.ativo(botId));
     }
   });
