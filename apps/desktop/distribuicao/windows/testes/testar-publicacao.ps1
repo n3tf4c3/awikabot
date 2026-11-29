@@ -158,6 +158,9 @@ try {
     Recusa-Ao-Publicar 'manifesto trocado depois da conferencia' "$($nomes[1]) no pacote nao e o arquivo que foi conferido" { param($c) Mudar-Json (Join-Path $c.Pacote $nomes[1]) { param($v) $v.tamanho = 1 } }
     Recusa-Ao-Publicar 'sem o QA com rede' 'falta o QA no Sandbox com rede' { param($c) Remove-Item -LiteralPath (Join-Path $c.Evidencias 'qa-sandbox-com-rede.json') }
     Recusa-Ao-Publicar 'QA sem rede reprovado' 'o QA no Sandbox sem rede reprovou' { param($c) Mudar-Json (Join-Path $c.Evidencias 'qa-sandbox-sem-rede.json') { param($v) $v.aprovado = $false } }
+    # Uma nova rodada do mesmo commit que falha ou estoura o prazo deixa a marca de em andamento, e a aprovacao anterior deixa de valer.
+    Recusa-Ao-Publicar 'conferencias refeitas que pararam no meio' 'as conferencias do candidato nao foram aprovadas' { param($c) Write-EvidenciaEmAndamento (Join-Path $c.Evidencias 'candidato.json') ([ordered]@{ versao = $versao; commit = $commit; com_mudancas = $false }) }
+    Recusa-Ao-Publicar 'QA refeito que estourou o prazo' 'o QA no Sandbox com rede reprovou' { param($c) Write-EvidenciaEmAndamento (Join-Path $c.Evidencias 'qa-sandbox-com-rede.json') ([ordered]@{ versao = $versao; commit = $commit; com_rede = $true }) }
     Recusa-Ao-Publicar 'QA de outro instalador' 'o QA no Sandbox sem rede testou outro instalador' { param($c) Mudar-Json (Join-Path $c.Evidencias 'qa-sandbox-sem-rede.json') { param($v) $v.sha256 = '0' * 64 } }
     Recusa-Ao-Publicar 'QA com o Smart App Control desligado' 'com o Smart App Control desligado' { param($c) Mudar-Json (Join-Path $c.Evidencias 'qa-sandbox-com-rede.json') { param($v) $v.smart_app_control_desligado = $true } }
     Recusa-Ao-Publicar 'QA com rede sem a marca de download' 'sem a marca de download' { param($c) Mudar-Json (Join-Path $c.Evidencias 'qa-sandbox-com-rede.json') { param($v) $v.marca_de_download = $false } }
@@ -225,6 +228,8 @@ try {
     Recusa-Ao-Aprovar 'arquivo a mais no rascunho' 'nao tem exatamente os tres arquivos' { param($c) Mudar-Releases $c { param($l) $l | ForEach-Object { $_.assets = @($_.assets) + [pscustomobject]@{ name = 'outro.exe' }; $_ } } }
     Recusa-Ao-Aprovar 'rascunho apagado' 'lista 0 releases' { param($c) Write-TextoSemBom (Join-Path $c.Estado 'releases.json') '[]' }
     Recusa-Ao-Aprovar 'QA reprovado depois do rascunho' 'o QA no Sandbox com rede reprovou' { param($c) Mudar-Json (Join-Path $c.Evidencias 'qa-sandbox-com-rede.json') { param($v) $v.aprovado = $false } }
+    Recusa-Ao-Aprovar 'QA refeito depois do rascunho e que estourou o prazo' 'o QA no Sandbox sem rede reprovou' { param($c) Write-EvidenciaEmAndamento (Join-Path $c.Evidencias 'qa-sandbox-sem-rede.json') ([ordered]@{ versao = $versao; commit = $commit; com_rede = $false }) }
+    Recusa-Ao-Aprovar 'conferencias refeitas depois do rascunho que pararam no meio' 'as conferencias do candidato nao foram aprovadas' { param($c) Write-EvidenciaEmAndamento (Join-Path $c.Evidencias 'candidato.json') ([ordered]@{ versao = $versao; commit = $commit; com_mudancas = $false }) }
     Recusa-Ao-Aprovar 'outra versao maior ja publica' 'nao e maior que a ultima publica' { param($c) Mudar-Releases $c { param($l) $l + (Um-Release "$($destino.Prefixo)99.0.0" $false) } }
     Recusa-Ao-Aprovar 'etiqueta criada por fora' "a etiqueta $etiqueta ja existe" { param($c) Write-TextoSemBom (Join-Path $c.Estado 'etiquetas.json') "[{`"ref`":`"refs/tags/$etiqueta`",`"object`":{`"sha`":`"$commit`"}}]" }
 
@@ -244,6 +249,39 @@ try {
     Esperar 'aprovar: etiqueta que saiu em outro commit e acusada' $resultado $false 'aponta para outro commit' '' 'PATCH'
     $script:casos++
     if (-not (Test-Path (Join-Path $caso.Evidencias 'publicado.json'))) { 'PASSOU  aprovar: publicacao que nao confere nao deixa evidencia' } else { 'FALHOU  aprovar: publicacao que nao confere nao deixa evidencia'; [void]$falhas.Add('evidencia de publicacao ruim') }
+    # --- a origem conferida antes de emitir uma prova (compilar.ps1 e conferir-candidato.ps1) ---
+    $repo = Join-Path $area 'origem'
+    New-Item -ItemType Directory -Force $repo | Out-Null
+    $autor = @('-c', 'user.name=teste', '-c', 'user.email=teste@exemplo.invalid', '-c', 'commit.gpgsign=false')
+    Invoke-Programa 'git' @('init', '--quiet') $repo | Out-Null
+    Write-TextoSemBom (Join-Path $repo 'fonte.txt') "um`n"
+    Invoke-Programa 'git' @('add', 'fonte.txt') $repo | Out-Null
+    Invoke-Programa 'git' ($autor + @('commit', '--quiet', '-m', 'um')) $repo | Out-Null
+    function Recusa-Da-Origem([string]$nome, [string]$trecho, [scriptblock]$acao) {
+        $script:casos++
+        try { & $acao; "FALHOU  ${nome}: nao recusou"; [void]$falhas.Add($nome) }
+        catch {
+            if ("$_".Contains($trecho)) { "PASSOU  $nome" }
+            else { "FALHOU  ${nome}: recusou por outro motivo: $_"; [void]$falhas.Add($nome) }
+        }
+    }
+    $raizVerdadeira = $script:RaizDoRepositorio
+    $script:RaizDoRepositorio = $repo
+    try {
+        $origem = Get-Origem
+        $script:casos++
+        try { Assert-OrigemInalterada $origem; 'PASSOU  origem: o mesmo commit e a pasta sem mudancas passam' }
+        catch { "FALHOU  origem: o mesmo commit e a pasta sem mudancas passam: $_"; [void]$falhas.Add('origem igual') }
+        # Um fonte editado enquanto a etapa rodava: a prova nao vale para o commit do comeco.
+        Write-TextoSemBom (Join-Path $repo 'fonte.txt') "dois`n"
+        Recusa-Da-Origem 'origem: um fonte editado no meio da rodada' 'ganhou mudancas sem commit' { Assert-OrigemInalterada $origem }
+        # E um commit no meio da rodada.
+        Invoke-Programa 'git' ($autor + @('commit', '--quiet', '-am', 'dois')) $repo | Out-Null
+        Recusa-Da-Origem 'origem: um commit no meio da rodada' 'o commit mudou durante a rodada' { Assert-OrigemInalterada $origem }
+    } finally {
+        $script:RaizDoRepositorio = $raizVerdadeira
+    }
+
 } finally {
     Remove-Item Env:\AWIKA_GH_DE_MENTIRA -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $area -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue

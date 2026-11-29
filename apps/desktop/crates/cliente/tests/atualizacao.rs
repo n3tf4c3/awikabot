@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use awikabot_cliente::atualizacao::{Atualizador, ErroDeAtualizacao, Oferta, Origem, Versao, ocupar_pasta_de_pacotes};
-use awikabot_cliente::servidor_de_teste::{PedidoRecebido, RespostaFalsa, ServidorFalso};
+use awikabot_cliente::servidor_de_teste::{PedidoRecebido, Portao, RespostaFalsa, ServidorFalso};
 use sha2::{Digest, Sha256};
 
 const PLATAFORMA: &str = "windows-x64";
@@ -357,22 +357,23 @@ fn download_cancelado_nao_deixa_arquivo() {
 
 #[test]
 fn dois_downloads_da_mesma_versao_ao_mesmo_tempo_nao_gravam_no_mesmo_arquivo_provisorio() {
-    // O pacote chega em duas partes, com uma pausa no meio: os dois downloads ficam abertos juntos,
-    // como os de duas instâncias do app com a mesma pasta de dados.
-    let pacote = RespostaFalsa::bytes(200, PACOTE).em_duas_partes(Duration::from_millis(600));
+    // O servidor manda a primeira metade do pacote e segura o resto num portão: os dois downloads
+    // ficam abertos juntos, como os de duas instâncias do app com a mesma pasta de dados, até o
+    // teste ver os dois arquivos provisórios e abrir o portão. Nada depende de quanto cada um demora.
+    let portao = Portao::default();
+    let pacote = RespostaFalsa::bytes(200, PACOTE).esperando_no_meio(&portao);
     let servidor = servidor_com(pacote, manifesto("0.2.0", PACOTE.len(), &sha256(PACOTE)));
     let pasta = Pasta::nova("juntos");
+    let provisorios_na_pasta = || -> Vec<String> { pasta.arquivos().into_iter().filter(|nome| nome.ends_with(".part")).collect() };
     let (resultados, provisorios) = std::thread::scope(|escopo| {
         let downloads: Vec<_> = (0..2).map(|_| escopo.spawn(|| baixar(&servidor, &oferta_certa(), &pasta))).collect();
-        // O máximo de arquivos provisórios que estiveram na pasta ao mesmo tempo.
-        let mut juntos = Vec::new();
-        while juntos.len() < 2 && !downloads.iter().all(|download| download.is_finished()) {
-            let agora: Vec<String> = pasta.arquivos().into_iter().filter(|nome| nome.ends_with(".part")).collect();
-            if agora.len() > juntos.len() {
-                juntos = agora;
-            }
+        // O prazo é largo e só existe para um teste travado não ficar parado para sempre.
+        let prazo = Instant::now() + Duration::from_secs(20);
+        while (portao.chegaram() < 2 || provisorios_na_pasta().len() < 2) && Instant::now() < prazo {
             std::thread::sleep(Duration::from_millis(5));
         }
+        let juntos = provisorios_na_pasta();
+        portao.abrir();
         let resultados: Vec<_> = downloads.into_iter().map(|download| download.join().expect("o download não devia quebrar")).collect();
         (resultados, juntos)
     });

@@ -37,6 +37,24 @@ function Write-TextoSemBom {
     [IO.File]::WriteAllText($Arquivo, $Texto, (New-Object Text.UTF8Encoding $false))
 }
 
+# Grava por substituição: escreve ao lado e troca de nome. Quem lê a evidência nunca a vê pela metade.
+function Write-TextoAtomico {
+    param([string]$Arquivo, [string]$Texto)
+    $provisorio = "$Arquivo.$PID.tmp"
+    Write-TextoSemBom $provisorio $Texto
+    Move-Item -LiteralPath $provisorio -Destination $Arquivo -Force
+}
+
+# Marca a evidência de uma etapa como em andamento antes do primeiro passo da rodada. Se a rodada
+# falha, para no meio ou estoura o prazo, o que fica é esta marca, que não é aprovação: a de uma
+# rodada anterior do mesmo commit deixa de valer, e só a última rodada aprovada libera a etapa seguinte.
+function Write-EvidenciaEmAndamento {
+    param([string]$Arquivo, $Dados)
+    $evidencia = [ordered]@{ aprovado = $false; estado = 'em_andamento'; quando = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    foreach ($chave in $Dados.Keys) { $evidencia[$chave] = $Dados[$chave] }
+    Write-TextoAtomico $Arquivo ((($evidencia | ConvertTo-Json -Depth 4) -replace "`r`n", "`n") + "`n")
+}
+
 # A versão do Inno Setup de onde sai o pacote que pode ser publicado. O carregador do instalador,
 # que é o primeiro código a rodar na máquina de quem instala, vem do compilador: trocar de versão
 # é mudar este valor, de propósito, como se muda a do Rust em rust-toolchain.toml. Pacote sem
@@ -142,6 +160,20 @@ function Get-Origem {
     $commit = (Invoke-Programa 'git' @('rev-parse', 'HEAD') $script:RaizDoRepositorio | Select-Object -First 1).Trim()
     $pendentes = @(Invoke-Programa 'git' @('status', '--porcelain') $script:RaizDoRepositorio)
     return [pscustomobject]@{ Commit = $commit; Curto = $commit.Substring(0, 7); ComMudancas = ($pendentes.Count -gt 0) }
+}
+
+# Confere, antes de emitir uma prova, que o commit e a arvore ainda sao os do comeco da rodada. A
+# compilacao e os testes leem a pasta enquanto rodam: um commit ou uma edicao no meio deles faria a
+# prova ser atribuida a um commit cujos fontes nao foram os usados.
+function Assert-OrigemInalterada {
+    param($Origem)
+    $agora = Get-Origem
+    if ($agora.Commit -ne $Origem.Commit) {
+        throw "o commit mudou durante a rodada ($($Origem.Curto) virou $($agora.Curto)); a prova nao vale para nenhum dos dois"
+    }
+    if (-not $Origem.ComMudancas -and $agora.ComMudancas) {
+        throw "a pasta ganhou mudancas sem commit durante a rodada; a prova nao vale para $($Origem.Curto)"
+    }
 }
 
 # As pastas desta maquina que o compilador grava nas mensagens de erro do programa, e o nome
@@ -309,8 +341,14 @@ function New-EvidenciaDoQa {
         anterior                    = $Anterior
         resultado                   = $Resultado
     }
-    $nome = if ($ComRede) { 'qa-sandbox-com-rede.json' } else { 'qa-sandbox-sem-rede.json' }
-    return [pscustomobject]@{ Nome = $nome; Texto = (($evidencia | ConvertTo-Json -Depth 8) + "`n") }
+    return [pscustomobject]@{ Nome = (Get-NomeDaEvidenciaDoQa $ComRede); Texto = (($evidencia | ConvertTo-Json -Depth 8) + "`n") }
+}
+
+# O nome da evidencia de uma rodada de QA na pasta do candidato: uma por tipo de rodada.
+function Get-NomeDaEvidenciaDoQa {
+    param([bool]$ComRede)
+    if ($ComRede) { return 'qa-sandbox-com-rede.json' }
+    return 'qa-sandbox-sem-rede.json'
 }
 
 # O que falta nas evidências de um candidato para ele poder ser publicado: as conferências do

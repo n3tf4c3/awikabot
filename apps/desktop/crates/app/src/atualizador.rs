@@ -221,12 +221,11 @@ impl PainelDeAtualizacao {
 
     fn ao_baixar(&mut self, oferta: Oferta, cancelar: &AtomicBool, resultado: Result<PathBuf, ErroNoDownload>, cx: &mut Context<Self>) {
         self.estado = match resultado {
-            // A pessoa cancelou: o que chegou depois disso não vale, tenha dado certo ou não.
-            Ok(arquivo) if cancelar.load(Ordering::Relaxed) => {
-                let _ = std::fs::remove_file(arquivo);
-                Estado::Disponivel(oferta)
-            }
-            Err(_) if cancelar.load(Ordering::Relaxed) => Estado::Disponivel(oferta),
+            // A pessoa cancelou: o que chegou depois disso não vale, tenha dado certo ou não. O
+            // pacote que chegou inteiro e conferido não é apagado: o nome final é o da versão, e
+            // pode ser o pacote pronto de outra janela aberta. A pasta é esvaziada na próxima
+            // abertura do app sozinho.
+            _ if cancelar.load(Ordering::Relaxed) => Estado::Disponivel(oferta),
             Ok(arquivo) => Estado::Pronta { oferta, arquivo },
             Err(ErroNoDownload::Assinatura) => Estado::Falhou { oferta, motivo: AVISO_DE_ASSINATURA.into() },
             Err(ErroNoDownload::Download(erro)) => Estado::Falhou { oferta, motivo: format!("Não deu para baixar: {erro}.").into() },
@@ -670,6 +669,30 @@ mod testes {
         assert_eq!(pasta.pacotes(), Vec::<String>::new());
         assert!(na_tela(&mut cx, "tentar-atualizacao") && !na_tela(&mut cx, "instalar-atualizacao"));
         assert!(chamadas.lock().expect("trava").is_empty());
+    }
+
+    #[gpui::test]
+    fn o_download_que_termina_depois_do_cancelamento_nao_apaga_o_pacote_pronto_de_outra_janela(cx: &mut TestAppContext) {
+        let conteudo = vec![7u8; 64];
+        let servidor = publicar(RespostaFalsa::bytes(200, &conteudo), &conteudo);
+        let pasta = Pasta::nova();
+        let (configuracao, _chamadas) = configurar(&servidor, &pasta, de_ninguem());
+        let (painel, mut cx) = abrir(configuracao, cx);
+        esperar(&mut cx, &painel, "aviso da versão 0.2.0", disponivel);
+        // Outra janela, com a mesma pasta de pacotes, já baixou e conferiu a mesma versão: o pacote
+        // dela está pronto, no nome final da versão.
+        let pronto = pasta.0.join("atualizacoes").join("awikabot-0.2.0-windows-x64.exe");
+        std::fs::create_dir_all(pronto.parent().expect("pasta de pacotes")).expect("criar a pasta de pacotes");
+        std::fs::write(&pronto, &conteudo).expect("gravar o pacote pronto");
+
+        // Nesta janela, a pessoa cancelou, mas o download terminou depois, no mesmo nome final.
+        painel.update(&mut cx, |painel, cx| {
+            let Estado::Disponivel(oferta) = &painel.estado else { panic!("devia estar oferecendo a versão") };
+            let oferta = oferta.clone();
+            painel.ao_baixar(oferta, &AtomicBool::new(true), Ok(pronto.clone()), cx);
+        });
+        painel.read_with(&cx, |painel, _| assert!(disponivel(painel), "de volta ao aviso"));
+        assert!(pronto.exists(), "o pacote pronto da outra janela continua lá");
     }
 
     #[gpui::test]

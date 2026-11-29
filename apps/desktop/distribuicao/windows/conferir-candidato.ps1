@@ -9,7 +9,8 @@
 # aparecer licença fora da lista das aceitas; o teste dos scripts de publicação, com um `gh` de
 # mentira; e o teste do julgamento da conferência depois de publicar. Para na primeira que falhar.
 #
-# No fim grava a evidência, com o commit, em relatorios/release/<versão>-<commit>/candidato.json.
+# Antes do primeiro passo marca a evidência, em relatorios/release/<versão>-<commit>/candidato.json,
+# como em andamento; no fim, com o commit e a pasta ainda iguais aos do começo, grava a aprovação.
 # A pasta relatorios/ fica fora do Git e fora de target/: uma limpeza de build não a apaga.
 param(
     [switch]$PermitirMudancas
@@ -22,6 +23,11 @@ if ($origem.ComMudancas -and -not $PermitirMudancas) {
     throw 'ha mudancas sem commit; um pacote so sai de um commit. Para ensaiar assim mesmo, use -PermitirMudancas'
 }
 "candidato: awikabot $versao, commit $($origem.Curto), mudancas sem commit: $($origem.ComMudancas)"
+# Antes do primeiro passo: se esta rodada falhar ou parar no meio, a aprovacao de uma rodada
+# anterior do mesmo commit deixa de valer.
+$evidencias = Get-PastaDeEvidencias $versao $origem
+$arquivoDaEvidencia = Join-Path $evidencias 'candidato.json'
+Write-EvidenciaEmAndamento $arquivoDaEvidencia ([ordered]@{ versao = $versao; commit = $origem.Commit; com_mudancas = $origem.ComMudancas })
 
 $raiz = $script:RaizDoRepositorio
 $desktop = $script:PastaDoDesktop
@@ -51,15 +57,17 @@ Remove-Item -LiteralPath $licencas -ErrorAction SilentlyContinue
 Passo 'scripts de publicacao' 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'testes\testar-publicacao.ps1')) $raiz
 Passo 'conferencia da atualizacao' 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'testes\testar-ver-atualizacao.ps1')) $raiz
 
-$evidencias = Get-PastaDeEvidencias $versao $origem
+# Os passos leram a pasta enquanto rodavam: a prova so vale se o commit e a pasta continuam os do comeco.
+Assert-OrigemInalterada $origem
 $evidencia = [ordered]@{
     aprovado     = $true
+    estado       = 'aprovada'
     versao       = $versao
     commit       = $origem.Commit
     com_mudancas = $origem.ComMudancas
     quando       = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     passos       = $passos
 }
-Write-TextoSemBom (Join-Path $evidencias 'candidato.json') ((($evidencia | ConvertTo-Json -Depth 4) -replace "`r`n", "`n") + "`n")
-"evidencia: $(Join-Path $evidencias 'candidato.json')"
+Write-TextoAtomico $arquivoDaEvidencia ((($evidencia | ConvertTo-Json -Depth 4) -replace "`r`n", "`n") + "`n")
+"evidencia: $arquivoDaEvidencia"
 if ($origem.ComMudancas) { 'ENSAIO: havia mudancas sem commit; esta evidencia nao vale para publicar' } else { 'candidato aprovado' }
