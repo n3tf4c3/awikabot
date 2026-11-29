@@ -63,6 +63,9 @@ foreach ($caminho in $daMaquina) {
     if (Test-TextoNoArquivo $bytes ($caminho -replace '\\', '/')) { throw "um caminho desta maquina ficou dentro do executavel: $caminho" }
 }
 
+# O Cargo leu a pasta enquanto compilava: o executavel so leva este commit se ele e a pasta
+# continuam os do comeco.
+Assert-OrigemInalterada $origem
 New-Item -ItemType Directory -Force $pasta | Out-Null
 $destino = Join-Path $pasta 'awikabot.exe'
 Copy-Item -LiteralPath $executavel -Destination $destino

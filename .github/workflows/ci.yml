@@ -70,5 +70,7 @@ jobs:
         if: runner.os != 'Windows'
       # No Windows, o build de release é o de distribuição: compila sem rastro da máquina, confere
       # o executável, junta as licenças e monta o instalador. Sem assinatura: a chave não vem à CI.
-      - run: powershell -ExecutionPolicy Bypass -File distribuicao/windows/empacotar.ps1
+      # O pacote sai na pasta temporária do runner, fora de target/: o cache guarda target/, e o
+      # empacotador recusa uma pasta de pacote que já existe, o que pararia a repetição do mesmo commit.
+      - run: powershell -ExecutionPolicy Bypass -File distribuicao/windows/empacotar.ps1 -Saida "$env:RUNNER_TEMP\pacotes"
         if: runner.os == 'Windows'

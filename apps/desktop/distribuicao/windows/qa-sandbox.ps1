@@ -81,6 +81,19 @@ Write-TextoSemBom $arquivoDoSandbox $configuracao
 "pacote: $Pacote"
 "instalador: $($manifesto.arquivo) ($($manifesto.sha256)); assinado: $($informacoes.assinado)"
 if ($partida) { "versao anterior: $($partida.instalador) ($($partida.sha256))" }
+# Uma cópia da evidência vai para a pasta de evidências do commit, uma por tipo de rodada: a mais
+# recente vale, aprovada ou não, e é dela que a publicação lê. Antes de abrir o Sandbox, ela é
+# marcada como em andamento: um prazo estourado ou uma rodada interrompida não deixa valendo a
+# aprovação de uma rodada anterior do mesmo pacote.
+$copia = Join-Path (Get-PastaDeEvidenciasDoPacote $informacoes) (Get-NomeDaEvidenciaDoQa ([bool]$ComRede))
+Write-EvidenciaEmAndamento $copia ([ordered]@{
+        versao     = $manifesto.versao
+        instalador = $manifesto.arquivo
+        sha256     = $manifesto.sha256
+        assinado   = $informacoes.assinado
+        commit     = $informacoes.commit
+        com_rede   = [bool]$ComRede
+    })
 "abrindo o Windows Sandbox (rede: $rede); ele fecha sozinho no fim..."
 Start-Process -FilePath "$env:SystemRoot\System32\WindowsSandbox.exe" -ArgumentList "`"$arquivoDoSandbox`""
 
@@ -96,10 +109,7 @@ $resultado = Get-Content -Raw $resultadoDoSandbox | ConvertFrom-Json
 # A evidência amarra o resultado ao pacote que foi testado.
 $evidencia = New-EvidenciaDoQa $manifesto $informacoes $resultado ([bool]$ComRede) ([bool]$MarcaDeDownload) ([bool]$DesligarSmartAppControl) $partida
 Write-TextoSemBom (Join-Path $rodada 'evidencia.json') $evidencia.Texto
-# Uma cópia vai para a pasta de evidências do commit, uma por tipo de rodada: a mais recente vale,
-# aprovada ou não. É dela que a publicação lê.
-$copia = Join-Path (Get-PastaDeEvidenciasDoPacote $informacoes) $evidencia.Nome
-Write-TextoSemBom $copia $evidencia.Texto
+Write-TextoAtomico $copia $evidencia.Texto
 
 "sistema do Sandbox: $($resultado.sistema); Smart App Control: $($resultado.smart_app_control)"
 foreach ($passo in $resultado.passos) {

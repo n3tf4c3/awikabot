@@ -20,7 +20,7 @@ As etapas 3, 4 e 5 gravam cada uma um arquivo na pasta de evidências do commit,
 powershell -ExecutionPolicy Bypass -File apps/desktop/distribuicao/windows/conferir-candidato.ps1
 ```
 
-Roda a suíte TypeScript, o `pnpm verificar`, a auditoria do pnpm, rustfmt, clippy e os testes do Rust, o `cargo deny`, a consulta à OSV, a coleta das licenças, o teste dos scripts de publicação e o teste da conferência depois de publicar. Para na primeira falha. Grava `relatorios/release/<versão>-<commit>/candidato.json`.
+Roda a suíte TypeScript, o `pnpm verificar`, a auditoria do pnpm, rustfmt, clippy e os testes do Rust, o `cargo deny`, a consulta à OSV, a coleta das licenças, o teste dos scripts de publicação e o teste da conferência depois de publicar. Para na primeira falha. Grava `relatorios/release/<versão>-<commit>/candidato.json`: como em andamento antes do primeiro passo, e como aprovado só no fim, se o commit e a pasta continuam os do começo. Uma rodada que falha deixa a evidência sem aprovação, mesmo que uma rodada anterior do mesmo commit tenha passado.
 
 Com mudança sem commit, recusa. `-PermitirMudancas` serve para ensaiar; a evidência sai marcada e não vale para publicar.
 
@@ -59,7 +59,7 @@ powershell -ExecutionPolicy Bypass -File apps/desktop/distribuicao/windows/qa-sa
 
 A primeira rodada é sem rede. A segunda marca o instalador como baixado da Internet e liga a rede, para o Windows consultar a reputação do arquivo, como aconteceria com quem baixa pelo navegador. Com pacote assinado, o Smart App Control fica ligado nas duas.
 
-O roteiro instala, abre o app, atualiza por cima com o app aberto, desinstala e confere que não sobrou arquivo, atalho, registro, pasta de dados, credencial no cofre nem processo. Cada rodada grava uma `evidencia.json` com o SHA-256 do instalador testado, em `apps/desktop/target/distribuicao/qa-sandbox/<data>`, e deixa uma cópia na pasta de evidências do commit: `qa-sandbox-sem-rede.json` ou `qa-sandbox-com-rede.json`. Vale a rodada mais recente de cada tipo, aprovada ou não.
+O roteiro instala, abre o app, atualiza por cima com o app aberto, desinstala e confere que não sobrou arquivo, atalho, registro, pasta de dados, credencial no cofre nem processo. Cada rodada grava uma `evidencia.json` com o SHA-256 do instalador testado, em `apps/desktop/target/distribuicao/qa-sandbox/<data>`, e deixa uma cópia na pasta de evidências do commit: `qa-sandbox-sem-rede.json` ou `qa-sandbox-com-rede.json`. Vale a rodada mais recente de cada tipo, aprovada ou não: a cópia é marcada como em andamento antes de o Sandbox abrir, e uma rodada que estoura o prazo a deixa assim.
 
 A partir da segunda versão, as duas rodadas levam também `-Anterior <pasta>`, com o instalador e o manifesto da versão que está publicada: a pasta do pacote dela, se ainda estiver neste computador, ou os dois arquivos baixados do release. Depois do roteiro comum, o QA instala a versão anterior, abre o app e atualiza para o pacote como o atualizador faz. Confere que a versão mudou no executável e no registro, que as preferências da pessoa ficaram e que a desinstalação não deixa nada. A evidência registra de que versão a rodada partiu e o SHA-256 do instalador dela.
 

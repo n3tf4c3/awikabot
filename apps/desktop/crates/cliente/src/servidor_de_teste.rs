@@ -102,9 +102,28 @@ impl Drop for ServidorDeTeste {
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+
+/// Um portão no meio das respostas: cada uma manda a primeira metade do corpo, conta a chegada e
+/// espera o teste abrir. Serve para o teste saber, sem relógio, que várias respostas estão abertas juntas.
+#[derive(Debug, Clone, Default)]
+pub struct Portao {
+    chegaram: Arc<AtomicUsize>,
+    aberto: Arc<AtomicBool>,
+}
+
+impl Portao {
+    /// Quantas respostas já mandaram a primeira metade e esperam no portão.
+    pub fn chegaram(&self) -> usize {
+        self.chegaram.load(Ordering::SeqCst)
+    }
+
+    pub fn abrir(&self) {
+        self.aberto.store(true, Ordering::SeqCst);
+    }
+}
 
 /// Um pedido HTTP como chegou ao servidor de mentira.
 #[derive(Debug, Clone)]
@@ -135,6 +154,8 @@ pub struct RespostaFalsa {
     tamanho_declarado: Option<usize>,
     /// Quanto esperar entre a primeira metade do corpo e o resto.
     pausa_no_meio: Duration,
+    /// Um portão entre a primeira metade do corpo e o resto.
+    portao: Option<Portao>,
 }
 
 impl RespostaFalsa {
@@ -147,6 +168,7 @@ impl RespostaFalsa {
             cabecalhos: Vec::new(),
             tamanho_declarado: None,
             pausa_no_meio: Duration::ZERO,
+            portao: None,
         }
     }
 
@@ -197,6 +219,13 @@ impl RespostaFalsa {
     /// chega inteira, mas demora, e fica um tempo pela metade do lado de quem a recebe.
     pub fn em_duas_partes(mut self, pausa: Duration) -> Self {
         self.pausa_no_meio = pausa;
+        self
+    }
+
+    /// Manda a primeira metade do corpo e espera no portão até o teste abri-lo, com um prazo largo
+    /// que só existe para um teste travado não ficar parado para sempre.
+    pub fn esperando_no_meio(mut self, portao: &Portao) -> Self {
+        self.portao = Some(portao.clone());
         self
     }
 }
@@ -261,12 +290,22 @@ fn atender(
     let extras: String = resposta.cabecalhos.iter().map(|(nome, valor)| format!("{nome}: {valor}\r\n")).collect();
     let cabecalho =
         format!("HTTP/1.1 {} X\r\ncontent-type: {}\r\n{tamanho}{extras}connection: close\r\n\r\n", resposta.status, resposta.tipo);
-    let (comeco, resto) =
-        resposta.corpo.split_at(if resposta.pausa_no_meio.is_zero() { resposta.corpo.len() } else { resposta.corpo.len() / 2 });
+    let (comeco, resto) = resposta.corpo.split_at(if resposta.pausa_no_meio.is_zero() && resposta.portao.is_none() {
+        resposta.corpo.len()
+    } else {
+        resposta.corpo.len() / 2
+    });
     if conexao.write_all(cabecalho.as_bytes()).and_then(|()| conexao.write_all(comeco)).and_then(|()| conexao.flush()).is_err() {
         return;
     }
     if !resto.is_empty() {
+        if let Some(portao) = &resposta.portao {
+            portao.chegaram.fetch_add(1, Ordering::SeqCst);
+            let prazo = Instant::now() + Duration::from_secs(30);
+            while !portao.aberto.load(Ordering::SeqCst) && Instant::now() < prazo && !parar.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
         let meio = Instant::now() + resposta.pausa_no_meio;
         while Instant::now() < meio && !parar.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(5));
