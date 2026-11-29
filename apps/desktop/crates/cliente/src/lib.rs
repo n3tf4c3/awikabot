@@ -15,6 +15,7 @@ pub mod despareamento;
 pub mod endereco;
 pub mod fluxo;
 pub mod formulario_bot;
+pub mod lista_de_bots;
 pub(crate) mod opcional_nulo;
 pub mod preferencias;
 pub mod rascunho;

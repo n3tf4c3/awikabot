@@ -16,14 +16,15 @@ use awikabot_cliente::catalogo::{
     texto_ao_escolher_outro, trocar_motor,
 };
 use awikabot_cliente::contrato::{
-    Aprovacao, AprovacaoEstado, Bot, Catalogo, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, ListaMensagens, Mensagem, MensagemEstado,
-    MensagemPapel, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno, VERSAO_PROTOCOLO, limites,
+    Aprovacao, AprovacaoEstado, Bot, Catalogo, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, ListaBots, ListaMensagens, Mensagem,
+    MensagemEstado, MensagemPapel, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno, VERSAO_PROTOCOLO, limites,
 };
 use awikabot_cliente::conversa::{Conversa, Efeito, TurnosTerminados};
 use awikabot_cliente::despareamento::Despareamento;
 use awikabot_cliente::endereco::normalizar_endereco;
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
 use awikabot_cliente::formulario_bot::{CamposBot, ErrosBot, campos_do_bot, edicao_do_bot, validar_bot};
+use awikabot_cliente::lista_de_bots::ListaDeBots;
 use awikabot_cliente::rascunho::{Envio, Rascunhos};
 use awikabot_cliente::sessao::{self, Cofre, Sessao};
 use futures::StreamExt;
@@ -137,7 +138,7 @@ struct FocoDoCartao {
 /// A sessão em uso: o que veio do cofre ou do pareamento, mais o que está na tela.
 struct SessaoAberta {
     credencial: Credencial,
-    bots: Vec<Bot>,
+    bots: ListaDeBots,
     selecionado: Option<String>,
     conversa: Conversa,
     /// O pedido da página anterior da conversa aberta já saiu e ainda não voltou.
@@ -389,7 +390,7 @@ impl Janela {
 
         self.tela = Tela::Sessao(Box::new(SessaoAberta {
             credencial: credencial.clone(),
-            bots: Vec::new(),
+            bots: ListaDeBots::default(),
             selecionado: None,
             conversa: Conversa::default(),
             carregando_anteriores: false,
@@ -463,23 +464,34 @@ impl Janela {
         }
     }
 
+    /// Busca a lista de bots. Se um evento mudar a lista durante a busca, o que chega pode ser mais
+    /// velho que ele: só acrescenta o bot que faltava, e a busca é refeita.
     fn carregar_bots(&mut self, credencial: &Credencial, cx: &mut Context<Self>) {
+        let Some(sessao) = self.sessao_de(credencial) else { return };
+        let revisao = sessao.bots.revisao();
         let (do_pedido, da_resposta) = (credencial.clone(), credencial.clone());
         self.em_segundo_plano(
             cx,
             move |api| api.listar_bots(&do_pedido),
-            move |janela, resposta, cx| {
-                let Some(lista) = janela.conferir(&da_resposta, resposta, cx) else { return };
-                let Some(sessao) = janela.sessao_de(&da_resposta) else { return };
-                sessao.bots = lista.bots;
-                let escolhido = sessao.selecionado.clone().filter(|id| sessao.bots.iter().any(|bot| &bot.id == id));
-                let primeiro = sessao.bots.first().map(|bot| bot.id.clone());
-                match escolhido.or(primeiro) {
-                    Some(id) => janela.selecionar(&da_resposta, id, cx),
-                    None => cx.notify(),
-                }
-            },
+            move |janela, resposta, cx| janela.ao_carregar_bots(&da_resposta, revisao, resposta, cx),
         );
+    }
+
+    fn ao_carregar_bots(&mut self, credencial: &Credencial, revisao: u64, resposta: Result<ListaBots, ErroApi>, cx: &mut Context<Self>) {
+        let Some(lista) = self.conferir(credencial, resposta, cx) else { return };
+        let Some(sessao) = self.sessao_de(credencial) else { return };
+        if !sessao.bots.aplicar_lista(lista.bots, revisao) {
+            // A seleção fica como está até chegar uma lista em dia.
+            cx.notify();
+            self.carregar_bots(credencial, cx);
+            return;
+        }
+        let escolhido = sessao.selecionado.clone().filter(|id| sessao.bots.iter().any(|bot| &bot.id == id));
+        let primeiro = sessao.bots.first().map(|bot| bot.id.clone());
+        match escolhido.or(primeiro) {
+            Some(id) => self.selecionar(credencial, id, cx),
+            None => cx.notify(),
+        }
     }
 
     fn selecionar(&mut self, credencial: &Credencial, bot_id: String, cx: &mut Context<Self>) {
@@ -656,7 +668,7 @@ impl Janela {
         }
         // O fim deste turno pode ter chegado pelo fluxo antes do aceite: aí o bot já não responde.
         if !sessao.terminados.ja_terminou(&turno.bot) {
-            marcar_turno(&mut sessao.bots, bot_id, true);
+            sessao.bots.marcar_turno(bot_id, true);
         }
         if na_tela {
             sessao.conversa.registrar_turno(turno);
@@ -1039,7 +1051,7 @@ impl Janela {
         match resposta {
             Ok(bot) => {
                 let id = bot.id.clone();
-                guardar_bot(&mut sessao.bots, bot);
+                sessao.bots.guardar(bot);
                 self.fechar_formulario(cx);
                 self.selecionar(credencial, id, cx);
             }
@@ -1071,11 +1083,11 @@ impl Janela {
             }
             DoFluxo::Sinal(Sinal::Evento(evento)) => {
                 match &evento {
-                    Evento::BotSalvo { bot } => guardar_bot(&mut sessao.bots, bot.clone()),
-                    Evento::TurnoIniciado { bot_id, .. } => marcar_turno(&mut sessao.bots, bot_id, true),
+                    Evento::BotSalvo { bot } => sessao.bots.guardar(bot.clone()),
+                    Evento::TurnoIniciado { bot_id, .. } => sessao.bots.marcar_turno(bot_id, true),
                     Evento::TurnoTerminado { bot_id, mensagem } => {
                         sessao.terminados.registrar(mensagem);
-                        marcar_turno(&mut sessao.bots, bot_id, false);
+                        sessao.bots.marcar_turno(bot_id, false);
                         if sessao.selecionado.as_deref() == Some(bot_id.as_str()) {
                             sessao.parando = false;
                         }
@@ -1185,20 +1197,6 @@ impl Janela {
 
     fn cancelar(&mut self, _: &Cancelar, _: &mut Window, cx: &mut Context<Self>) {
         self.fechar_formulario(cx);
-    }
-}
-
-fn guardar_bot(bots: &mut Vec<Bot>, bot: Bot) {
-    match bots.iter_mut().find(|atual| atual.id == bot.id) {
-        Some(atual) => *atual = bot,
-        None => bots.push(bot),
-    }
-}
-
-/// O começo e o fim de uma resposta mudam o que a lista de bots diz, sem esperar uma nova busca.
-fn marcar_turno(bots: &mut [Bot], bot_id: &str, ativo: bool) {
-    if let Some(bot) = bots.iter_mut().find(|bot| bot.id == bot_id) {
-        bot.turno_ativo = ativo;
     }
 }
 
@@ -1820,7 +1818,7 @@ mod testes {
 
     use std::time::{Duration, Instant};
 
-    use awikabot_cliente::contrato::BotEntrada;
+    use awikabot_cliente::contrato::{BotEdicao, BotEntrada};
     use awikabot_cliente::despareamento::Revogacao;
     use awikabot_cliente::servidor_de_teste::{RespostaFalsa, ServidorDeTeste, ServidorFalso};
     use awikabot_cliente::sessao::CofreEmMemoria;
@@ -2223,6 +2221,41 @@ mod testes {
         esperar_fora(&mut cx, "o token que não foi guardado deixa de valer no servidor", || {
             Api::new().listar_bots(&recusada.credencial()) == Err(ErroApi::NaoAutenticado)
         });
+    }
+
+    #[gpui::test]
+    fn lista_de_bots_atrasada_nao_desfaz_o_bot_novo_nem_a_edicao_que_o_fluxo_trouxe(cx: &mut TestAppContext) {
+        let (_servidor, guardada, scout, janela, mut cx) = abrir_com_bot(cx, "Scout");
+        let credencial = guardada.credencial();
+        // Uma busca da lista sai agora, e a resposta dela fica com o que o servidor tinha neste instante.
+        let revisao = janela.read_with(&cx, |janela, _| aberta(janela).expect("sessão").bots.revisao());
+        let antiga = Api::new().listar_bots(&credencial);
+
+        // Enquanto ela não chega, outro aparelho cria um bot e renomeia o primeiro, e o fluxo traz as duas mudanças.
+        let novo = criar_bot_pela_api(&guardada, "Vigia");
+        let edicao = BotEdicao { nome: Some("Scout editado".into()), instrucoes: None, modelo: None, esforco: None };
+        Api::new().editar_bot(&credencial, &scout.id, &edicao).expect("editar pela API");
+        esperar(&mut cx, &janela, "o bot novo e a edição pelo fluxo", |janela| {
+            aberta(janela).is_some_and(|sessao| {
+                sessao.bots.iter().any(|bot| bot.id == novo.id) && sessao.bots.iter().any(|bot| bot.nome == "Scout editado")
+            })
+        });
+        // A pessoa abre o bot novo.
+        janela.update(&mut cx, |janela, cx| janela.selecionar(&credencial, novo.id.clone(), cx));
+
+        // A lista velha chega agora: não tira o bot novo, não desfaz a edição, não muda a seleção.
+        janela.update(&mut cx, |janela, cx| janela.ao_carregar_bots(&credencial, revisao, antiga, cx));
+        let como_esta = |janela: &Janela| {
+            let sessao = aberta(janela).expect("sessão");
+            let nomes: Vec<String> = sessao.bots.iter().map(|bot| bot.nome.clone()).collect();
+            (nomes, sessao.selecionado.clone())
+        };
+        let esperado = (vec!["Scout editado".to_owned(), "Vigia".to_owned()], Some(novo.id.clone()));
+        janela.read_with(&cx, |janela, _| assert_eq!(como_esta(janela), esperado));
+
+        // A busca é refeita, e a lista em dia diz o mesmo.
+        cx.run_until_parked();
+        janela.read_with(&cx, |janela, _| assert_eq!(como_esta(janela), esperado));
     }
 
     #[gpui::test]
