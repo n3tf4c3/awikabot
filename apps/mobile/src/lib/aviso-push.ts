@@ -6,8 +6,10 @@ export type SituacaoDoAviso =
   | 'sem_projeto'
   /** Simulador ou emulador: não recebem aviso push. */
   | 'sem_aparelho'
-  /** A pessoa não deixou o app mostrar avisos. */
+  /** A pessoa não deixou o app mostrar avisos, e o servidor esqueceu o endereço deste aparelho. */
   | 'sem_permissao'
+  /** A pessoa não deixou o app mostrar avisos, e o servidor não confirmou que esqueceu o endereço: tenta de novo. */
+  | 'esquecer_pendente'
   | 'registrado'
   /** O serviço de push ou o servidor não responderam como deviam; tenta de novo na próxima abertura. */
   | 'falhou';
@@ -26,13 +28,17 @@ export interface RecursosDoAviso {
   /** O endereço de aviso deste aparelho, que o serviço de push da Expo entrega. */
   obterEndereco(projetoExpo: string): Promise<string>;
   registrar(endereco: string): Promise<void>;
+  /** Pede ao servidor que esqueça o endereço deste aparelho. Vale também quando não havia nenhum. */
+  esquecer(): Promise<void>;
 }
 
 /**
  * Deixa o aparelho pronto para receber o aviso de pedido de aprovação com o app fechado: pede a
  * permissão, se ainda não foi pedida, pega o endereço no serviço de push da Expo e o entrega ao
- * servidor. Roda a cada abertura do app com sessão, porque o endereço pode mudar. Nunca rejeita:
- * sem aviso, o app funciona como antes, com os pedidos à vista só com ele aberto.
+ * servidor. Roda a cada abertura do app com sessão e a cada volta a ele, porque o endereço e a
+ * permissão podem mudar. Sem permissão, pede ao servidor que esqueça o endereço que este aparelho
+ * tenha deixado antes: quem tirou a permissão nos ajustes não deve continuar recebendo avisos pela
+ * Expo. Nunca rejeita: sem aviso, o app funciona como antes, com os pedidos à vista só com ele aberto.
  */
 export async function prepararAviso(recursos: RecursosDoAviso): Promise<SituacaoDoAviso> {
   if (recursos.projetoExpo === null) return 'sem_projeto';
@@ -42,7 +48,14 @@ export async function prepararAviso(recursos: RecursosDoAviso): Promise<Situacao
     let permissao = await recursos.permissao();
     // Só pergunta quem ainda não respondeu: depois de um "não", quem muda é a pessoa, nos ajustes.
     if (permissao === 'undetermined') permissao = await recursos.pedirPermissao();
-    if (permissao !== 'granted') return 'sem_permissao';
+    if (permissao !== 'granted') {
+      try {
+        await recursos.esquecer();
+        return 'sem_permissao';
+      } catch {
+        return 'esquecer_pendente';
+      }
+    }
     const endereco = await recursos.obterEndereco(recursos.projetoExpo);
     const lido = EsquemaAvisoDoDispositivo.safeParse({ endereco });
     if (!lido.success) return 'falhou';

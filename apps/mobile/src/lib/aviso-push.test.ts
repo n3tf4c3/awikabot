@@ -27,6 +27,9 @@ function recursos(extra: Partial<RecursosDoAviso> & { inicial?: Permissao; respo
     registrar: vi.fn(async () => {
       ordem.push('registrar');
     }),
+    esquecer: vi.fn(async () => {
+      ordem.push('esquecer');
+    }),
     ...resto,
   };
   return { montados, ordem };
@@ -48,12 +51,18 @@ describe('prepararAviso', () => {
   });
 
   it.each([
-    ['a pessoa diz não na pergunta', 'undetermined', 'denied', ['preparar', 'permissao', 'pedirPermissao']],
-    ['a pessoa já tinha dito não: não pergunta de novo', 'denied', 'granted', ['preparar', 'permissao']],
-  ] as const)('%s', async (_caso, inicial, resposta, esperado) => {
+    ['a pessoa diz não na pergunta', 'undetermined', 'denied', ['preparar', 'permissao', 'pedirPermissao', 'esquecer']],
+    ['a pessoa já tinha dito não: não pergunta de novo', 'denied', 'granted', ['preparar', 'permissao', 'esquecer']],
+  ] as const)('%s, e o servidor esquece o endereço que o aparelho tenha deixado', async (_caso, inicial, resposta, esperado) => {
     const { montados, ordem } = recursos({ inicial, resposta });
     await expect(prepararAviso(montados)).resolves.toBe('sem_permissao');
     expect(ordem).toEqual(esperado);
+    expect(montados.registrar).not.toHaveBeenCalled();
+  });
+
+  it('sem permissão, se o servidor não esquece o endereço, diz que isso ficou pendente', async () => {
+    const { montados } = recursos({ inicial: 'denied', esquecer: async () => Promise.reject(new Error('sem rede')) });
+    await expect(prepararAviso(montados)).resolves.toBe('esquecer_pendente');
     expect(montados.registrar).not.toHaveBeenCalled();
   });
 

@@ -7,9 +7,10 @@ import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { serve } from '@hono/node-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Evento } from '@awikabot/core';
+import type { Aprovacao, Evento } from '@awikabot/core';
 import { criarApi, type Api, type Buscar } from '../../mobile/src/lib/api';
 import { aprovacoesDoBot, ehAprovacao, intercalarAprovacoes, situacaoDoBot } from '../../mobile/src/lib/aprovacoes';
+import { prepararAviso, type Permissao, type RecursosDoAviso } from '../../mobile/src/lib/aviso-push';
 import { motoresParaCriar, opcoesDeModelo } from '../../mobile/src/lib/catalogo';
 import { mensagensVisiveis } from '../../mobile/src/lib/conversa';
 import { criarArmazemDados } from '../../mobile/src/lib/dados';
@@ -20,6 +21,7 @@ import { criarRecarga } from '../../mobile/src/lib/recarga';
 import type { Sessao } from '../../mobile/src/lib/sessao';
 import { criarApp } from './app';
 import { GestorDeAprovacoes } from './aprovacoes';
+import { AvisoPush, type MensagemDeAviso } from './aviso';
 import { abrirBanco } from './banco';
 import { criarCodigo, enderecosDeAviso, LimitadorDeTentativas } from './dispositivos';
 import { Barramento } from './eventos';
@@ -273,6 +275,55 @@ describe('cliente do app contra o servidor', () => {
     } finally {
       await esperar(() => !turnos.ativo(botId));
     }
+  });
+
+  it('quem tira a permissão de avisos não recebe mais aviso depois de reabrir o app', async () => {
+    const botId = (await api.listarBots()).bots[0]!.id;
+    const endereco = 'ExponentPushToken[permissaopermissaoperm]';
+    let permissao: Permissao = 'granted';
+    const doAparelho: RecursosDoAviso = {
+      projetoExpo: 'projeto-de-teste',
+      ehAparelho: true,
+      preparar: async () => {},
+      permissao: async () => permissao,
+      pedirPermissao: async () => permissao,
+      obterEndereco: async () => endereco,
+      registrar: (lido) => api.registrarAviso({ endereco: lido }),
+      esquecer: () => api.esquecerAviso(),
+    };
+    // Um serviço de push de mentira, que só conta o que recebe para cada endereço.
+    const recebidas: MensagemDeAviso[] = [];
+    const aviso = new AvisoPush({
+      banco,
+      buscar: async (_url, pedido) => {
+        const lote = JSON.parse(String(pedido.body)) as MensagemDeAviso[];
+        recebidas.push(...lote);
+        return Response.json({ data: lote.map((_, indice) => ({ status: 'ok', id: `recibo-${indice}` })) });
+      },
+    });
+    const pedido = (id: string): Aprovacao => ({
+      id,
+      botId,
+      mensagemId: 'mensagem00000001',
+      ferramenta: 'Bash',
+      resumo: 'echo oi',
+      estado: 'pendente',
+      criadaEm: 1,
+      resolvidaEm: null,
+    });
+    const paraEsteAparelho = () => recebidas.filter((mensagem) => mensagem.to === endereco).length;
+
+    // Com a permissão dada, o app deixa o endereço, e o pedido de aprovação vira aviso para ele.
+    await expect(prepararAviso(doAparelho)).resolves.toBe('registrado');
+    await aviso.avisarPedido(pedido('aprovacao0000001'));
+    expect(paraEsteAparelho()).toBe(1);
+
+    // A pessoa tira a permissão nos ajustes do sistema e reabre o app: o servidor esquece o endereço.
+    permissao = 'denied';
+    await expect(prepararAviso(doAparelho)).resolves.toBe('sem_permissao');
+    await aviso.avisarPedido(pedido('aprovacao0000002'));
+    expect(paraEsteAparelho()).toBe(1);
+    expect(enderecosDeAviso(banco).map((destino) => destino.endereco)).not.toContain(endereco);
   });
 
   it('desparear revoga o token: a API e o fluxo passam a ser recusados', async () => {
