@@ -592,6 +592,76 @@ function Get-TextoDaGuardaDoSandbox {
     return $arvore.EndBlock.Statements[0].Extent.Text
 }
 
+# O que diz que há um Windows Sandbox aberto, medido em 29/11/2026 com o aplicativo da Store
+# (MicrosoftWindows.WindowsSandbox 0.8.114): o `wsb list` lista o ambiente, e existem a janela dele
+# (WindowsSandboxRemoteSession) e a máquina (vmmemWindowsSandbox). Desligar a máquina por dentro,
+# encerrar a janela ou `wsb stop` levam os três juntos, em até três segundos. Nos primeiros dois
+# segundos depois de abrir, a janela e a máquina já existem e o `wsb list` ainda sai vazio: por
+# isso os processos valem sempre, e não só quando falta o `wsb`. WindowsSandbox e
+# WindowsSandboxClient são os do Sandbox que vinha com o Windows, antes do aplicativo, que não
+# tem `wsb`; não foram medidos aqui.
+#
+# O processo de fundo do aplicativo, WindowsSandboxServer, não conta. Ele fica vivo sem Sandbox
+# nenhum, o próprio `wsb` o sobe a cada chamada, e ele volta depois que o Sandbox fecha. Os scripts
+# o ignoram e não o encerram: encerrá-lo não adianta, porque a chamada seguinte ao `wsb` o sobe de
+# novo, e ele não impede de abrir o Sandbox, que sobe com ele vivo.
+$script:ProcessosDoSandboxAberto = @('WindowsSandboxRemoteSession', 'vmmemWindowsSandbox', 'WindowsSandboxClient', 'WindowsSandbox')
+# Os que fecham o Sandbox quando encerrados: a janela. A máquina é do sistema e sai junto.
+$script:JanelasDoSandbox = @('WindowsSandboxRemoteSession', 'WindowsSandboxClient', 'WindowsSandbox')
+
+# O `wsb` do aplicativo do Windows Sandbox, ou nada, se ele não está neste computador.
+function Get-WsbDoSistema {
+    $achado = Get-Command 'wsb' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($achado) { return $achado.Source }
+    return ''
+}
+
+# Os ambientes que o `wsb` diz em execução. `Respondeu` é falso quando não há `wsb`, quando ele sai
+# com erro ou quando a resposta não se lê: aí só os processos dizem se há Sandbox aberto.
+function Get-AmbientesDoWsb {
+    param([string]$Wsb)
+    $semResposta = [pscustomobject]@{ Respondeu = $false; Quantos = 0; Ids = @() }
+    if (-not $Wsb) { return $semResposta }
+    try { $lido = ((Invoke-Programa $Wsb @('list', '--raw')) -join "`n") | ConvertFrom-Json } catch { return $semResposta }
+    if (-not $lido -or @($lido.PSObject.Properties.Name) -notcontains 'WindowsSandboxEnvironments') { return $semResposta }
+    $ambientes = @($lido.WindowsSandboxEnvironments | Where-Object { $_ })
+    # Só um id no formato que o `wsb` aceita volta para ele, no `wsb stop`.
+    $ids = @($ambientes | ForEach-Object { [string]$_.Id } | Where-Object { $_ -match '^[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$' })
+    return [pscustomobject]@{ Respondeu = $true; Quantos = $ambientes.Count; Ids = $ids }
+}
+
+# Há um Windows Sandbox aberto neste computador? Devolve o que foi visto, para a mensagem de
+# recusa, ou um texto vazio. `$Wsb` e `$Processos` são para o teste; sem eles, valem o `wsb` e os
+# processos deste computador.
+function Get-SandboxAberto {
+    param([string]$Wsb = (Get-WsbDoSistema), [string[]]$Processos = @(Get-Process | ForEach-Object { $_.ProcessName }))
+    $visto = @()
+    $ambientes = Get-AmbientesDoWsb $Wsb
+    if ($ambientes.Quantos -gt 0) { $visto += "o wsb lista $($ambientes.Quantos) em execucao" }
+    $abertos = @($Processos | Where-Object { $script:ProcessosDoSandboxAberto -contains $_ } | Sort-Object -Unique)
+    if ($abertos.Count -gt 0) { $visto += "processo $($abertos -join ', ')" }
+    return ($visto -join '; ')
+}
+
+function Test-SandboxAberto {
+    param([string]$Wsb = (Get-WsbDoSistema), [string[]]$Processos = @(Get-Process | ForEach-Object { $_.ProcessName }))
+    return [bool](Get-SandboxAberto $Wsb $Processos)
+}
+
+# Fecha os Windows Sandbox abertos: pelo `wsb stop` e, se ainda restar algum, encerrando a janela,
+# que leva a máquina junto. O WindowsSandboxServer fica. `$EncerrarJanelas` é para o teste, que
+# não pode fechar um Sandbox de verdade.
+function Stop-SandboxesAbertos {
+    param([string]$Wsb = (Get-WsbDoSistema), [scriptblock]$EncerrarJanelas)
+    foreach ($id in (Get-AmbientesDoWsb $Wsb).Ids) {
+        try { Invoke-Programa $Wsb @('stop', '--id', $id) | Out-Null } catch { }
+    }
+    if (-not $EncerrarJanelas) {
+        $EncerrarJanelas = { Get-Process -Name $script:JanelasDoSandbox -ErrorAction SilentlyContinue | Stop-Process -Force -Confirm:$false -ErrorAction SilentlyContinue }
+    }
+    & $EncerrarJanelas
+}
+
 # Os hashes dos arquivos de uma pasta batem com os que a conferência dos artefatos registrou?
 # Devolve um problema por arquivo que falta ou difere.
 function Get-ProblemasDosArquivos {

@@ -1,8 +1,10 @@
 # Teste do que a conferência depois de publicar (ver-atualizacao.ps1) decide sem o Sandbox: o
 # julgamento do histórico, de quem a evidência diz que foram os cliques, as recusas da versão
 # anterior, que o QA também usa, e qual é a última versão pública quando a lista de releases não
-# cabe numa página. E da guarda que abre os dois roteiros de dentro do Sandbox, o desta
-# conferência e o do QA: eles começam por ela, e ela para fora da conta do Sandbox.
+# cabe numa página. Da regra que diz se há um Windows Sandbox aberto e de como ele é fechado, que
+# esta conferência e o QA usam, com um `wsb` de mentira. E da guarda que abre os dois roteiros de
+# dentro do Sandbox, o desta conferência e o do QA: eles começam por ela, e ela para fora da conta
+# do Sandbox.
 #
 #   powershell -ExecutionPolicy Bypass -File apps/desktop/distribuicao/windows/testes/testar-ver-atualizacao.ps1
 #
@@ -234,6 +236,97 @@ try {
     if ($semFim.Erro.IndexOf('a lista de releases nao acabou', [StringComparison]::Ordinal) -lt 0) { $motivos += "nao parou no teto: '$($semFim.Erro)'" }
     if (($semFim.Paginas -join ' ') -cne ((Paginas-Pedidas $paginacao.Teto) -join ' ')) { $motivos += "foram $($semFim.Paginas.Count) pedidos, e nao $($paginacao.Teto), um por pagina" }
     Anotar-Caso 'releases: lista que nao acaba para no teto de paginas' $motivos
+
+    # --- Se há um Windows Sandbox aberto ---
+    # O `wsb` é o de mentira e os processos são uma lista de nomes: nada aqui abre, procura ou
+    # fecha um Sandbox de verdade. As respostas e os nomes são os medidos com o aplicativo do
+    # Windows Sandbox 0.8.114 (Get-SandboxAberto, em comum.ps1).
+    $wsb = Join-Path $PSScriptRoot 'wsb-de-mentira.ps1'
+    $idAberto = '5df1bd71-6dfd-4cd7-95c7-dbcb83522774'
+    $outroId = 'fb09ce3d-e0d0-405b-a4a9-9967b3118801'
+    function Lista-DoWsb([string[]]$ids) {
+        return ConvertTo-Json -InputObject ([ordered]@{ WindowsSandboxEnvironments = @($ids | ForEach-Object { [ordered]@{ Id = $_ } }) }) -Depth 4
+    }
+    $listaVazia = Lista-DoWsb @()
+    $listaComUm = Lista-DoWsb @($idAberto)
+    # Um computador sem Sandbox, mas com o servidor do aplicativo vivo e outro programa com "sandbox" no nome.
+    $semSandbox = @('explorer', 'svchost', 'codex-windows-sandbox-service', 'WindowsSandboxServer')
+    $comSandbox = $semSandbox + @('WindowsSandboxRemoteSession', 'vmmemWindowsSandbox')
+    $estadosDoWsb = 0
+    # Roda a ação com o `wsb` de mentira respondendo `$lista` e saindo com `$codigo`, e devolve o
+    # que ela devolveu, o erro que ela lançou e as chamadas que o `wsb` recebeu.
+    function Com-Wsb([string]$lista, [int]$codigo, [scriptblock]$acao, [switch]$FalharAoParar) {
+        $script:estadosDoWsb++
+        $estado = Join-Path $area "wsb-$script:estadosDoWsb"
+        New-Item -ItemType Directory -Force $estado | Out-Null
+        Write-TextoSemBom (Join-Path $estado 'lista.txt') $lista
+        Write-TextoSemBom (Join-Path $estado 'codigo.txt') "$codigo"
+        if ($FalharAoParar) { New-Item -ItemType File (Join-Path $estado 'falhar-ao-parar') | Out-Null }
+        $visto = [pscustomobject]@{ Resultado = $null; Erro = ''; Chamadas = @() }
+        $env:AWIKA_WSB_DE_MENTIRA = $estado
+        try { $visto.Resultado = & $acao } catch { $visto.Erro = "$_" }
+        finally { Remove-Item Env:\AWIKA_WSB_DE_MENTIRA -ErrorAction SilentlyContinue }
+        $chamadas = Join-Path $estado 'chamadas.log'
+        if (Test-Path $chamadas) { $visto.Chamadas = @(Get-Content $chamadas) }
+        return $visto
+    }
+    # `$qualWsb` vazio é o computador sem `wsb`. Get-SandboxAberto e Test-SandboxAberto têm de
+    # concordar, e o `wsb`, quando há, só recebe o pedido da lista, uma vez para cada uma.
+    function Esperar-Sandbox([string]$nome, [string]$qualWsb, [string]$lista, [int]$codigo, [string[]]$processos, [bool]$aberto, [string]$trecho = '') {
+        $visto = Com-Wsb $lista $codigo { [pscustomobject]@{ Texto = (Get-SandboxAberto $qualWsb $processos); Aberto = (Test-SandboxAberto $qualWsb $processos) } }
+        $motivos = @()
+        if ($visto.Erro) { $motivos += "parou: $($visto.Erro)" }
+        else {
+            $texto = [string]$visto.Resultado.Texto
+            if ([bool]$texto -ne $aberto) { $motivos += $(if ($aberto) { 'nao viu o Sandbox aberto' } else { "viu um Sandbox aberto: $texto" }) }
+            if ($visto.Resultado.Aberto -ne [bool]$texto) { $motivos += "Test-SandboxAberto saiu $($visto.Resultado.Aberto), e Get-SandboxAberto, '$texto'" }
+            if ($trecho -and $texto.IndexOf($trecho, [StringComparison]::Ordinal) -lt 0) { $motivos += "o que foi visto nao traz '$trecho': '$texto'" }
+        }
+        $esperadas = if ($qualWsb) { 'list --raw | list --raw' } else { '' }
+        if (($visto.Chamadas -join ' | ') -cne $esperadas) { $motivos += "o wsb recebeu: '$($visto.Chamadas -join ' | ')'" }
+        Anotar-Caso $nome $motivos
+    }
+
+    Esperar-Sandbox 'sandbox: computador sem Sandbox nem servidor' $wsb $listaVazia 0 @('explorer', 'svchost') $false
+    Esperar-Sandbox 'sandbox: o servidor ocioso do aplicativo nao e um Sandbox aberto' $wsb $listaVazia 0 $semSandbox $false
+    Esperar-Sandbox 'sandbox: aberto, com o wsb e os processos' $wsb $listaComUm 0 $comSandbox $true 'o wsb lista 1 em execucao; processo vmmemWindowsSandbox, WindowsSandboxRemoteSession'
+    Esperar-Sandbox 'sandbox: o wsb lista, sem janela' $wsb $listaComUm 0 $semSandbox $true 'o wsb lista 1 em execucao'
+    Esperar-Sandbox 'sandbox: abrindo, a janela antes de o wsb listar' $wsb $listaVazia 0 ($semSandbox + 'WindowsSandboxRemoteSession') $true 'processo WindowsSandboxRemoteSession'
+    Esperar-Sandbox 'sandbox: so a maquina do Sandbox' $wsb $listaVazia 0 ($semSandbox + 'vmmemWindowsSandbox') $true 'processo vmmemWindowsSandbox'
+    Esperar-Sandbox 'sandbox: dois listados' $wsb (Lista-DoWsb @($idAberto, $outroId)) 0 $comSandbox $true 'o wsb lista 2 em execucao'
+    Esperar-Sandbox 'sandbox: ambiente com id fora do formato ainda conta' $wsb (Lista-DoWsb @('nao-e-um-id')) 0 $semSandbox $true 'o wsb lista 1 em execucao'
+    Esperar-Sandbox 'sandbox: sem wsb, o servidor ocioso' '' '' 0 $semSandbox $false
+    Esperar-Sandbox 'sandbox: sem wsb, a janela do Sandbox que vinha com o Windows' '' '' 0 ($semSandbox + 'WindowsSandboxClient') $true 'processo WindowsSandboxClient'
+    Esperar-Sandbox 'sandbox: sem wsb, o Sandbox que vinha com o Windows' '' '' 0 ($semSandbox + 'WindowsSandbox') $true 'processo WindowsSandbox'
+    Esperar-Sandbox 'sandbox: wsb que falha, com o servidor ocioso' $wsb 'o servico do Windows Sandbox nao respondeu' 1 $semSandbox $false
+    Esperar-Sandbox 'sandbox: wsb que falha nao esconde a janela' $wsb 'o servico do Windows Sandbox nao respondeu' 1 $comSandbox $true 'processo vmmemWindowsSandbox, WindowsSandboxRemoteSession'
+    Esperar-Sandbox 'sandbox: resposta do wsb que nao e JSON' $wsb $idAberto 0 $semSandbox $false
+    Esperar-Sandbox 'sandbox: resposta do wsb sem a lista de ambientes' $wsb '{ "Outro": [] }' 0 $semSandbox $false
+
+    # Fechar: o `wsb stop` para cada ambiente listado com id no formato, e depois as janelas.
+    $janelasEncerradas = 0
+    function Esperar-Fechamento([string]$nome, [string]$qualWsb, [string]$lista, [string[]]$esperadas, [switch]$FalharAoParar) {
+        $script:janelasEncerradas = 0
+        $visto = Com-Wsb $lista 0 { Stop-SandboxesAbertos $qualWsb { $script:janelasEncerradas++ } } -FalharAoParar:$FalharAoParar
+        $motivos = @()
+        if ($visto.Erro) { $motivos += "parou: $($visto.Erro)" }
+        if (($visto.Chamadas -join ' | ') -cne ($esperadas -join ' | ')) { $motivos += "o wsb recebeu: '$($visto.Chamadas -join ' | ')'" }
+        if ($script:janelasEncerradas -ne 1) { $motivos += "as janelas foram encerradas $script:janelasEncerradas vezes, e nao uma" }
+        Anotar-Caso $nome $motivos
+    }
+    Esperar-Fechamento 'fechar: para pelo wsb cada ambiente, menos o de id fora do formato, e encerra as janelas' $wsb (Lista-DoWsb @($idAberto, 'nao-e-um-id', $outroId)) @('list --raw', "stop --id $idAberto", "stop --id $outroId")
+    Esperar-Fechamento 'fechar: nada listado, so as janelas' $wsb $listaVazia @('list --raw')
+    Esperar-Fechamento 'fechar: sem wsb, so as janelas' '' '' @()
+    Esperar-Fechamento 'fechar: wsb que nao para nao impede de encerrar as janelas' $wsb $listaComUm @('list --raw', "stop --id $idAberto") -FalharAoParar
+
+    # Os dois scripts que abrem o Sandbox perguntam pela regra de comum.ps1, e não procuram processo por conta própria.
+    foreach ($nome in 'qa-sandbox.ps1', 'ver-atualizacao.ps1') {
+        $texto = Get-Content -Raw (Join-Path $PSScriptRoot "..\$nome")
+        $motivos = @()
+        if ($texto -match 'Get-Process') { $motivos += 'procura processo por conta propria' }
+        foreach ($funcao in 'Get-SandboxAberto', 'Stop-SandboxesAbertos') { if ($texto -notmatch $funcao) { $motivos += "nao usa $funcao" } }
+        Anotar-Caso "sandbox: o $nome usa a regra de comum.ps1" $motivos
+    }
 
     # --- A guarda dos roteiros que rodam dentro do Sandbox ---
     # Os roteiros de verdade são só lidos e analisados. O que roda aqui é a primeira instrução de
