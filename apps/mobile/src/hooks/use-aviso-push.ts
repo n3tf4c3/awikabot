@@ -4,9 +4,10 @@ import * as Notifications from 'expo-notifications';
 import { AndroidImportance } from 'expo-notifications';
 import { router } from 'expo-router';
 import { useEffect, useRef } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import { botDoAviso, prepararAviso, type Permissao, type RecursosDoAviso } from '@/lib/aviso-push';
+import { criarRecarga } from '@/lib/recarga';
 import type { Sessao } from '@/lib/sessao';
 import { api } from '@/servicos';
 
@@ -29,7 +30,8 @@ function comoPermissao(status: string): Permissao {
   return status === 'granted' || status === 'denied' ? status : 'undetermined';
 }
 
-const recursos: RecursosDoAviso = {
+/** O que vem do sistema. O que fala com o servidor é montado por sessão, em `useAvisoPush`. */
+const doSistema: Omit<RecursosDoAviso, 'registrar' | 'esquecer'> = {
   projetoExpo: projetoExpo(),
   ehAparelho: Device.isDevice,
   async preparar() {
@@ -44,16 +46,42 @@ const recursos: RecursosDoAviso = {
   permissao: async () => comoPermissao((await Notifications.getPermissionsAsync()).status),
   pedirPermissao: async () => comoPermissao((await Notifications.requestPermissionsAsync()).status),
   obterEndereco: async (projectId) => (await Notifications.getExpoPushTokenAsync({ projectId })).data,
-  registrar: (endereco) => api.registrarAviso({ endereco }),
 };
 
 /**
- * Liga o aviso push à sessão: a cada sessão aberta, deixa o aparelho pronto para receber o aviso de
- * pedido de aprovação, e o toque num aviso abre a conversa do bot que pede. Sem sessão, nada.
+ * Liga o aviso push à sessão: a cada sessão aberta e a cada volta ao app, deixa o aparelho pronto
+ * para receber o aviso de pedido de aprovação, ou, sem permissão, tira o endereço do servidor; e o
+ * toque num aviso abre a conversa do bot que pede. Sem sessão, nada.
  */
 export function useAvisoPush(sessao: Sessao | null): void {
   useEffect(() => {
-    if (sessao !== null) void prepararAviso(recursos);
+    if (sessao === null) return;
+    // Só a sessão que começou a preparação fala com o servidor: trocada a sessão, o que ainda estava
+    // em curso não registra nem esquece nada na seguinte.
+    let encerrada = false;
+    const daSessao = (pedido: () => Promise<void>): Promise<void> =>
+      encerrada ? Promise.reject(new Error('a sessão acabou')) : pedido();
+    const recursos: RecursosDoAviso = {
+      ...doSistema,
+      registrar: (endereco) => daSessao(() => api.registrarAviso({ endereco })),
+      esquecer: () => daSessao(() => api.esquecerAviso()),
+    };
+    // Se o servidor não confirma que esqueceu o endereço, a recarga tenta de novo, com espera crescente.
+    const recarga = criarRecarga({
+      carregar: async () => {
+        if ((await prepararAviso(recursos)) === 'esquecer_pendente') throw new Error('o servidor não esqueceu o endereço');
+      },
+    });
+    recarga.pedir();
+    // A permissão pode ter mudado nos ajustes do sistema enquanto o app estava fora da tela.
+    const estadoDoApp = AppState.addEventListener('change', (estado) => {
+      if (estado === 'active') recarga.pedir();
+    });
+    return () => {
+      encerrada = true;
+      recarga.parar();
+      estadoDoApp.remove();
+    };
   }, [sessao]);
 
   const resposta = Notifications.useLastNotificationResponse();
