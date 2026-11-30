@@ -37,6 +37,7 @@ use gpui::{
 };
 
 use crate::atualizador::{Configuracao, PainelDeAtualizacao};
+use crate::bandeja::{self, DaBandeja};
 use crate::campo::{CampoDeTexto, Confirmado};
 use crate::tema;
 
@@ -78,6 +79,45 @@ pub fn ligar_avisos(janela: WindowHandle<Janela>, cx: &mut App) {
         // Uma janela que já fechou não tem o que mostrar.
         let _ = janela.update(cx, |janela, window, cx| janela.ao_responder_aviso(&resposta, window, cx));
     });
+}
+
+/// Onde está a janela do app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Presenca {
+    NaTela,
+    /// Fechada para a bandeja: o app continua aberto, sem janela à mostra.
+    Escondida,
+    /// Aberto pelo Windows na entrada da sessão, o app começa só na bandeja.
+    NuncaMostrada,
+}
+
+/// Liga a janela ao ícone da bandeja. Fechar a janela só a esconde: o app segue conectado e
+/// avisando dos pedidos pelo sistema. O ícone a mostra de novo ou encerra o app. Chamado uma vez,
+/// depois de a janela abrir, e só quando o ícone foi para a bandeja; `sem_mostrar` quando a
+/// janela foi aberta sem aparecer.
+pub fn ligar_bandeja(janela: WindowHandle<Janela>, mut eventos: mpsc::UnboundedReceiver<DaBandeja>, sem_mostrar: bool, cx: &mut App) {
+    let _ = janela.update(cx, |janela, window, cx| {
+        if sem_mostrar {
+            janela.presenca = Presenca::NuncaMostrada;
+        }
+        window.on_window_should_close(cx, |window, cx| {
+            // Sem a raiz não há o que esconder: a janela fecha como fecharia sem bandeja.
+            let Some(Some(raiz)) = window.root::<Janela>() else { return true };
+            raiz.update(cx, |janela, cx| janela.ir_para_a_bandeja(window, cx));
+            false
+        });
+    });
+    cx.spawn(async move |cx| {
+        while let Some(pedido) = eventos.next().await {
+            cx.update(|cx| match pedido {
+                DaBandeja::Abrir => {
+                    let _ = janela.update(cx, |janela, window, cx| janela.trazer_para_a_frente(window, cx));
+                }
+                DaBandeja::Sair => cx.quit(),
+            });
+        }
+    })
+    .detach();
 }
 
 fn etiqueta_do_aviso(aprovacao_id: &str) -> String {
@@ -196,6 +236,8 @@ pub struct Janela {
     desta_janela: AnyWindowHandle,
     /// A janela está na frente: quem está olhando para ela não precisa de aviso do sistema.
     na_frente: bool,
+    /// Se a janela está na tela ou só o ícone na bandeja.
+    presenca: Presenca,
     /// Pedidos de aprovação com aviso do sistema ainda à mostra.
     avisados: HashSet<String>,
     /// O aviso de versão nova. Não existe onde não há pacote para baixar.
@@ -256,6 +298,7 @@ impl Janela {
             ultimo_campo: None,
             desta_janela: window.window_handle(),
             na_frente: window.is_window_active(),
+            presenca: Presenca::NaTela,
             avisados: HashSet::new(),
             atualizacao: atualizacao.map(|configuracao| cx.new(|cx| PainelDeAtualizacao::new(configuracao, cx))),
             _observadores: observadores,
@@ -914,11 +957,33 @@ impl Janela {
         }
     }
 
-    /// A pessoa clicou num aviso do sistema: a janela vem para a frente, na conversa do pedido.
-    fn ao_responder_aviso(&mut self, resposta: &SystemNotificationResponse, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(aprovacao_id) = resposta.tag.strip_prefix(ETIQUETA_DE_APROVACAO) else { return };
+    /// A pessoa fechou a janela com o ícone na bandeja: ela some da tela e da barra de tarefas, e
+    /// os pedidos que chegarem viram aviso do sistema.
+    fn ir_para_a_bandeja(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        bandeja::esconder(window);
+        self.presenca = Presenca::Escondida;
+        self.ao_mudar_de_plano(false, cx);
+        cx.notify();
+    }
+
+    /// Mostra a janela, se estava na bandeja, e a traz para a frente.
+    fn trazer_para_a_frente(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A janela que nunca apareceu a GPUI põe na tela ao ativá-la, no lugar e no tamanho
+        // pedidos na abertura; a escondida depois de aparecer volta como estava.
+        if self.presenca == Presenca::Escondida {
+            bandeja::mostrar(window);
+        }
+        self.presenca = Presenca::NaTela;
         window.activate_window();
         cx.activate(true);
+        cx.notify();
+    }
+
+    /// A pessoa clicou num aviso do sistema: a janela vem para a frente, na conversa do pedido,
+    /// também se estava na bandeja.
+    fn ao_responder_aviso(&mut self, resposta: &SystemNotificationResponse, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(aprovacao_id) = resposta.tag.strip_prefix(ETIQUETA_DE_APROVACAO) else { return };
+        self.trazer_para_a_frente(window, cx);
         self.avisados.remove(aprovacao_id);
         let Tela::Sessao(sessao) = &self.tela else { return };
         let Some(bot_id) = sessao.aprovacoes.obter(aprovacao_id).map(|aprovacao| aprovacao.bot_id.clone()) else { return };
@@ -2926,6 +2991,73 @@ mod testes {
                 && estados_dos_pedidos(janela) == [AprovacaoEstado::Pendente]
         });
         assert!(na_tela(&mut cx, "aprovar"));
+    }
+
+    // --- Bandeja -------------------------------------------------------------------
+
+    /// Liga a janela de teste a um ícone de mentira, pelo mesmo caminho do app: os eventos que o
+    /// ícone de verdade mandaria entram pelo canal devolvido.
+    fn ligar_bandeja_de_teste(cx: &mut VisualTestContext, sem_mostrar: bool) -> mpsc::UnboundedSender<DaBandeja> {
+        let (icone, eventos) = mpsc::unbounded();
+        let janela = cx.window_handle().downcast::<Janela>().expect("a janela do app");
+        TestAppContext::update(cx, |cx| ligar_bandeja(janela, eventos, sem_mostrar, cx));
+        icone
+    }
+
+    /// O que o Windows faz com a janela escondida: ela deixa de ser a da frente.
+    fn fechar_para_a_bandeja(cx: &mut VisualTestContext) {
+        assert!(!cx.simulate_close(), "com o ícone na bandeja, fechar não fecha a janela");
+        cx.deactivate_window();
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn com_a_bandeja_fechar_so_esconde_e_o_pedido_vira_aviso_que_traz_a_janela_de_volta(cx: &mut TestAppContext) {
+        let (_servidor, guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+        let _icone = ligar_bandeja_de_teste(&mut cx, false);
+        fechar_para_a_bandeja(&mut cx);
+        janela.read_with(&cx, |janela, _| {
+            assert_eq!(janela.presenca, Presenca::Escondida);
+            assert!(!janela.na_frente);
+            assert!(conectada(janela), "a sessão segue conectada");
+        });
+
+        Api::new().enviar_turno(&guardada.credencial(), &bot.id, &PedidoTurno { texto: "!comando uptime".into() }).expect("turno");
+        esperar(&mut cx, &janela, "pedido pendente", |janela| estados_dos_pedidos(janela) == [AprovacaoEstado::Pendente]);
+        let avisos = cx.shown_system_notifications();
+        assert_eq!(avisos.len(), 1, "o pedido que chega com a janela na bandeja vira aviso: {avisos:?}");
+
+        // O clique no aviso traz a janela escondida de volta, no cartão do pedido.
+        cx.simulate_system_notification_response(SystemNotificationResponse { tag: avisos[0].tag.clone(), action_id: None });
+        esperar(&mut cx, &janela, "janela de volta, na frente", |janela| janela.presenca == Presenca::NaTela && janela.na_frente);
+        assert!(na_tela(&mut cx, "aprovar"));
+    }
+
+    #[gpui::test]
+    fn o_icone_da_bandeja_mostra_a_janela_escondida(cx: &mut TestAppContext) {
+        let (_servidor, _guardada, _bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+        let icone = ligar_bandeja_de_teste(&mut cx, false);
+        fechar_para_a_bandeja(&mut cx);
+        janela.read_with(&cx, |janela, _| assert_eq!(janela.presenca, Presenca::Escondida));
+
+        icone.unbounded_send(DaBandeja::Abrir).expect("clique no ícone");
+        esperar(&mut cx, &janela, "janela de volta, na frente", |janela| janela.presenca == Presenca::NaTela && janela.na_frente);
+        // E fecha para a bandeja de novo, quantas vezes for.
+        fechar_para_a_bandeja(&mut cx);
+        janela.read_with(&cx, |janela, _| assert_eq!(janela.presenca, Presenca::Escondida));
+    }
+
+    #[gpui::test]
+    fn aberto_pelo_windows_o_app_comeca_so_na_bandeja_e_o_icone_mostra_a_janela(cx: &mut TestAppContext) {
+        let (_servidor, _guardada, _bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+        cx.deactivate_window();
+        let icone = ligar_bandeja_de_teste(&mut cx, true);
+        janela.read_with(&cx, |janela, _| {
+            assert_eq!(janela.presenca, Presenca::NuncaMostrada);
+            assert!(aberta(janela).is_some(), "a sessão do cofre abre mesmo sem a janela à mostra");
+        });
+        icone.unbounded_send(DaBandeja::Abrir).expect("clique no ícone");
+        esperar(&mut cx, &janela, "janela na frente", |janela| janela.presenca == Presenca::NaTela && janela.na_frente);
     }
 
     #[gpui::test]

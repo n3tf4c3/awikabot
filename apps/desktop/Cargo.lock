@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "awikabot-cliente"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "awikabot-cliente",
  "serde",
@@ -492,13 +492,14 @@ dependencies = [
 
 [[package]]
 name = "awikabot-desktop"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "awikabot-cliente",
  "futures",
  "gpui",
  "gpui_platform",
  "keyring",
+ "raw-window-handle",
  "sha2",
  "unicode-segmentation",
  "windows-sys 0.61.2",
