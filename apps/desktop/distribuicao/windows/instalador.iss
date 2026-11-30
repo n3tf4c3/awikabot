@@ -6,12 +6,13 @@
 ;
 ; O que o instalador faz: instala so para o usuario, sem pedir administrador, em
 ; %LOCALAPPDATA%\Programs\awikabot; cria o atalho do Menu Iniciar com a identidade do app, para
-; o aviso do sistema sair com o nome e o icone dele. Nao mexe em PATH, inicializacao do Windows,
-; firewall nem servicos.
+; o aviso do sistema sair com o nome e o icone dele. Nao mexe em PATH, firewall nem servicos, e
+; nao grava a inicializacao do Windows: o "Abrir com o Windows" e o app quem grava, a pedido da
+; pessoa, pelo menu do icone na bandeja.
 ;
-; O que a desinstalacao faz: confere se o app esta aberto e pede para fecha-lo; chama o app para
-; esvaziar o cofre de credenciais; tira os arquivos, o atalho, o registro da identidade e a
-; pasta de dados do app.
+; O que a desinstalacao faz: confere se o app esta aberto, talvez so na bandeja, e pede para
+; sair dele; chama o app para esvaziar o cofre de credenciais; tira os arquivos, o atalho, o
+; registro da identidade, o "Abrir com o Windows" e a pasta de dados do app.
 
 #ifndef Versao
   #error Informe a versao: /DVersao=x.y.z
@@ -95,6 +96,9 @@ Name: "{autoprograms}\awikabot"; Filename: "{app}\awikabot.exe"; AppUserModelID:
 [Registry]
 ; O app grava esta chave ao mostrar o primeiro aviso do sistema; ela sai com a desinstalacao.
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#Identidade}"; Flags: dontcreatekey uninsdeletekey
+; O "Abrir com o Windows", que o app grava se a pessoa pedir. A instalacao nao cria nada aqui; a
+; desinstalacao tira o valor, com o nome da identidade (inicializacao.rs).
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "{#Identidade}"; Flags: dontcreatekey uninsdeletevalue
 
 [UninstallDelete]
 ; A pasta de dados do app: as preferencias e os pacotes que o atualizador baixou.
@@ -117,7 +121,8 @@ begin
 end;
 
 // Com o app aberto o Windows nao deixa apagar o executavel, e a desinstalacao ficaria pela
-// metade. O app cria um objeto com o nome da identidade enquanto esta aberto.
+// metade. O app cria um objeto com o nome da identidade enquanto esta aberto, tambem quando so o
+// icone esta na bandeja.
 function InitializeUninstall: Boolean;
 begin
   Result := True;
@@ -128,7 +133,7 @@ begin
       Result := False;
       Exit;
     end;
-    if MsgBox('O awikabot esta aberto. Feche o app e escolha OK para continuar a desinstalacao.', mbInformation, MB_OKCANCEL) <> IDOK then
+    if MsgBox('O awikabot esta aberto, talvez so com o icone na bandeja. Saia pelo menu do icone (Sair) e escolha OK para continuar a desinstalacao.', mbInformation, MB_OKCANCEL) <> IDOK then
     begin
       Result := False;
       Exit;

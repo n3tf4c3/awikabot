@@ -738,6 +738,26 @@ Não coberto, desta versão: as listas de motor, modelo e esforço no app instal
 
 Não coberto ainda: a linha do pedido resolvido no app de desktop de verdade depois de reabrir, que é o motivo da 0.1.3 e só tem o teste da janela; o ícone novo no atalho, no instalador e no aviso do sistema, que nenhuma conferência olha; os cliques do roteiro em outra escala de tela, em outro tamanho de janela e no tema escuro, e o painel da lateral da conversa, com o app pareado; a conferência de revogação com o computador sem rede; a recusa do roteiro do instalador diante de outra versão do Inno Setup. No Sandbox a conta é administradora, e a instalação sem privilégios é conferida pelo lugar dos arquivos e do registro, não com um usuário comum. A assinatura e a publicação só rodaram neste PC; a CI monta o pacote sem assinatura no Windows a cada PR.
 
+### Bandeja no Windows (2026-11-30)
+
+Em 30/11 o titular pôs o desktop na frente do celular e escolheu começar pela bandeja: fechar a janela deixa o app aberto, com o aviso de pedido de aprovação chegando, e "Abrir com o Windows" vira opção, desligada por padrão, que o desinstalador tira. Estava para depois desde a decisão de 24/11, por pedir um crate novo.
+
+- **Ícone sem crate novo.** `bandeja.rs` põe o ícone pela API do Windows, numa janela invisível do próprio app, criada na thread da interface, cujas mensagens a GPUI já despacha. O clique e o teclado no ícone abrem a janela. O menu tem "Abrir o awikabot", "Abrir com o Windows" e "Sair". Quando o Explorer reinicia, o ícone volta.
+- **Fechar só esconde.** Com o ícone na bandeja, o pedido de fechar a janela vira esconder, e o app segue conectado. O pedido de aprovação vira aviso do sistema, e o clique nele traz a janela de volta, na conversa do pedido. Esconder e mostrar vão pela fila de mensagens: a troca na hora mandaria à GPUI, no meio do fechamento, mensagens de ativação que ela atenderia por dentro.
+- **Um app só.** Abrir o app de novo acha o aberto pela classe da janela do ícone e pede a ele que mostre a janela; a segunda abertura sai. `--sair` pede ao aberto o mesmo que o "Sair" do menu, e é por ele que o QA encerra o app.
+- **Abrir com o Windows.** `inicializacao.rs` grava em `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` um valor com o nome da identidade e a linha do executável com `--na-bandeja`, que abre o app só com o ícone. Só existe no build de release: o de desenvolvimento gravaria o executável da pasta de build. A marca no menu lê o registro a cada vez que ele abre. O instalador não grava nada ali; o desinstalador tira o valor.
+- **Sem ícone, como antes.** Se o Windows não aceita o ícone, a janela aparece, também com `--na-bandeja`, e fechá-la encerra o app. No macOS nada mudou.
+- **A opção ficou no menu do ícone, e não numa tela.** A tela de pareamento não mudou, e os cliques por coordenada da conferência depois de publicar seguem valendo.
+- **Versão 0.1.6** declarada, para o QA partir da 0.1.5 publicada.
+
+| Verificação | Resultado |
+|---|---|
+| Desktop no Windows (rustfmt, clippy e testes) | Passa. Testes novos: o menu e os eventos do ícone; a janela invisível de verdade, achada por outra abertura, com os pedidos de mostrar e sair chegando como eventos; o "Abrir com o Windows" numa chave do registro criada e apagada pelo teste; e, na janela, fechar que só esconde, o pedido que vira aviso e cujo clique traz a janela, o ícone que a mostra e o app aberto pelo Windows sem janela. |
+| App de desenvolvimento neste PC, conferido de fora | 17 de 17: o ícone existe; fechar esconde a janela e mantém o processo; abrir de novo mostra a mesma janela, sem segundo app; `--sair` encerra e responde 1 sem app aberto; `--na-bandeja` abre sem janela, uma segunda abertura assim não mostra nada, e o atalho mostra a janela que nunca apareceu, no tamanho pedido. Sem script versionado. |
+| Sandbox, pacote 0.1.6 sem assinatura, partindo da 0.1.5 publicada, sem rede | 35 de 35 passos. Com o app só na bandeja, o instalador o fecha, troca e reabre; o app sai pelo pedido de sair e tira o ícone; aberto como pelo Windows, fica só na bandeja; o desinstalador tira o "Abrir com o Windows". A 0.1.5, que segura a trava da pasta de pacotes, atualizou para a 0.1.6, e o app novo esvaziou a pasta. |
+
+Não coberto: o menu do ícone visto por uma pessoa, com os textos, a marca e os cliques; o ícone de volta depois de o Explorer reiniciar; o "Abrir com o Windows" ligado pelo menu e o app aberto de verdade na entrada de uma sessão; um controle negativo do QA, com um pacote sem bandeja; o pacote assinado e o Smart App Control ligado. O Sandbox prova o Windows 11.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige.

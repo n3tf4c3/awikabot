@@ -67,13 +67,35 @@ function EsperarJanela([int]$prazoS = 90) {
     }
     return $false
 }
-function FecharApp {
+# O ícone na bandeja mora numa janela invisível do app, com a classe tirada da identidade
+# (bandeja.rs). É por ela que outra abertura do app o acha.
+Add-Type -Namespace QaDoApp -Name Janelas -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string classe, string titulo);
+'@
+function BandejaDoApp { [QaDoApp.Janelas]::FindWindowW("$identidade.bandeja", [NullString]::Value) -ne [IntPtr]::Zero }
+function EsperarAte([scriptblock]$condicao, [int]$prazoS = 30) {
+    $fim = (Get-Date).AddSeconds($prazoS)
+    while ((Get-Date) -lt $fim) { if (& $condicao) { return $true }; Start-Sleep -Milliseconds 300 }
+    return $false
+}
+function JanelaAMostra { [bool](ProcessosDoApp | Where-Object { $_.Refresh(); $_.MainWindowHandle -ne [IntPtr]::Zero }) }
+# Fechar a janela pelo X: com o ícone na bandeja, a janela some e o app continua.
+function FecharAJanela {
     foreach ($processo in ProcessosDoApp) { [void]$processo.CloseMainWindow() }
-    $fim = (Get-Date).AddSeconds(20)
-    while ((ProcessosDoApp).Count -gt 0 -and (Get-Date) -lt $fim) { Start-Sleep -Milliseconds 300 }
+    [void](EsperarAte { -not (JanelaAMostra) } 10)
+}
+# O "Sair" do menu do ícone, pelo pedido que o app aceita de outra abertura dele.
+function SairDoApp {
+    $codigo = Rodar $exeDoApp @('--sair') 30
+    $saiu = EsperarAte { (ProcessosDoApp).Count -eq 0 -and -not (AppAberto) } 20
     foreach ($processo in ProcessosDoApp) { $processo.Kill() }
     Start-Sleep -Milliseconds 500
+    if ($codigo -ne 0) { return "o pedido de sair respondeu $codigo" }
+    if (-not $saiu) { return 'o app nao saiu e foi encerrado a forca' }
 }
+# O valor que o "Abrir com o Windows" grava (inicializacao.rs).
+$registroDaInicializacao = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+function InicializacaoDoApp { (Get-ItemProperty $registroDaInicializacao -ErrorAction SilentlyContinue).$identidade }
 function NoCofre { [bool](cmdkey /list | Select-String -SimpleMatch $itemNoCofre) }
 # A pasta do atualizador. Um app aberto segura a trava dela, num arquivo ao lado, compartilhada;
 # só o app que a pega sozinho esvazia a pasta (ocupar_pasta_de_pacotes, em atualizacao.rs).
@@ -173,6 +195,22 @@ try {
         if (-not (EsperarJanela)) { return 'a janela nao apareceu' }
         if (-not (AppAberto)) { 'o app nao criou a marca de aberto' }
     }
+    # --- Bandeja ------------------------------------------------------------------
+    Conferir 'o app pos o icone na bandeja' { if (-not (EsperarAte { BandejaDoApp } 10)) { 'a janela invisivel do icone nao existe' } }
+    $doPrimeiro = (ProcessosDoApp | Select-Object -First 1).Id
+    Conferir 'fechar a janela deixa o app so na bandeja' {
+        FecharAJanela
+        if (JanelaAMostra) { return 'a janela continua a mostra' }
+        if ((ProcessosDoApp).Count -ne 1 -or (ProcessosDoApp)[0].Id -ne $doPrimeiro) { return 'o app nao e mais o mesmo processo' }
+        if (-not (AppAberto) -or -not (BandejaDoApp)) { 'o app saiu ou tirou o icone da bandeja' }
+    }
+    Conferir 'abrir o app de novo mostra a janela dele, sem abrir um segundo' {
+        $segunda = Start-Process -FilePath $exeDoApp -PassThru
+        if (-not $segunda.WaitForExit(30000)) { return 'a segunda abertura continuou aberta' }
+        if ($segunda.ExitCode -ne 0) { return "a segunda abertura saiu com o codigo $($segunda.ExitCode)" }
+        if (-not (EsperarAte { JanelaAMostra } 15)) { return 'a janela nao voltou' }
+        if ((ProcessosDoApp).Count -ne 1 -or (ProcessosDoApp)[0].Id -ne $doPrimeiro) { 'ha outro processo do app' }
+    }
     Conferir 'com o app aberto, a desinstalacao em silencio recusa e nao tira nada' {
         $codigo = RodarDesinstalador $silencioso 60
         if ($codigo -eq 0) { return 'o desinstalador disse que deu certo' }
@@ -188,7 +226,10 @@ try {
         $script:pacoteDeixado = DeixarPacoteNaPasta
         if (-not (PastaDePacotesEmUso)) { 'o app aberto nao segura a trava da pasta do atualizador' }
     }
-    Conferir 'atualizar com o app aberto: o instalador fecha o app, troca e reabre' {
+    # Com a janela fechada, o app está só na bandeja: o instalador tem de fechá-lo assim mesmo.
+    Conferir 'atualizar com o app so na bandeja: o instalador fecha o app, troca e reabre' {
+        FecharAJanela
+        if (JanelaAMostra) { return 'a janela nao foi para a bandeja antes da atualizacao' }
         $antes = (ProcessosDoApp | Select-Object -First 1).Id
         if (-not $antes) { return 'o app nao estava aberto para a atualizacao' }
         $codigo = Rodar $instalador ($silencioso + @('/CLOSEAPPLICATIONS', '/REABRIR=1', "/LOG=$saida\atualizacao.log"))
@@ -201,18 +242,32 @@ try {
         if (-not $pacoteDeixado) { return 'nenhum pacote foi deixado na pasta' }
         if (-not (EsperarPacoteApagado $pacoteDeixado)) { 'o pacote deixado antes da atualizacao continua na pasta' }
     }
-    FecharApp
-    Conferir 'o app fecha pela janela' { if ((ProcessosDoApp).Count -gt 0 -or (AppAberto)) { 'o app continuou aberto' } }
+    Conferir 'o app sai pelo Sair do icone, e o icone sai da bandeja' {
+        $falha = SairDoApp
+        if ($falha) { return $falha }
+        if (BandejaDoApp) { 'a janela do icone continua depois de o app sair' }
+    }
+    # Como o Windows abre o app na entrada da sessão, com o "Abrir com o Windows" ligado.
+    Conferir 'aberto como pelo Windows, o app fica so na bandeja' {
+        Start-Process -FilePath $exeDoApp -ArgumentList '--na-bandeja'
+        if (-not (EsperarAte { BandejaDoApp } 60)) { return 'o icone nao apareceu' }
+        Start-Sleep -Seconds 4
+        if (JanelaAMostra) { return 'a janela apareceu' }
+        if (-not (AppAberto)) { return 'o app nao criou a marca de aberto' }
+        SairDoApp
+    }
 
     # --- Desinstalar --------------------------------------------------------------
-    # Como se o app tivesse sido usado: um item no cofre e o registro que o primeiro aviso grava.
+    # Como se o app tivesse sido usado: um item no cofre, o registro que o primeiro aviso grava e
+    # o "Abrir com o Windows" ligado, com a linha que o app grava.
     cmdkey "/generic:$itemNoCofre" /user:sessao /pass:conteudo-de-teste-que-nao-e-uma-sessao | Out-Null
     New-Item -Path $registroDaIdentidade -Force | Out-Null
+    Set-ItemProperty $registroDaInicializacao -Name $identidade -Value "`"$exeDoApp`" --na-bandeja"
     # E as preferencias e um pacote baixado pelo atualizador.
     New-Item -ItemType Directory -Force (Join-Path $pastaDeDados 'atualizacoes') | Out-Null
     Set-Content (Join-Path $pastaDeDados 'preferencias.json') '{}'
     Set-Content (Join-Path $pastaDeDados 'atualizacoes\pacote-de-teste.exe') 'conteudo de teste'
-    Conferir 'ha o que limpar antes de desinstalar' { if (-not (NoCofre) -or -not (Test-Path $registroDaIdentidade) -or -not (Test-Path (Join-Path $pastaDeDados 'preferencias.json'))) { 'o item do cofre, o registro ou a pasta de dados de teste nao foram criados' } }
+    Conferir 'ha o que limpar antes de desinstalar' { if (-not (NoCofre) -or -not (Test-Path $registroDaIdentidade) -or -not (InicializacaoDoApp) -or -not (Test-Path (Join-Path $pastaDeDados 'preferencias.json'))) { 'o item do cofre, o registro, a inicializacao ou a pasta de dados de teste nao foram criados' } }
     Conferir 'desinstalar em silencio' {
         $codigo = RodarDesinstalador $silencioso
         if ($codigo -ne 0) { "o desinstalador saiu com o codigo $codigo" }
@@ -223,7 +278,8 @@ try {
     }
     Conferir 'nao sobrou registro' {
         if (EntradaDeDesinstalacao 'HKCU:') { return 'sobrou a entrada de desinstalacao' }
-        if (Test-Path $registroDaIdentidade) { 'sobrou o registro da identidade do app' }
+        if (Test-Path $registroDaIdentidade) { return 'sobrou o registro da identidade do app' }
+        if (InicializacaoDoApp) { 'sobrou o Abrir com o Windows' }
     }
     Conferir 'nao sobrou a pasta de dados do app' { if (Test-Path $pastaDeDados) { 'sobrou a pasta de dados' } }
     Conferir 'nao sobrou credencial no cofre' { if (NoCofre) { 'o item do app continua no cofre' } }
@@ -293,8 +349,7 @@ try {
             if (-not $pacoteDaAnterior) { return 'nenhum pacote foi deixado na pasta' }
             if (-not (EsperarPacoteApagado $pacoteDaAnterior)) { 'o pacote deixado antes da atualizacao continua na pasta' }
         }
-        FecharApp
-        Conferir 'depois de atualizar, o app fecha pela janela' { if ((ProcessosDoApp).Count -gt 0 -or (AppAberto)) { 'o app continuou aberto' } }
+        Conferir 'depois de atualizar, o app sai pelo Sair do icone' { SairDoApp }
         Conferir 'desinstalar em silencio depois de atualizar' {
             $codigo = RodarDesinstalador $silencioso
             if ($codigo -ne 0) { "o desinstalador saiu com o codigo $codigo" }

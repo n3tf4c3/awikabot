@@ -1,17 +1,19 @@
 //! App de desktop do awikabot. Uma janela que pareia com o servidor, guarda a sessão no cofre
 //! do sistema, conversa com os bots e mostra os pedidos de aprovação, com aviso do sistema
-//! quando a janela não está na frente.
+//! quando a janela não está na frente. No Windows, fechar a janela deixa o app na bandeja.
 
 // Em release no Windows, o app não abre um console junto.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod atualizador;
+mod bandeja;
 mod campo;
 #[cfg(any(windows, target_os = "macos"))]
 mod cofre_do_sistema;
 mod confianca;
 mod desinstalacao;
 mod edicao;
+mod inicializacao;
 mod instancia;
 mod janela;
 mod tema;
@@ -60,12 +62,26 @@ fn main() {
         }
         std::process::exit(if aceito.is_ok() { 0 } else { 1 });
     }
+    // Pedido ao app aberto: sair, como o "Sair" do menu do ícone. O código de saída diz se havia
+    // um app aberto para receber o pedido.
+    if std::env::args().any(|opcao| opcao == bandeja::OPCAO_SAIR) {
+        let pedido = bandeja::pedir_a_instancia_aberta(janela::IDENTIDADE, Some(bandeja::Pedido::Sair));
+        std::process::exit(if pedido { 0 } else { 1 });
+    }
+    // Aberto pelo Windows na entrada da sessão: começa só com o ícone na bandeja.
+    let na_bandeja = std::env::args().any(|opcao| opcao == inicializacao::OPCAO_NA_BANDEJA);
+    // Com o app já aberto, talvez só na bandeja, quem o abre de novo quer a janela dele, e não um
+    // segundo app. O que o Windows abre na entrada da sessão não pede nada: só não abre outro.
+    if bandeja::pedir_a_instancia_aberta(janela::IDENTIDADE, (!na_bandeja).then_some(bandeja::Pedido::Mostrar)) {
+        return;
+    }
     instancia::marcar_como_aberto(janela::IDENTIDADE);
-    application().run(|cx: &mut App| {
+    application().run(move |cx: &mut App| {
         campo::registrar_teclas(cx);
         janela::registrar_teclas(cx);
         janela::identificar_o_app(cx);
-        // Fechar a janela encerra o app.
+        // Fechar a última janela encerra o app. Com o ícone na bandeja, fechar só a esconde, e
+        // quem encerra é o "Sair" do menu.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -73,11 +89,16 @@ fn main() {
         })
         .detach();
 
+        let bandeja = bandeja::criar(janela::IDENTIDADE, janela::NOME_DO_APP, inicializacao::Inicializacao::do_app(janela::IDENTIDADE));
+        // Sem o ícone, a janela aparece de qualquer jeito: senão não haveria como chegar ao app.
+        let sem_mostrar = na_bandeja && bandeja.is_some();
         let limites = Bounds::centered(None, size(px(980.), px(680.)), cx);
         let opcoes = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(limites)),
             titlebar: Some(TitlebarOptions { title: Some(janela::NOME_DO_APP.into()), ..Default::default() }),
             window_min_size: Some(size(px(640.), px(420.))),
+            show: !sem_mostrar,
+            focus: !sem_mostrar,
             ..Default::default()
         };
         // Sem janela não há app: uma falha aqui encerra com a mensagem do erro.
@@ -85,6 +106,17 @@ fn main() {
             .open_window(opcoes, |window, cx| cx.new(|cx| Janela::new(cofre(), atualizador::Configuracao::do_app(), window, cx)))
             .expect("abrir a janela do awikabot");
         janela::ligar_avisos(janela, cx);
-        cx.activate(true);
+        if let Some((bandeja, eventos)) = bandeja {
+            janela::ligar_bandeja(janela, eventos, sem_mostrar, cx);
+            // Sem isto, o ícone ficaria na bandeja depois de o app sair, até o mouse passar por ele.
+            cx.on_app_quit(move |_| {
+                bandeja.remover();
+                async {}
+            })
+            .detach();
+        }
+        if !sem_mostrar {
+            cx.activate(true);
+        }
     });
 }

@@ -16,23 +16,31 @@ awikabot-cliente.workspace = true
 futures = "0.3"
 gpui.workspace = true
 gpui_platform.workspace = true
+# A janela do sistema por trás da janela da GPUI, para escondê-la na bandeja. Já vem com a GPUI.
+raw-window-handle = "0.6"
 # Passo do cursor por caractere como a pessoa o vê (letra com acento à parte, emoji composto).
 unicode-segmentation = "1"
 
 # O cofre de credenciais de cada sistema. Só o backend nativo: nada de arquivo nem de serviço à parte.
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
-# A marca de "app aberto" que o desinstalador consulta, e a conferência do pacote de atualização:
-# a assinatura dele, e o nome do produto e a versão gravados no arquivo.
+# A marca de "app aberto" que o desinstalador consulta; a conferência do pacote de atualização:
+# a assinatura dele, e o nome do produto e a versão gravados no arquivo; o ícone na bandeja e o
+# "Abrir com o Windows".
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_Security_Cryptography_Catalog",
     "Win32_Security_Cryptography_Sip",
     "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
