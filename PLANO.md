@@ -95,7 +95,7 @@ Um bot executa comandos, então o servidor equivale a um terminal remoto no Pi.
 4. Concluída em 23/11, no lado do servidor. Robustez no Pi: retomada depois de queda, backup do banco e health check vigiado.
    Verificar: derrubar o contêiner no meio de um turno e conferir o fluxo 5 na volta; restaurar o backup num ambiente descartável.
 5. Revisão de segurança e distribuição por TestFlight e teste interno da Play.
-6. App de desktop para Windows e Mac, em Rust com GPUI. No Windows, as versões 0.1.0 a 0.1.5 foram publicadas entre 24 e 29/11; o Mac ainda não tem pacote. Ver "Etapa 6: plano do app de desktop".
+6. App de desktop para Windows e Mac, em Rust com GPUI. No Windows, as versões 0.1.0 a 0.1.6 foram publicadas entre 24 e 30/11; desde a 0.1.6, fechar a janela deixa o app na bandeja. O Mac ainda não tem pacote. Ver "Etapa 6: plano do app de desktop".
    Verificar: os fluxos 1 a 5 percorridos no Windows e num Mac, com o app instalado pelo pacote assinado.
 7. Papéis, motores e decisores: mais de um motor, escolhido em cada bot; equipes em que um bot orquestra e outros executam; e modelos de decisão que respondem a perguntas fechadas. Em 26/11 foram feitos os passos 1 a 4: a prova dos motores, no Docker local; o catálogo e o motor por bot; o Codex como segundo motor, pronto no catálogo depois do runbook no Pi; e o juiz, primeiro decisor, que passou por teste e com os dois motores num contêiner local e que nenhuma tela usa ainda. Em 27/11 o Antigravity entrou como terceiro motor, ainda em prova: faltam a chave de API e o Pi. Não estão feitos a equipe, que depende do aviso push da etapa 3, nem o decisor rápido. Ver "Etapa 7: plano dos papéis, dos motores e dos decisores" e os resultados: "Etapa 7, passo 1: resultado da prova", "Etapa 7, passo 2: resultado do catálogo e do motor por bot", "Etapa 7, passo 3: resultado do segundo motor", "Etapa 7, passo 4: resultado do juiz" e "Etapa 7: resultado do driver do Antigravity".
    Verificar: um pedido feito a uma equipe, no aparelho, com dois motores diferentes, cada ação aprovada pela pessoa e a entrega conferida por um decisor.
@@ -777,7 +777,23 @@ O gate reemitido sobre `3567d6e` saiu aprovado, com a mesma contagem, e deu as t
 
 O teste novo confere que a busca termina com janelas falsas sem fim. A conferência de fora, com a janela falsa, passou de novo, 10 de 10.
 
-Não coberto: o menu do ícone visto por uma pessoa, com os textos, a marca e os cliques; o ícone de volta depois de o Explorer reiniciar; o "Abrir com o Windows" ligado pelo menu e o app aberto de verdade na entrada de uma sessão; um controle negativo do QA, com um pacote sem bandeja; o pacote assinado e o Smart App Control ligado. O Sandbox prova o Windows 11.
+Não coberto: o menu do ícone visto por uma pessoa, com os textos, a marca e os cliques; o ícone de volta depois de o Explorer reiniciar; o "Abrir com o Windows" ligado pelo menu e o app aberto de verdade na entrada de uma sessão; um controle negativo do QA, com um pacote sem bandeja. O Sandbox prova o Windows 11.
+
+Em 30/11 saiu a versão 0.1.6, de `875ff9f` (merge do PR 90). Leva a quem já instalou a bandeja, a abertura única e o "Abrir com o Windows". O roteiro de release rodou inteiro pela sétima vez. O gate de segurança foi reemitido duas vezes antes de assinar, depois do conserto de cada volta de observações.
+
+| Verificação | Resultado |
+|---|---|
+| Verificação de segurança | Três emissões, todas aprovadas como gate, com 29 PASS, 0 PARCIAL, 0 FALHA e 23 N-A e sem achado novo. Sobre `b4a0a8f`, com as observações 23 a 25; sobre `3567d6e` (PR 89), com a 26; sobre `875ff9f` (PR 90), sem observação nova. As quatro foram resolvidas antes de assinar e estão no ledger como achados 65 a 68. Feitas por um subagente que não escreveu a bandeja, sem teste dinâmico. |
+| Conferências do candidato, em `875ff9f` | 14 de 14 passos, sem mudança pendente. |
+| Pacote assinado e conferência dos artefatos | Executável e instalador assinados com o mesmo certificado da 0.1.5, com o Inno Setup 6.7.3; o app aceitou o pacote pela regra do atualizador. |
+| Sandbox, pacote assinado, partindo da 0.1.5 publicada | 36 de 36 passos nas duas rodadas, sem rede e com rede e marca de download, com o Smart App Control ligado. A rodada com rede estourou os 20 minutos na primeira tentativa sem deixar nenhum log na saída; uma sonda descartável num Sandbox com rede mostrou que o `Add-Type` do roteiro passa com o Smart App Control ligado, e a causa não foi achada. A segunda tentativa passou inteira em menos de um minuto. |
+| Rascunho no GitHub | Criado com os três arquivos, baixado de volta e comparado com os conferidos. As notas levam, antes do modelo, um texto de quem publica sobre a bandeja e o "Abrir com o Windows". |
+| Publicação | Feita pelo titular em 30/11. Lido no GitHub depois: o release é público e o mais recente, a etiqueta `desktop-v0.1.6` aponta para `875ff9f`, e o `publicado.json` foi gravado. |
+| Atualização vista num app instalado, com `-Clicar` | 6 de 6 passos, sem ninguém na frente, da 0.1.5 para a 0.1.6. As três capturas saíram: "Versão 0.1.6 disponível" com "Baixar", "Versão 0.1.6 baixada e conferida" com "Instalar e reabrir", e o app reaberto, sem oferta. A 0.1.5 é a primeira versão que segura a trava da pasta de pacotes, e o app novo apagou o pacote baixado. |
+
+O modelo das notas do release dizia que a instalação não mexe na inicialização do Windows. Continua verdade para o instalador, mas desde a 0.1.6 o app grava o "Abrir com o Windows" a pedido; o modelo passou a dizer isso, para os próximos releases.
+
+Não coberto, desta versão: a bandeja num app instalado, vista por uma pessoa; o QA a confere de fora, pelo processo, pela janela e pelo registro.
 
 ### Decisões que são do titular
 
