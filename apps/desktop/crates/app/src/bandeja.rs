@@ -76,6 +76,32 @@ fn classe(identidade: &str) -> String {
     format!("{identidade}.bandeja")
 }
 
+/// Quantas janelas com a classe do ícone a busca do app aberto olha, no máximo. O app tem uma
+/// só; o teto faz a busca terminar mesmo com outro programa criando e reordenando janelas falsas.
+const MAXIMO_DE_CANDIDATAS: usize = 16;
+
+/// A primeira janela aceita entre as que a busca devolve, olhando no máximo `teto` delas. A
+/// busca recebe a anterior (`nula` na primeira vez) e devolve a seguinte, ou `nula` no fim.
+fn primeira_aceita<J: Copy + PartialEq, P>(
+    teto: usize,
+    nula: J,
+    mut seguinte: impl FnMut(J) -> J,
+    mut aceita: impl FnMut(J) -> Option<P>,
+) -> Option<(J, P)> {
+    let mut anterior = nula;
+    for _ in 0..teto {
+        let janela = seguinte(anterior);
+        if janela == nula {
+            return None;
+        }
+        if let Some(processo) = aceita(janela) {
+            return Some((janela, processo));
+        }
+        anterior = janela;
+    }
+    None
+}
+
 #[cfg(windows)]
 pub use plataforma::{criar, esconder, mostrar, pedir_a_instancia_aberta};
 
@@ -84,13 +110,13 @@ mod plataforma {
     use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
-    use std::path::PathBuf;
     use std::ptr::{null, null_mut};
 
     use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
     use gpui::Window;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
     use windows_sys::Win32::Security::{
         GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
     };
@@ -219,6 +245,8 @@ mod plataforma {
             );
             EM_CRIACAO.set(null());
             if janela.is_null() {
+                // A criação pode ter falhado depois do `WM_NCCREATE`, com o estado já na tabela.
+                ESTADOS.with_borrow_mut(|estados| estados.retain(|(_, de)| !std::ptr::eq(*de, estado)));
                 drop(Box::from_raw(estado));
                 return None;
             }
@@ -405,48 +433,75 @@ mod plataforma {
 
     /// A janela do ícone do app aberto, e o processo dela. Qualquer programa pode criar uma janela
     /// com a mesma classe; só vale a de um processo que roda este mesmo executável, com
-    /// integridade igual ou maior que a desta abertura. Sem nenhuma assim, esta abre normalmente.
+    /// integridade igual ou maior que a desta abertura. Sem nenhuma assim entre as primeiras
+    /// `MAXIMO_DE_CANDIDATAS`, esta abre normalmente.
     fn janela_deste_app(identidade: &str) -> Option<(HWND, u32)> {
         let classe = largo(&super::classe(identidade));
-        let mut depois: HWND = null_mut();
-        loop {
-            // SAFETY: o texto termina em zero e vive até o fim da busca; `depois` é nulo ou uma
-            // janela devolvida pela busca anterior.
-            let janela = unsafe { FindWindowExW(null_mut(), depois, classe.as_ptr(), null()) };
-            if janela.is_null() {
-                return None;
+        let este = Este::agora()?;
+        super::primeira_aceita(
+            super::MAXIMO_DE_CANDIDATAS,
+            null_mut(),
+            // SAFETY: o texto termina em zero e vive até o fim da busca; a anterior é nula ou uma
+            // janela devolvida pela busca.
+            |anterior| unsafe { FindWindowExW(null_mut(), anterior, classe.as_ptr(), null()) },
+            |janela| {
+                let mut processo = 0u32;
+                // SAFETY: `processo` é um destino válido.
+                unsafe { GetWindowThreadProcessId(janela, &mut processo) };
+                (processo != 0 && este.reconhece(processo)).then_some(processo)
+            },
+        )
+    }
+
+    /// Este processo como a busca o compara com os outros, lido uma vez por busca: o executável,
+    /// pelo nome que o núcleo guarda, e a integridade.
+    struct Este {
+        executavel: Vec<u16>,
+        integridade: u32,
+    }
+
+    impl Este {
+        fn agora() -> Option<Self> {
+            // SAFETY: o do processo atual é um pseudo-identificador, que não se fecha.
+            unsafe {
+                let este = GetCurrentProcess();
+                Some(Self { executavel: executavel_de(este)?, integridade: integridade_de(este)? })
             }
-            let mut processo = 0u32;
-            // SAFETY: `processo` é um destino válido.
-            unsafe { GetWindowThreadProcessId(janela, &mut processo) };
-            if processo != 0 && processo_deste_app(processo) {
-                return Some((janela, processo));
+        }
+
+        /// O processo roda este mesmo executável, com integridade igual ou maior. A integridade
+        /// vem antes, por ser só a ficha. Os dois caminhos vêm do núcleo, como ele os guardou ao
+        /// abrir cada processo: a comparação não toca no disco nem na rede.
+        fn reconhece(&self, processo: u32) -> bool {
+            // SAFETY: o identificador aberto é usado só nas consultas abaixo e fechado antes de sair.
+            unsafe {
+                let aberto = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, processo);
+                if aberto.is_null() {
+                    return false;
+                }
+                let reconhecido = integridade_de(aberto).is_some_and(|dele| dele >= self.integridade)
+                    && executavel_de(aberto).is_some_and(|dele| mesmo_caminho(&dele, &self.executavel));
+                CloseHandle(aberto);
+                reconhecido
             }
-            depois = janela;
         }
     }
 
-    /// O processo roda este mesmo executável, com integridade igual ou maior que a deste.
+    /// O processo roda este mesmo executável, com integridade igual ou maior que a deste. A busca
+    /// usa `Este` direto, lido uma vez; isto é a mesma regra para um processo só.
+    #[cfg(test)]
     pub(super) fn processo_deste_app(processo: u32) -> bool {
-        let Ok(este) = std::env::current_exe().and_then(std::fs::canonicalize) else { return false };
-        // SAFETY: o identificador aberto é usado só nas consultas abaixo e fechado antes de sair;
-        // o do processo atual é um pseudo-identificador, que não se fecha.
-        unsafe {
-            let aberto = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, processo);
-            if aberto.is_null() {
-                return false;
-            }
-            let executavel = executavel_de(aberto);
-            let dele = integridade_de(aberto);
-            CloseHandle(aberto);
-            let deste = integridade_de(GetCurrentProcess());
-            let mesmo_executavel =
-                executavel.and_then(|caminho| std::fs::canonicalize(caminho).ok()).is_some_and(|caminho| caminho == este);
-            mesmo_executavel && matches!((dele, deste), (Some(dele), Some(deste)) if dele >= deste)
-        }
+        Este::agora().is_some_and(|este| este.reconhece(processo))
     }
 
-    unsafe fn executavel_de(processo: HANDLE) -> Option<PathBuf> {
+    /// Os dois caminhos são iguais, sem diferenciar maiúsculas, como o sistema de arquivos.
+    fn mesmo_caminho(um: &[u16], outro: &[u16]) -> bool {
+        // SAFETY: cada texto vai com o próprio tamanho, sem depender do zero final.
+        unsafe { CompareStringOrdinal(um.as_ptr(), um.len() as i32, outro.as_ptr(), outro.len() as i32, 1) == CSTR_EQUAL }
+    }
+
+    /// O caminho do executável do processo, como o núcleo o guardou ao abri-lo.
+    unsafe fn executavel_de(processo: HANDLE) -> Option<Vec<u16>> {
         let mut caminho = vec![0u16; 32_768];
         let mut tamanho = caminho.len() as u32;
         // SAFETY: `caminho` tem `tamanho` unidades, e a API escreve no máximo isso.
@@ -454,7 +509,7 @@ mod plataforma {
             return None;
         }
         caminho.truncate(tamanho as usize);
-        Some(PathBuf::from(String::from_utf16_lossy(&caminho)))
+        Some(caminho)
     }
 
     /// O nível de integridade do processo: o último número do rótulo obrigatório da ficha dele.
@@ -573,6 +628,37 @@ mod testes {
         for outro in [0x200, 0x201, 0x202, 0x204, 0x406, 0x407] {
             assert_eq!(no_icone(outro), None, "{outro:#x}");
         }
+    }
+
+    #[test]
+    fn a_busca_do_app_aberto_termina_mesmo_com_janelas_falsas_sem_fim() {
+        // Uma busca que sempre devolve outra janela, nenhuma aceita: para no teto.
+        let mut olhadas = 0;
+        let achada = primeira_aceita(
+            MAXIMO_DE_CANDIDATAS,
+            0usize,
+            |anterior| anterior % 3 + 1,
+            |_| {
+                olhadas += 1;
+                None::<u32>
+            },
+        );
+        assert_eq!(achada, None);
+        assert_eq!(olhadas, MAXIMO_DE_CANDIDATAS);
+        // A de verdade depois de falsas é achada; o fim da lista encerra a busca.
+        assert_eq!(
+            primeira_aceita(MAXIMO_DE_CANDIDATAS, 0usize, |anterior| anterior + 1, |janela| (janela == 5).then_some(42)),
+            Some((5, 42))
+        );
+        assert_eq!(
+            primeira_aceita(MAXIMO_DE_CANDIDATAS, 0usize, |anterior| if anterior < 3 { anterior + 1 } else { 0 }, |_| None::<u32>),
+            None
+        );
+        // Além do teto, nem a de verdade conta: a abertura segue sozinha.
+        assert_eq!(
+            primeira_aceita(MAXIMO_DE_CANDIDATAS, 0usize, |anterior| anterior + 1, |janela| (janela > MAXIMO_DE_CANDIDATAS).then_some(1)),
+            None
+        );
     }
 
     #[test]
