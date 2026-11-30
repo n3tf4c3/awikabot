@@ -40,7 +40,12 @@ pasta="$saida/$versao-${commit:0:7}$sufixo-macos"
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
 opcoes=("--remap-path-prefix=$cargo_home=/cargo" "--remap-path-prefix=$rustup_home=/rustup" "--remap-path-prefix=$raiz=/awikabot")
-alvo_do_cargo="$desktop/target/distribuicao/macos"
+# A pasta de build fica num lugar neutro, igual em qualquer máquina: a biblioteca de shaders de
+# Metal que a GPUI compila guarda o caminho dos arquivos dela, e o compilador de Metal não passa
+# pela troca de caminhos do Rust.
+alvo_do_cargo="/tmp/awikabot-distribuicao"
+mkdir -p "$alvo_do_cargo"
+[ -O "$alvo_do_cargo" ] || falhar "a pasta $alvo_do_cargo e de outro usuario"
 
 echo "compilando o awikabot $versao a partir de ${commit:0:7}, para ${alvos[*]}..."
 (cd "$desktop" && rustup target add "${alvos[@]}" > /dev/null)
