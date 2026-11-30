@@ -846,9 +846,61 @@ Em 30/11 saiu a versão 0.1.7, de `340f467` (merge do PR 93). Leva a quem já in
 
 Não coberto, desta versão: Home e End, o piscar e o arrasto vistos numa janela; um leitor de tela; o rascunho no disco com a recusa do token pelo servidor, que só tem teste sem tela.
 
+### Passo 5: plano do macOS (2026-11-30)
+
+Com a 0.1.7 publicada no Windows, o titular escolheu o macOS como próxima frente. Hoje o app compila e passa nos testes na CI do macOS, mas ninguém viu a tela, e não há pacote.
+
+**Decisões do titular, em 30/11:**
+
+| Pergunta | Escolha |
+|---|---|
+| Quem abre o app num Mac | Ninguém, por enquanto: só as máquinas macOS da CI do GitHub, que não custam nada num repositório público. A tela é conferida por capturas. |
+| Conta de desenvolvedor da Apple | Ainda não. O pacote sai sem notarização, só para teste: o macOS o bloqueia, e ele só abre com clique direito > Abrir ou pelo Terminal. Não se publica assim. |
+| O que entra nesta rodada | Além do pacote: o ícone na barra de menus, o rascunho guardado cifrado, o atualizador e o "Abrir ao entrar no Mac". |
+| Identificador do pacote | `com.awikabot.desktop`, do domínio que já é do titular. As Chaves, os avisos e a notarização ficam presos a ele. |
+
+**Passos:**
+
+1. **Prova na CI** (`spike/`). Numa máquina macOS do GitHub, com o build de release:
+   - a janela desenha? A GPUI usa Metal, e há relato de máquina da CI sem Metal;
+   - a captura da tela sai, ou o macOS pede a permissão de gravar a tela?
+   - dá para mandar teclas e cliques à janela, ou isso pede a permissão de acessibilidade?
+   - o aviso do sistema sai de um `.app` com assinatura ad hoc?
+   - as Chaves guardam a sessão sem pedir senha?
+
+   Verificar: as capturas guardadas como artefato da CI e olhadas. O resultado decide como a tela é conferida nos passos seguintes. Se a máquina da CI não desenhar, a frente para aqui, e a tela fica à espera de um Mac.
+2. **Pacote**:
+   - `.app` universal (arm64 e x86_64), com o `Info.plist` levando `com.awikabot.desktop` e a versão do workspace;
+   - o ícone `.icns`, saído do mesmo desenho (`scripts/icone.mjs`, montado com o `iconutil`);
+   - as licenças e a assinatura ad hoc;
+   - um `.dmg`.
+
+   O script fica em `apps/desktop/distribuicao/macos`, e um job da CI monta o pacote e o guarda como artefato. Verificar: o pacote abre na máquina da CI, e a versão e o identificador batem no `Info.plist` e no executável.
+3. **Barra de menus**: um ícone com "Abrir o awikabot", "Abrir ao entrar no Mac" e "Sair". Fechar a janela não encerra o app, que continua conectado e avisando dos pedidos. O ícone do Dock traz a janela de volta. Verificar: testes sem tela e a prova na CI.
+4. **Abrir ao entrar no Mac**: pelo `SMAppService`, a partir do macOS 13, desligado por padrão e ligado pelo menu. Verificar: o estado registrado, na CI. Ver o app abrindo numa entrada de sessão de verdade pede um Mac.
+5. **Rascunho cifrado**: uma chave aleatória guardada nas Chaves e o arquivo `rascunhos.bin` em `~/Library/Application Support/com.awikabot.desktop`. A cifra é autenticada, de uma crate do RustCrypto, que entra na lista de licenças e no `cargo deny`. A regra do arquivo é a mesma do Windows (`guarda_de_rascunhos.rs`). Verificar: testes e, na CI, o arquivo ilegível e o rascunho de volta depois de reabrir.
+6. **Atualizador**:
+   - a regra de confiança do macOS: a assinatura conferida pelo sistema contra um requisito com o Team ID e o identificador, e a versão lida no `Info.plist`;
+   - o download, a troca do `.app` e a reabertura;
+   - testes com dublês.
+
+   Fica desligado até existir o Team ID: sem a conta da Apple, não há assinatura a conferir nem release do Mac a oferecer.
+7. **Prova visual do Mac na CI**, no formato que o passo 1 permitir: parear, conversar, o cartão de aprovação, a barra de menus e o rascunho de volta.
+
+**Até a conta da Apple, ficam parados:**
+- a assinatura Developer ID e a notarização;
+- o release público do Mac e o atualizador ligado;
+- as Chaves sem pedido de senha a cada versão: com assinatura ad hoc, cada build é outro app para o macOS, que pergunta de novo se ele pode ler a sessão;
+- talvez o aviso do sistema, conforme o passo 1.
+
+**Riscos:**
+- Sem Mac, a única janela é a da CI, e cada volta leva uns dez minutos.
+- A máquina da CI pode não desenhar nem capturar. Nesse caso, a parte visual espera um Mac.
+- Cada rodada da CI precisa de um envio ao GitHub, que pede a autorização do titular.
+
 ### Decisões que são do titular
 
-- **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige.
+- **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
 - **Quando**: depois de a primeira versão estar conferida no celular, ou em paralelo.
 
 ### Riscos
@@ -1394,7 +1446,7 @@ Não coberto:
 
 - Assinatura de cada pessoa ou chave de API no uso contínuo: depende da leitura dos termos acima. A prova usou a assinatura. A leitura de 26/11 (ver "Termos de uso dos motores") deixa a assinatura para quem roda o próprio servidor; para atender outra pessoa e para as equipes, a decisão segue aberta.
 - Túnel: o subdomínio foi escolhido em 26/11, `api.awikabot.com`, e o serviço do túnel está no compose (`docs/tunel.md`). O túnel foi criado no painel e ligado ao servidor do Pi em 26/11 (ver "Servidor no Pi pelo túnel"). Segue em aberto se o endereço ganha uma proteção na frente, além do pareamento.
-- App de desktop: quem confere a versão de Mac, e quando a etapa 6 começa. Ver "Etapa 6: plano do app de desktop".
+- App de desktop: a conta de desenvolvedor da Apple, sem a qual o Mac não tem release nem atualizador, e um Mac para ver a tela de verdade. Até lá, a tela do Mac é conferida só na CI. Ver "Passo 5: plano do macOS".
 - Papéis, motores e decisores: um decisor de fora como terceiro no caminho, a pasta da equipe e a vez da etapa 7 diante do que falta na primeira versão. Ver "Etapa 7: plano dos papéis, dos motores e dos decisores".
 
 ## Referência: OpenMausBot em 2026-11-23
