@@ -75,6 +75,37 @@ function FecharApp {
     Start-Sleep -Milliseconds 500
 }
 function NoCofre { [bool](cmdkey /list | Select-String -SimpleMatch $itemNoCofre) }
+# A pasta do atualizador. Um app aberto segura a trava dela, num arquivo ao lado, compartilhada;
+# só o app que a pega sozinho esvazia a pasta (ocupar_pasta_de_pacotes, em atualizacao.rs).
+$pastaDePacotes = Join-Path $pastaDeDados 'atualizacoes'
+# Um pacote como o que o atualizador deixa pronto quando a pessoa clica em "Instalar e reabrir".
+function DeixarPacoteNaPasta {
+    New-Item -ItemType Directory -Force $pastaDePacotes | Out-Null
+    $arquivo = Join-Path $pastaDePacotes 'awikabot-9.9.9-windows-x64.exe'
+    Set-Content $arquivo 'pacote deixado antes da atualizacao'
+    return $arquivo
+}
+# Algum app segura a trava da pasta: um pedido exclusivo de um byte dela é recusado.
+function PastaDePacotesEmUso {
+    $trava = "$pastaDePacotes.trava"
+    if (-not (Test-Path $trava)) { return $false }
+    $arquivo = [IO.File]::Open($trava, 'Open', 'ReadWrite', 'ReadWrite')
+    try {
+        $arquivo.Lock(0, 1)
+        $arquivo.Unlock(0, 1)
+        return $false
+    } catch {
+        $erro = $_.Exception
+        if ($erro.InnerException) { $erro = $erro.InnerException }
+        if ($erro -is [IO.IOException]) { return $true }
+        throw
+    } finally { $arquivo.Dispose() }
+}
+function EsperarPacoteApagado([string]$arquivo, [int]$prazoS = 20) {
+    $fim = (Get-Date).AddSeconds($prazoS)
+    while ((Test-Path $arquivo) -and (Get-Date) -lt $fim) { Start-Sleep -Milliseconds 500 }
+    return -not (Test-Path $arquivo)
+}
 function IdentidadeDoAtalho {
     $shell = New-Object -ComObject Shell.Application
     $pasta = $shell.Namespace((Split-Path -Parent $atalho))
@@ -149,6 +180,14 @@ try {
     }
 
     # --- Atualizar por cima, como o atualizador do app faz ------------------------
+    # Como fica quando a pessoa clica em "Instalar e reabrir": o pacote pronto na pasta do
+    # atualizador e o app aberto segurando a trava dela. O app que o instalador reabre está
+    # sozinho e esvazia a pasta.
+    $pacoteDeixado = $null
+    Conferir 'com o app aberto, a pasta do atualizador esta em uso e tem um pacote' {
+        $script:pacoteDeixado = DeixarPacoteNaPasta
+        if (-not (PastaDePacotesEmUso)) { 'o app aberto nao segura a trava da pasta do atualizador' }
+    }
     Conferir 'atualizar com o app aberto: o instalador fecha o app, troca e reabre' {
         $antes = (ProcessosDoApp | Select-Object -First 1).Id
         if (-not $antes) { return 'o app nao estava aberto para a atualizacao' }
@@ -157,6 +196,10 @@ try {
         if (-not (EsperarJanela)) { return 'o app nao voltou depois da atualizacao' }
         $depois = (ProcessosDoApp | Select-Object -First 1).Id
         if ($depois -eq $antes) { 'o processo e o mesmo de antes: o app nao foi fechado' }
+    }
+    Conferir 'o app reaberto pela atualizacao esvaziou a pasta do atualizador' {
+        if (-not $pacoteDeixado) { return 'nenhum pacote foi deixado na pasta' }
+        if (-not (EsperarPacoteApagado $pacoteDeixado)) { 'o pacote deixado antes da atualizacao continua na pasta' }
     }
     FecharApp
     Conferir 'o app fecha pela janela' { if ((ProcessosDoApp).Count -gt 0 -or (AppAberto)) { 'o app continuou aberto' } }
@@ -219,6 +262,13 @@ try {
             if (-not (EsperarJanela)) { return 'a janela nao apareceu' }
             if (-not (AppAberto)) { 'o app nao criou a marca de aberto' }
         }
+        # O pacote pronto da versão anterior. Partindo de uma versão que segura a trava da pasta,
+        # da 0.1.5 em diante, o app novo só a esvazia se a anterior a soltou ao sair.
+        $pacoteDaAnterior = $null
+        Conferir 'com a versao anterior aberta, ha um pacote na pasta do atualizador' {
+            $script:pacoteDaAnterior = DeixarPacoteNaPasta
+            if (-not (Test-Path $script:pacoteDaAnterior)) { 'o pacote nao foi criado' }
+        }
         Conferir 'atualizar a versao anterior com o app aberto: o instalador fecha o app, troca e reabre' {
             $antes = (ProcessosDoApp | Select-Object -First 1).Id
             if (-not $antes) { return 'o app nao estava aberto para a atualizacao' }
@@ -238,6 +288,10 @@ try {
         Conferir 'depois de atualizar, as preferencias continuam as da pessoa' {
             if (-not (Test-Path $preferencias)) { return 'o arquivo de preferencias sumiu' }
             if ((Get-Content -Raw $preferencias | ConvertFrom-Json).avisar_de_versao_nova -ne $false) { 'a preferencia voltou ao valor de fabrica' }
+        }
+        Conferir 'depois de atualizar a versao anterior, o app reaberto esvaziou a pasta do atualizador' {
+            if (-not $pacoteDaAnterior) { return 'nenhum pacote foi deixado na pasta' }
+            if (-not (EsperarPacoteApagado $pacoteDaAnterior)) { 'o pacote deixado antes da atualizacao continua na pasta' }
         }
         FecharApp
         Conferir 'depois de atualizar, o app fecha pela janela' { if ((ProcessosDoApp).Count -gt 0 -or (AppAberto)) { 'o app continuou aberto' } }
