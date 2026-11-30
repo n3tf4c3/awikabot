@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EsquemaBotEdicao, EsquemaBotEntrada, LIMITES, MOTOR_PADRAO, type Bot, type BotEntrada } from '@awikabot/core';
 import tabela from '../../../../packages/core/casos/bot-entrada.json';
-import { CAMPOS_BOT_VAZIOS, camposDoBot, edicaoDoBot, validarBot, type CamposBot } from './formulario-bot';
+import { CAMPOS_BOT_VAZIOS, camposDoBot, edicaoDoBot, errosAposMudanca, validarBot, type CamposBot, type ErrosBot } from './formulario-bot';
 
 const bot: Bot = {
   id: 'bot0000000000001',
@@ -80,6 +80,37 @@ describe('validarBot', () => {
     expect(lido.erros.modelo).toMatch(/^Use até 80 caracteres/);
     expect(lido.erros.motor).toBe('Escolha um motor da lista.');
     expect(lido.erros.esforco).toBe('Escolha um esforço da lista.');
+  });
+});
+
+describe('errosAposMudanca', () => {
+  // Os avisos da tentativa de salvar com o nome e as instruções passando do limite.
+  const longo = { nome: 'a'.repeat(LIMITES.nomeBot + 1), instrucoes: 'a'.repeat(LIMITES.instrucoes + 1) };
+  const aoSalvar = (mudancas: Partial<CamposBot>): ErrosBot => {
+    const lido = validarBot(campos(mudancas));
+    return lido.ok ? {} : lido.erros;
+  };
+
+  it('o aviso do campo que voltou ao limite sai na hora, e o do campo ainda errado fica', () => {
+    const erros = aoSalvar(longo);
+    expect(Object.keys(erros).sort()).toEqual(['instrucoes', 'nome']);
+    const depois = errosAposMudanca(erros, campos({ ...longo, nome: '😀'.repeat(LIMITES.nomeBot) }));
+    expect(depois).toEqual({ instrucoes: erros.instrucoes });
+  });
+
+  it('o aviso volta se o campo corrigido passar do limite de novo antes de salvar', () => {
+    const erros = aoSalvar({ nome: longo.nome });
+    expect(errosAposMudanca(erros, campos({ nome: 'Ajudante' }))).toEqual({});
+    expect(errosAposMudanca(erros, campos({ nome: longo.nome }))).toEqual({ nome: erros.nome });
+  });
+
+  it('o campo que só fica errado depois da tentativa não ganha aviso antes de salvar de novo', () => {
+    const erros = aoSalvar({ nome: longo.nome });
+    expect(errosAposMudanca(erros, campos({ nome: 'Ajudante', instrucoes: longo.instrucoes }))).toEqual({});
+  });
+
+  it('sem tentativa de salvar, nenhum campo ganha aviso', () => {
+    expect(errosAposMudanca({}, campos(longo))).toEqual({});
   });
 });
 

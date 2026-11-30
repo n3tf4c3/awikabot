@@ -24,7 +24,7 @@ import {
   type EstadoDoFormulario,
 } from '@/lib/catalogo';
 import { mensagemDeErro } from '@/lib/erros';
-import { validarBot, type CamposBot, type ErrosBot } from '@/lib/formulario-bot';
+import { errosAposMudanca, validarBot, type CamposBot, type ErrosBot } from '@/lib/formulario-bot';
 import { cores, espaco } from '@/tema';
 
 interface Props {
@@ -43,13 +43,15 @@ export function FormularioBot({ inicial, motorFixo = false, aoSalvar }: Props) {
   const catalogo = useCatalogo();
   const [guardado, definirGuardado] = useState<EstadoDoFormulario>(() => estadoInicial(inicial, null));
   const [mexeuNoModelo, definirMexeuNoModelo] = useState(false);
-  const [erros, definirErros] = useState<ErrosBot>({});
+  // Os avisos da última tentativa de salvar; a tela mostra só os que os campos de agora ainda merecem.
+  const [errosAoSalvar, definirErros] = useState<ErrosBot>({});
   const [falha, definirFalha] = useState<string | null>(null);
   const [salvando, definirSalvando] = useState(false);
   // O catálogo chega depois de a tela abrir: até a pessoa mexer na lista, é ele que decide se o
   // modelo do bot está na lista ou no "Outro".
   const estado = mexeuNoModelo ? guardado : aoChegarCatalogo(guardado, catalogo);
   const { campos } = estado;
+  const erros = errosAposMudanca(errosAoSalvar, campos);
 
   const mudarModelo = (proximo: EstadoDoFormulario) => {
     definirMexeuNoModelo(true);
