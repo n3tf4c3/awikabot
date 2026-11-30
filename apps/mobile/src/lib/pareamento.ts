@@ -6,6 +6,7 @@ import {
   type RespostaPareamento,
 } from '@awikabot/core';
 import type { Api } from './api';
+import { avisosQueSeguem } from './avisos';
 import { mensagemDoEndereco, normalizarEnderecoServidor } from './endereco-servidor';
 import { mensagemDeErro } from './erros';
 import type { GuardaSessao } from './sessao';
@@ -44,6 +45,13 @@ export function validarPareamento(
 
   if (!endereco.ok || !pedido.success) return { ok: false, erros };
   return { ok: true, servidor: endereco.url, pedido: pedido.data };
+}
+
+/** Os avisos que a tela de pareamento mostra, com a regra de `avisosQueSeguem`. */
+export function errosDoPareamentoAposMudanca(erros: ErrosPareamento, campos: CamposPareamento): ErrosPareamento {
+  if (Object.keys(erros).length === 0) return erros;
+  const lido = validarPareamento(campos);
+  return avisosQueSeguem(erros, lido.ok ? {} : lido.erros);
 }
 
 /** Frase para quando o servidor fala outra versão do contrato. */
