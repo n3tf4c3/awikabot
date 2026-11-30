@@ -6,9 +6,11 @@ import {
   FALHA_AO_GUARDAR,
   NOME_PADRAO_DO_APARELHO,
   desparearAparelho,
+  errosDoPareamentoAposMudanca,
   mensagemDeProtocolo,
   parearAparelho,
   validarPareamento,
+  type ErrosPareamento,
 } from './pareamento';
 import { criarGuardaSessao, lerSessaoGuardada, type Cofre } from './sessao';
 
@@ -57,6 +59,36 @@ describe('validarPareamento', () => {
 
   it('aponta todos os campos com problema de uma vez', () => {
     expect(erros({ endereco: '', codigo: '', nome: '' }).sort()).toEqual(['codigo', 'endereco', 'nome']);
+  });
+});
+
+describe('errosDoPareamentoAposMudanca', () => {
+  const errado = { endereco: 'http://bots.exemplo.com', codigo: 'ABC', nome: 'n'.repeat(LIMITES.nomeDispositivo + 1) };
+  // Os avisos da tentativa de parear com os campos dados.
+  const aoParear = (campos: Partial<typeof validos>): ErrosPareamento => {
+    const lido = validarPareamento({ ...validos, ...campos });
+    return lido.ok ? {} : lido.erros;
+  };
+
+  it('o aviso do campo corrigido sai na hora, e o dos campos ainda errados fica', () => {
+    const avisos = aoParear(errado);
+    expect(Object.keys(avisos).sort()).toEqual(['codigo', 'endereco', 'nome']);
+    expect(errosDoPareamentoAposMudanca(avisos, { ...errado, endereco: validos.endereco })).toEqual({ codigo: avisos.codigo, nome: avisos.nome });
+  });
+
+  it('o aviso volta se o campo corrigido errar de novo antes de parear', () => {
+    const avisos = aoParear({ codigo: errado.codigo });
+    expect(errosDoPareamentoAposMudanca(avisos, validos)).toEqual({});
+    expect(errosDoPareamentoAposMudanca(avisos, { ...validos, codigo: 'ABCD' })).toEqual({ codigo: avisos.codigo });
+  });
+
+  it('o campo que só fica errado depois da tentativa não ganha aviso antes de parear de novo', () => {
+    const avisos = aoParear({ codigo: errado.codigo });
+    expect(errosDoPareamentoAposMudanca(avisos, { ...validos, nome: errado.nome })).toEqual({});
+  });
+
+  it('sem tentativa de parear, nenhum campo ganha aviso', () => {
+    expect(errosDoPareamentoAposMudanca({}, errado)).toEqual({});
   });
 });
 

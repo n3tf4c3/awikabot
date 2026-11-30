@@ -9,7 +9,7 @@ import { Botao } from '@/components/Botao';
 import { Campo } from '@/components/Campo';
 import { useSessao } from '@/hooks/use-sessao';
 import { mensagemDoCodigo } from '@/lib/erros';
-import { NOME_PADRAO_DO_APARELHO, parearAparelho, type ErrosPareamento } from '@/lib/pareamento';
+import { NOME_PADRAO_DO_APARELHO, errosDoPareamentoAposMudanca, parearAparelho, type ErrosPareamento } from '@/lib/pareamento';
 import { rotuloProtocolo } from '@/lib/rotulo-protocolo';
 import { api, guardaSessao } from '@/servicos';
 import { cores, espaco } from '@/tema';
@@ -21,7 +21,9 @@ export default function Parear() {
   const [endereco, definirEndereco] = useState('');
   const [codigo, definirCodigo] = useState('');
   const [nome, definirNome] = useState(NOME_PADRAO_DO_APARELHO);
-  const [erros, definirErros] = useState<ErrosPareamento>({});
+  // Os avisos da última tentativa de parear; a tela mostra só os que os campos de agora ainda merecem.
+  const [errosAoParear, definirErros] = useState<ErrosPareamento>({});
+  const erros = errosDoPareamentoAposMudanca(errosAoParear, { endereco, codigo, nome });
   const [falha, definirFalha] = useState<string | null>(null);
   const [pareando, definirPareando] = useState(false);
 
