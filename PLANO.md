@@ -95,7 +95,7 @@ Um bot executa comandos, então o servidor equivale a um terminal remoto no Pi.
 4. Concluída em 23/11, no lado do servidor. Robustez no Pi: retomada depois de queda, backup do banco e health check vigiado.
    Verificar: derrubar o contêiner no meio de um turno e conferir o fluxo 5 na volta; restaurar o backup num ambiente descartável.
 5. Revisão de segurança e distribuição por TestFlight e teste interno da Play.
-6. App de desktop para Windows e Mac, em Rust com GPUI. No Windows, as versões 0.1.0 a 0.1.6 foram publicadas entre 24 e 30/11; desde a 0.1.6, fechar a janela deixa o app na bandeja. O Mac ainda não tem pacote. Ver "Etapa 6: plano do app de desktop".
+6. App de desktop para Windows e Mac, em Rust com GPUI. No Windows, as versões 0.1.0 a 0.1.7 foram publicadas entre 24 e 30/11; desde a 0.1.6, fechar a janela deixa o app na bandeja, e desde a 0.1.7 o rascunho de cada conversa fica guardado no disco, cifrado. O Mac ainda não tem pacote. Ver "Etapa 6: plano do app de desktop".
    Verificar: os fluxos 1 a 5 percorridos no Windows e num Mac, com o app instalado pelo pacote assinado.
 7. Papéis, motores e decisores: mais de um motor, escolhido em cada bot; equipes em que um bot orquestra e outros executam; e modelos de decisão que respondem a perguntas fechadas. Em 26/11 foram feitos os passos 1 a 4: a prova dos motores, no Docker local; o catálogo e o motor por bot; o Codex como segundo motor, pronto no catálogo depois do runbook no Pi; e o juiz, primeiro decisor, que passou por teste e com os dois motores num contêiner local e que nenhuma tela usa ainda. Em 27/11 o Antigravity entrou como terceiro motor, ainda em prova: faltam a chave de API e o Pi. Não estão feitos a equipe, que depende do aviso push da etapa 3, nem o decisor rápido. Ver "Etapa 7: plano dos papéis, dos motores e dos decisores" e os resultados: "Etapa 7, passo 1: resultado da prova", "Etapa 7, passo 2: resultado do catálogo e do motor por bot", "Etapa 7, passo 3: resultado do segundo motor", "Etapa 7, passo 4: resultado do juiz" e "Etapa 7: resultado do driver do Antigravity".
    Verificar: um pedido feito a uma equipe, no aparelho, com dois motores diferentes, cada ação aprovada pela pessoa e a entrega conferida por um decisor.
@@ -833,7 +833,18 @@ A 0.1.7 leva a quem já instalou os ajustes da conversa. Antes do release, o QA 
 | Conferência da atualização (`testar-ver-atualizacao.ps1`) | 88 de 88, com a guarda dos dois roteiros de dentro do Sandbox. |
 | Gate de segurança sobre `277178b` (`relatorios/seguranca-2026-11-30-174321.md`) | Aprovado: 29 PASS, 0 PARCIAL, 0 FALHA e 23 N-A, sem observação nova. Olhou o arquivo de rascunhos como dado pessoal no disco: cifra da conta, provisório também cifrado, leitura presa à dona, limpeza ao sair e na recusa do token, nada em log. Deixou três notas menores: a limpeza que falha não avisa, o provisório que sobra de uma gravação interrompida, e a memória da cifra, que não é zerada. |
 
-Segue o roteiro: o PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular.
+Em 30/11 saiu a versão 0.1.7, de `340f467` (merge do PR 93). Leva a quem já instalou os ajustes da conversa: a leitura que não é puxada para o fim, o envio sem confirmação, o rascunho guardado no disco, cifrado, e o campo de texto. O roteiro de release rodou inteiro pela oitava vez. O gate de segurança de `277178b` valeu para `340f467`, que só trouxe a versão, o QA e documentos.
+
+| Verificação | Resultado |
+|---|---|
+| Conferências do candidato, em `340f467` | 14 de 14 passos, sem mudança pendente. |
+| Pacote assinado e conferência dos artefatos | Executável e instalador assinados com o mesmo certificado da 0.1.6, com o Inno Setup 6.7.3; o app aceitou o pacote pela regra do atualizador. Antes da assinatura, o executável compilado teve o mesmo SHA-256 do que saiu da compilação sem assinatura do QA da branch. |
+| Sandbox, pacote assinado, partindo da 0.1.6 publicada | 43 de 43 passos nas duas rodadas, sem rede e com rede e marca de download, com o Smart App Control ligado. O Smart App Control deixou o Node do computador subir o servidor de teste, e o passo dos rascunhos passou nas duas. Cada rodada levou pouco mais de um minuto; a com rede não travou desta vez. |
+| Rascunho no GitHub | Criado com os três arquivos, baixado de volta e comparado com os conferidos. As notas levam, antes do modelo, um texto de quem publica sobre o que muda na conversa. |
+| Publicação | Feita pelo titular em 30/11. Lido no GitHub depois: o release é público e o mais recente, a etiqueta `desktop-v0.1.7` aponta para `340f467`, e o `publicado.json` foi gravado. |
+| Atualização vista num app instalado, com `-Clicar` | 6 de 6 passos, sem ninguém na frente, da 0.1.6 para a 0.1.7, em cerca de quinze segundos da abertura da 0.1.6 ao app reaberto. As três capturas saíram: "Versão 0.1.7 disponível" com "Baixar", "Versão 0.1.7 baixada e conferida" com "Instalar e reabrir", e o app reaberto, sem oferta. O app novo apagou o pacote baixado. |
+
+Não coberto, desta versão: Home e End, o piscar e o arrasto vistos numa janela; um leitor de tela; o rascunho no disco com a recusa do token pelo servidor, que só tem teste sem tela.
 
 ### Decisões que são do titular
 
