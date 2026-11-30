@@ -5,20 +5,53 @@
 //! composição. A forma segue os exemplos `input` e `view_example` da própria GPUI.
 //!
 //! O que cada tecla faz com o texto está em `edicao.rs`, sem interface. Aqui ficam o foco, as
-//! teclas, o mouse, a área de transferência e o desenho: quebra de linha, seleção, cursor e a
-//! rolagem que mantém o cursor à vista.
+//! teclas, o mouse, a área de transferência e o desenho: quebra de linha, seleção, cursor que
+//! pisca e a rolagem que mantém o cursor à vista, também ao arrastar o mouse para fora do campo.
+//!
+//! Na área de texto, Home e End vão ao começo e ao fim da linha que se vê na tela. A posição em
+//! que o campo quebrou uma linha é ao mesmo tempo o fim de uma e o começo da seguinte, e o cursor
+//! lembra em qual das duas está (`depois_da_quebra`).
 
 use std::ops::Range;
+use std::time::Duration;
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, SharedString, Style, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, SharedString, Style, Task, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 
-use crate::edicao::{Edicao, Movimento};
+use crate::edicao::{Edicao, Movimento, fim_da_linha_da_tela, inicio_da_linha_da_tela};
 use crate::tema;
+
+/// De quanto em quanto tempo o rolar do arrasto anda, com o mouse parado fora do campo.
+const PASSO_DO_ARRASTO: Duration = Duration::from_millis(50);
+
+/// De quanto em quanto tempo o cursor acende e apaga. No Windows, o que a pessoa escolheu no
+/// sistema; `None` é não piscar, como quem desligou o piscar nas opções de acessibilidade.
+fn intervalo_de_piscar() -> Option<Duration> {
+    #[cfg(windows)]
+    {
+        // SAFETY: só lê uma configuração do sistema.
+        let ms = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() };
+        (ms != 0 && ms != u32::MAX).then(|| Duration::from_millis(u64::from(ms)))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(Duration::from_millis(530))
+    }
+}
+
+/// Onde começa cada linha da tela do parágrafo, a partir da segunda, em bytes do parágrafo.
+fn quebras(paragrafo: &WrappedLine) -> Vec<usize> {
+    let trechos = paragrafo.runs();
+    paragrafo
+        .wrap_boundaries()
+        .iter()
+        .filter_map(|quebra| trechos.get(quebra.run_ix)?.glyphs.get(quebra.glyph_ix).map(|letra| letra.index))
+        .collect()
+}
 
 actions!(
     campo_de_texto,
@@ -139,6 +172,8 @@ fn menor(a: Pixels, b: Pixels) -> Pixels {
 /// texto, e uma posição no texto vira ponto da tela.
 struct Desenho {
     area: Bounds<Pixels>,
+    /// O texto desenhado: o do campo, ou a dica do campo vazio.
+    texto: SharedString,
     /// Um item por parágrafo; cada um pode ocupar várias linhas da tela.
     paragrafos: Vec<WrappedLine>,
     /// Onde cada parágrafo começa no texto, em bytes.
@@ -153,34 +188,61 @@ struct Desenho {
 }
 
 impl Desenho {
-    /// Onde fica uma posição do texto, a partir do canto do texto, sem contar a rolagem.
-    fn ponto_de(&self, posicao: usize) -> Point<Pixels> {
+    /// O parágrafo em que está a posição: ele, onde começa no texto e a que altura.
+    fn paragrafo_de(&self, posicao: usize) -> Option<(&WrappedLine, usize, Pixels)> {
+        let qual = self.inicios.iter().rposition(|inicio| *inicio <= posicao).unwrap_or(0);
+        Some((self.paragrafos.get(qual)?, *self.inicios.get(qual)?, *self.topos.get(qual)?))
+    }
+
+    /// Onde fica uma posição do texto, a partir do canto do texto, sem contar a rolagem. Na posição
+    /// de uma quebra, `depois_da_quebra` escolhe o começo da linha de baixo.
+    fn ponto_de(&self, posicao: usize, depois_da_quebra: bool) -> Point<Pixels> {
         if self.vazio {
             return point(px(0.), px(0.));
         }
-        let qual = self.inicios.iter().rposition(|inicio| *inicio <= posicao).unwrap_or(0);
-        let (Some(paragrafo), Some(inicio), Some(topo)) = (self.paragrafos.get(qual), self.inicios.get(qual), self.topos.get(qual)) else {
-            return point(px(0.), px(0.));
-        };
+        let Some((paragrafo, inicio, topo)) = self.paragrafo_de(posicao) else { return point(px(0.), px(0.)) };
         let no_paragrafo = (posicao - inicio).min(paragrafo.len());
+        if depois_da_quebra && let Some(linha) = quebras(paragrafo).iter().position(|quebra| *quebra == no_paragrafo) {
+            return point(px(0.), topo + self.altura_da_linha * (linha + 1) as f32);
+        }
         let local = paragrafo.position_for_index(no_paragrafo, self.altura_da_linha).unwrap_or_default();
-        point(local.x, *topo + local.y)
+        point(local.x, topo + local.y)
     }
 
-    /// A posição do texto mais próxima de um ponto dado a partir do canto do texto.
-    fn posicao_em(&self, ponto: Point<Pixels>) -> usize {
+    /// A posição do texto mais próxima de um ponto dado a partir do canto do texto, e se ela é o
+    /// começo de uma linha que o campo quebrou.
+    fn posicao_em(&self, ponto: Point<Pixels>) -> (usize, bool) {
         if self.vazio {
-            return 0;
+            return (0, false);
         }
         let qual = self.topos.iter().rposition(|topo| *topo <= ponto.y).unwrap_or(0);
         let (Some(paragrafo), Some(inicio), Some(topo)) = (self.paragrafos.get(qual), self.inicios.get(qual), self.topos.get(qual)) else {
-            return 0;
+            return (0, false);
         };
         // Abaixo da última linha do parágrafo, vale a última linha dele.
         let ultima_linha = paragrafo.size(self.altura_da_linha).height - px(1.);
         let local = point(maior(ponto.x, px(0.)), menor(maior(ponto.y - *topo, px(0.)), ultima_linha));
         let (Ok(no_paragrafo) | Err(no_paragrafo)) = paragrafo.closest_index_for_position(local, self.altura_da_linha);
-        inicio + no_paragrafo.min(paragrafo.len())
+        let no_paragrafo = no_paragrafo.min(paragrafo.len());
+        // Na linha da tela do ponto, a quebra que a começa é o começo dela, não o fim da de cima.
+        let linha = (local.y / self.altura_da_linha).floor() as usize;
+        let depois_da_quebra = linha > 0 && quebras(paragrafo).get(linha - 1) == Some(&no_paragrafo);
+        (inicio + no_paragrafo, depois_da_quebra)
+    }
+
+    /// Para onde Home (`ao_fim` falso) e End levam o cursor que está em `posicao`, e se ele fica no
+    /// começo de uma linha quebrada. `None` se o desenho não é do texto atual.
+    fn na_linha_da_tela(&self, posicao: usize, depois_da_quebra: bool, ao_fim: bool) -> Option<(usize, bool)> {
+        let (paragrafo, inicio, _) = self.paragrafo_de(posicao)?;
+        let texto = self.texto.get(inicio..inicio + paragrafo.len())?;
+        let no_paragrafo = posicao.checked_sub(inicio)?.min(paragrafo.len());
+        let quebras = quebras(paragrafo);
+        if ao_fim {
+            Some((inicio + fim_da_linha_da_tela(texto, &quebras, no_paragrafo, depois_da_quebra), false))
+        } else {
+            let comeco = inicio_da_linha_da_tela(&quebras, no_paragrafo, depois_da_quebra);
+            Some((inicio + comeco, comeco > 0))
+        }
     }
 }
 
@@ -201,7 +263,18 @@ pub struct CampoDeTexto {
     revelar_cursor: bool,
     /// A coluna que as setas para cima e para baixo tentam manter.
     coluna: Option<Pixels>,
+    /// O cursor está na posição de uma quebra e aparece no começo da linha de baixo.
+    depois_da_quebra: bool,
     arrastando: bool,
+    /// Onde o mouse estava da última vez, enquanto a pessoa arrasta.
+    ultimo_ponto: Option<Point<Pixels>>,
+    /// O arrasto com o mouse fora do campo segue rolando o texto, mesmo com o mouse parado.
+    rolando_no_arrasto: bool,
+    _rolagem_do_arrasto: Option<Task<()>>,
+    /// O cursor está aceso agora. Com o campo sem o teclado, fica aceso e não pisca.
+    aceso: bool,
+    intervalo_de_piscar: Option<Duration>,
+    piscar: Option<Task<()>>,
 }
 
 impl EventEmitter<Confirmado> for CampoDeTexto {}
@@ -236,7 +309,14 @@ impl CampoDeTexto {
             rolagem: point(px(0.), px(0.)),
             revelar_cursor: true,
             coluna: None,
+            depois_da_quebra: false,
             arrastando: false,
+            ultimo_ponto: None,
+            rolando_no_arrasto: false,
+            _rolagem_do_arrasto: None,
+            aceso: true,
+            intervalo_de_piscar: intervalo_de_piscar(),
+            piscar: None,
         }
     }
 
@@ -259,12 +339,56 @@ impl CampoDeTexto {
     fn mudou(&mut self, cx: &mut Context<Self>) {
         self.revelar_cursor = true;
         self.coluna = None;
+        self.depois_da_quebra = false;
+        self.reacender(cx);
         cx.notify();
+    }
+
+    /// Quem digita ou anda com o cursor o vê aceso; o piscar recomeça a contar dali.
+    fn reacender(&mut self, cx: &mut Context<Self>) {
+        self.aceso = true;
+        if self.piscar.is_some() {
+            self.piscar = self.comecar_a_piscar(cx);
+        }
+    }
+
+    fn comecar_a_piscar(&self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let intervalo = self.intervalo_de_piscar?;
+        Some(cx.spawn(async move |campo, cx| {
+            loop {
+                cx.background_executor().timer(intervalo).await;
+                let alternou = campo.update(cx, |campo, cx| {
+                    campo.aceso = !campo.aceso;
+                    cx.notify();
+                });
+                if alternou.is_err() {
+                    break;
+                }
+            }
+        }))
     }
 
     fn ao_mover(&mut self, movimento: Movimento, selecionando: bool, cx: &mut Context<Self>) {
         self.edicao.mover(movimento, selecionando);
         self.mudou(cx);
+    }
+
+    /// Home e End. Na área de texto, vão ao começo e ao fim da linha que se vê na tela; no campo de
+    /// uma linha, e enquanto o texto ainda não foi desenhado, ao começo e ao fim do parágrafo.
+    fn ao_ir_na_linha(&mut self, ao_fim: bool, selecionando: bool, cx: &mut Context<Self>) {
+        let na_tela = self
+            .desenho
+            .as_ref()
+            .filter(|desenho| !self.de_uma_linha() && !desenho.vazio && desenho.texto.as_ref() == self.edicao.texto())
+            .and_then(|desenho| desenho.na_linha_da_tela(self.edicao.cursor(), self.depois_da_quebra, ao_fim));
+        match na_tela {
+            Some((alvo, depois_da_quebra)) => {
+                self.edicao.mover_para(alvo, selecionando);
+                self.mudou(cx);
+                self.depois_da_quebra = depois_da_quebra;
+            }
+            None => self.ao_mover(if ao_fim { Movimento::FimDaLinha } else { Movimento::InicioDaLinha }, selecionando, cx),
+        }
     }
 
     /// Seta para cima ou para baixo: só a área de texto tem outra linha para onde ir.
@@ -274,19 +398,21 @@ impl CampoDeTexto {
             return;
         }
         let Some(desenho) = &self.desenho else { return };
-        let atual = desenho.ponto_de(self.edicao.cursor());
+        let atual = desenho.ponto_de(self.edicao.cursor(), self.depois_da_quebra);
         let coluna = *self.coluna.get_or_insert(atual.x);
         let altura_da_linha = desenho.altura_da_linha;
-        let alvo = if para_baixo {
+        let (alvo, depois_da_quebra) = if para_baixo {
             let abaixo = atual.y + altura_da_linha * 1.5;
-            if abaixo >= desenho.altura { self.edicao.texto().len() } else { desenho.posicao_em(point(coluna, abaixo)) }
+            if abaixo >= desenho.altura { (self.edicao.texto().len(), false) } else { desenho.posicao_em(point(coluna, abaixo)) }
         } else if atual.y < altura_da_linha {
-            0
+            (0, false)
         } else {
             desenho.posicao_em(point(coluna, atual.y - altura_da_linha * 0.5))
         };
         self.edicao.mover_para(alvo, selecionando);
+        self.depois_da_quebra = depois_da_quebra;
         self.revelar_cursor = true;
+        self.reacender(cx);
         cx.notify();
     }
 
@@ -357,38 +483,109 @@ impl CampoDeTexto {
         self.mudou(cx);
     }
 
-    /// A posição do texto sob um ponto da janela.
-    fn posicao_no_ponto(&self, ponto: Point<Pixels>) -> usize {
+    /// A posição do texto sob um ponto da janela, e se ela é o começo de uma linha quebrada.
+    fn posicao_no_ponto(&self, ponto: Point<Pixels>) -> (usize, bool) {
         match &self.desenho {
             Some(desenho) => desenho.posicao_em(ponto - desenho.area.origin + self.rolagem),
-            None => self.edicao.texto().len(),
+            None => (self.edicao.texto().len(), false),
         }
     }
 
     fn ao_apertar(&mut self, evento: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let posicao = self.posicao_no_ponto(evento.position);
+        let (posicao, depois_da_quebra) = self.posicao_no_ponto(evento.position);
+        let um_clique = evento.click_count <= 1;
         match evento.click_count {
             0 | 1 => self.edicao.mover_para(posicao, evento.modifiers.shift),
             2 => self.edicao.selecionar_palavra(posicao),
             _ => self.edicao.selecionar_tudo(),
         }
-        self.arrastando = evento.click_count <= 1;
+        self.arrastando = um_clique;
+        self.ultimo_ponto = None;
         self.mudou(cx);
+        self.depois_da_quebra = um_clique && depois_da_quebra;
     }
 
-    fn ao_arrastar(&mut self, evento: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// O mouse andou, em qualquer lugar da janela: quem começou a arrastar no campo continua
+    /// selecionando, também com o mouse fora dele. Fora do campo, o texto rola até o mouse voltar.
+    fn ao_arrastar(&mut self, evento: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !self.arrastando || evento.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        let posicao = self.posicao_no_ponto(evento.position);
+        self.ultimo_ponto = Some(evento.position);
+        self.estender_ate(evento.position, cx);
+        if self.fora_do_texto(evento.position) && !self.rolando_no_arrasto {
+            self.rolando_no_arrasto = true;
+            self._rolagem_do_arrasto = Some(cx.spawn(async move |campo, cx| {
+                loop {
+                    cx.background_executor().timer(PASSO_DO_ARRASTO).await;
+                    if !campo.update(cx, |campo, cx| campo.rolar_no_arrasto(cx)).unwrap_or(false) {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// Um passo da rolagem do arrasto. Diz se ela segue: só enquanto a pessoa arrasta com o mouse fora do campo.
+    fn rolar_no_arrasto(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.ultimo_ponto.filter(|ponto| self.arrastando && self.fora_do_texto(*ponto)) {
+            Some(ponto) => {
+                self.estender_ate(ponto, cx);
+                true
+            }
+            None => {
+                self.rolando_no_arrasto = false;
+                false
+            }
+        }
+    }
+
+    /// Leva a ponta da seleção até a posição sob o ponto. Com o mouse fora do campo, vai pelo
+    /// menos uma linha além da borda: é isso que faz o texto rolar até a ponta aparecer.
+    fn estender_ate(&mut self, ponto: Point<Pixels>, cx: &mut Context<Self>) {
+        let (posicao, depois_da_quebra) = self.posicao_no_ponto(self.ponto_do_arrasto(ponto));
         if posicao != self.edicao.cursor() {
             self.edicao.mover_para(posicao, true);
             self.mudou(cx);
+        }
+        self.depois_da_quebra = depois_da_quebra;
+    }
+
+    /// O mouse está além da borda do texto, no sentido em que o campo rola.
+    fn fora_do_texto(&self, ponto: Point<Pixels>) -> bool {
+        let Some(desenho) = &self.desenho else { return false };
+        let area = desenho.area;
+        if self.de_uma_linha() { ponto.x < area.left() || ponto.x > area.right() } else { ponto.y < area.top() || ponto.y > area.bottom() }
+    }
+
+    fn ponto_do_arrasto(&self, ponto: Point<Pixels>) -> Point<Pixels> {
+        let Some(desenho) = &self.desenho else { return ponto };
+        let (area, passo) = (desenho.area, desenho.altura_da_linha);
+        if self.de_uma_linha() {
+            let x = if ponto.x < area.left() {
+                menor(ponto.x, area.left() - passo)
+            } else if ponto.x > area.right() {
+                maior(ponto.x, area.right() + passo)
+            } else {
+                ponto.x
+            };
+            point(x, ponto.y)
+        } else {
+            let y = if ponto.y < area.top() {
+                menor(ponto.y, area.top() - passo)
+            } else if ponto.y > area.bottom() {
+                maior(ponto.y, area.bottom() + passo)
+            } else {
+                ponto.y
+            };
+            point(ponto.x, y)
         }
     }
 
     fn ao_soltar(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.arrastando = false;
+        self.rolando_no_arrasto = false;
+        self._rolagem_do_arrasto = None;
     }
 
     /// A roda do mouse só é da área de texto quando há texto fora de vista; senão, rola o que está em volta.
@@ -419,6 +616,7 @@ impl CampoDeTexto {
             TextRun { len: mostrado.len(), font: estilo.font(), color: cor, background_color: None, underline: None, strikethrough: None };
         let trechos = if vazio { vec![base] } else { trechos(&base, self.edicao.selecao(), self.em_composicao.clone()) };
         let quebra = (!self.de_uma_linha()).then_some(area.size.width);
+        let mostrado_de_novo = mostrado.clone();
         // Um texto que não pôde ser preparado não derruba a janela: o campo fica em branco neste quadro.
         let paragrafos: Vec<WrappedLine> = window
             .text_system()
@@ -435,7 +633,7 @@ impl CampoDeTexto {
             topo += paragrafo.size(altura_da_linha).height;
             largura = maior(largura, paragrafo.width());
         }
-        Desenho { area, paragrafos, inicios, topos, altura_da_linha, altura: topo, largura, vazio }
+        Desenho { area, texto: mostrado_de_novo, paragrafos, inicios, topos, altura_da_linha, altura: topo, largura, vazio }
     }
 
     /// Ajusta a rolagem ao texto que vai ser desenhado: mostra o cursor, se foi pedido, e não deixa sobrar vazio.
@@ -444,7 +642,7 @@ impl CampoDeTexto {
         let folga = px(2.);
         if self.revelar_cursor {
             self.revelar_cursor = false;
-            let cursor = desenho.ponto_de(self.edicao.cursor());
+            let cursor = desenho.ponto_de(self.edicao.cursor(), self.depois_da_quebra);
             if self.de_uma_linha() {
                 self.rolagem.x = menor(self.rolagem.x, cursor.x);
                 self.rolagem.x = maior(self.rolagem.x, cursor.x + folga - visivel.width);
@@ -552,13 +750,13 @@ impl EntityInputHandler for CampoDeTexto {
         let desenho = self.desenho.as_ref()?;
         let faixa = self.edicao.faixa_de_utf16(&faixa_utf16);
         let canto = area.origin - self.rolagem;
-        let (inicio, fim) = (desenho.ponto_de(faixa.start), desenho.ponto_de(faixa.end));
+        let (inicio, fim) = (desenho.ponto_de(faixa.start, false), desenho.ponto_de(faixa.end, false));
         Some(Bounds::from_corners(canto + inicio, canto + point(fim.x, fim.y + desenho.altura_da_linha)))
     }
 
     fn character_index_for_point(&mut self, ponto: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         self.desenho.as_ref()?;
-        Some(self.edicao.para_utf16(self.posicao_no_ponto(ponto)))
+        Some(self.edicao.para_utf16(self.posicao_no_ponto(ponto).0))
     }
 }
 
@@ -579,6 +777,16 @@ macro_rules! com_movimentos {
 
 impl Render for CampoDeTexto {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // O cursor só pisca no campo com o teclado, na janela da frente; fora disso, fica aceso.
+        if self.foco.is_focused(window) && window.is_window_active() {
+            if self.piscar.is_none() {
+                self.aceso = true;
+                self.piscar = self.comecar_a_piscar(cx);
+            }
+        } else {
+            self.piscar = None;
+            self.aceso = true;
+        }
         let borda = if self.foco.is_focused(window) { tema::destaque() } else { tema::borda_de_controle() };
         let de_uma_linha = self.de_uma_linha();
         let base = div()
@@ -601,8 +809,11 @@ impl Render for CampoDeTexto {
             .on_action(cx.listener(Self::refazer))
             .on_action(cx.listener(Self::confirmar))
             .on_action(cx.listener(Self::nova_linha))
+            .on_action(cx.listener(|campo, _: &InicioDaLinha, _, cx| campo.ao_ir_na_linha(false, false, cx)))
+            .on_action(cx.listener(|campo, _: &FimDaLinha, _, cx| campo.ao_ir_na_linha(true, false, cx)))
+            .on_action(cx.listener(|campo, _: &SelecionarInicioDaLinha, _, cx| campo.ao_ir_na_linha(false, true, cx)))
+            .on_action(cx.listener(|campo, _: &SelecionarFimDaLinha, _, cx| campo.ao_ir_na_linha(true, true, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::ao_apertar))
-            .on_mouse_move(cx.listener(Self::ao_arrastar))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::ao_soltar))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::ao_soltar))
             .on_scroll_wheel(cx.listener(Self::ao_rolar));
@@ -611,16 +822,12 @@ impl Render for CampoDeTexto {
             Direita => Movimento::Direita, false;
             PalavraEsquerda => Movimento::PalavraEsquerda, false;
             PalavraDireita => Movimento::PalavraDireita, false;
-            InicioDaLinha => Movimento::InicioDaLinha, false;
-            FimDaLinha => Movimento::FimDaLinha, false;
             Inicio => Movimento::Inicio, false;
             Fim => Movimento::Fim, false;
             SelecionarEsquerda => Movimento::Esquerda, true;
             SelecionarDireita => Movimento::Direita, true;
             SelecionarPalavraEsquerda => Movimento::PalavraEsquerda, true;
             SelecionarPalavraDireita => Movimento::PalavraDireita, true;
-            SelecionarInicioDaLinha => Movimento::InicioDaLinha, true;
-            SelecionarFimDaLinha => Movimento::FimDaLinha, true;
             SelecionarInicio => Movimento::Inicio, true;
             SelecionarFim => Movimento::Fim, true;
         );
@@ -720,7 +927,7 @@ impl Element for TextoDoCampo {
         let desenho = self.campo.read(cx).compor(area, window);
         self.campo.update(cx, |campo, _| campo.acertar_rolagem(&desenho));
         let campo = self.campo.read(cx);
-        let onde = area.origin - campo.rolagem + desenho.ponto_de(campo.edicao.cursor());
+        let onde = area.origin - campo.rolagem + desenho.ponto_de(campo.edicao.cursor(), campo.depois_da_quebra);
         let cursor = fill(Bounds::new(onde, size(px(1.5), desenho.altura_da_linha)), tema::destaque());
         TextoPronto { desenho: Some(desenho), cursor }
     }
@@ -735,11 +942,19 @@ impl Element for TextoDoCampo {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (foco, rolagem) = {
+        let (foco, rolagem, aceso) = {
             let campo = self.campo.read(cx);
-            (campo.foco.clone(), campo.rolagem)
+            (campo.foco.clone(), campo.rolagem, campo.aceso)
         };
         window.handle_input(&foco, ElementInputHandler::new(area, self.campo.clone()), cx);
+        // O mouse é ouvido na janela inteira: quem começou a arrastar no campo continua
+        // selecionando com ele fora do campo, até soltar.
+        let do_campo = self.campo.clone();
+        window.on_mouse_event(move |evento: &MouseMoveEvent, fase, _, cx| {
+            if fase == DispatchPhase::Bubble {
+                do_campo.update(cx, |campo, cx| campo.ao_arrastar(evento, cx));
+            }
+        });
 
         let Some(desenho) = pronto.desenho.take() else { return };
         let canto = area.origin - rolagem;
@@ -751,7 +966,7 @@ impl Element for TextoDoCampo {
                 let _ = paragrafo.paint_background(origem, desenho.altura_da_linha, TextAlign::Left, None, window, cx);
                 let _ = paragrafo.paint(origem, desenho.altura_da_linha, TextAlign::Left, None, window, cx);
             }
-            if foco.is_focused(window) {
+            if foco.is_focused(window) && aceso {
                 window.paint_quad(pronto.cursor.clone());
             }
         });
@@ -945,7 +1160,7 @@ mod testes {
         cx.run_until_parked();
         let cursor_a_vista = |campo: &CampoDeTexto| {
             let desenho = campo.desenho.as_ref().expect("desenhado");
-            let x = desenho.ponto_de(campo.edicao.cursor()).x - campo.rolagem.x;
+            let x = desenho.ponto_de(campo.edicao.cursor(), campo.depois_da_quebra).x - campo.rolagem.x;
             x >= px(0.) && x <= desenho.area.size.width
         };
         campo.read_with(&cx, |campo, _| {
@@ -977,7 +1192,7 @@ mod testes {
         campo.read_with(&cx, |campo, _| {
             let desenho = campo.desenho.as_ref().expect("desenhado");
             assert!(campo.rolagem.y > px(0.), "o começo do texto rolou para cima");
-            let y = desenho.ponto_de(campo.edicao.cursor()).y - campo.rolagem.y;
+            let y = desenho.ponto_de(campo.edicao.cursor(), campo.depois_da_quebra).y - campo.rolagem.y;
             assert!(y >= px(0.) && y + desenho.altura_da_linha <= desenho.area.size.height, "o cursor continua à vista");
         });
 
@@ -989,5 +1204,195 @@ mod testes {
             assert!(desenho.altura > desenho.area.size.height, "o texto ocupa mais linhas do que cabem");
             assert!(desenho.largura <= desenho.area.size.width, "nenhuma linha passa da largura da área");
         });
+    }
+
+    // --- Linhas da tela ---------------------------------------------------------------------
+
+    /// Um parágrafo só, com palavras diferentes, longo o bastante para a área o quebrar em várias linhas.
+    fn paragrafo_longo() -> String {
+        (1..=400).map(|numero| format!("p{numero}")).collect::<Vec<_>>().join(" ")
+    }
+
+    /// As quebras do parágrafo desenhado, a altura da linha e onde o cursor aparece.
+    fn linhas(campo: &Entity<CampoDeTexto>, cx: &mut VisualTestContext) -> (Vec<usize>, Pixels, Point<Pixels>) {
+        cx.run_until_parked();
+        campo.read_with(cx, |campo, _| {
+            let desenho = campo.desenho.as_ref().expect("desenhado");
+            (quebras(&desenho.paragrafos[0]), desenho.altura_da_linha, desenho.ponto_de(campo.edicao.cursor(), campo.depois_da_quebra))
+        })
+    }
+
+    #[gpui::test]
+    fn na_area_home_e_end_vao_ao_comeco_e_ao_fim_da_linha_da_tela(cx: &mut TestAppContext) {
+        let (campo, mut cx) = abrir(cx, |cx| CampoDeTexto::area("dica", 4000, (1, 20), false, cx));
+        let texto = paragrafo_longo();
+        campo.update(&mut cx, |campo, cx| campo.definir(&texto, cx));
+        let (quebras, linha, _) = linhas(&campo, &mut cx);
+        assert!(quebras.len() >= 2, "o parágrafo tem de ocupar pelo menos três linhas da tela: {quebras:?}");
+        let ultima = quebras.len();
+
+        // O cursor está no fim do texto, na última linha: Home vai ao começo dela, não do parágrafo.
+        cx.simulate_keystrokes("home");
+        let (_, _, onde) = linhas(&campo, &mut cx);
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.cursor(), quebras[ultima - 1]));
+        assert_eq!(onde, point(px(0.), linha * ultima as f32), "o cursor aparece no começo da linha, não no fim da de cima");
+        cx.simulate_keystrokes("end");
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.cursor(), texto.len()));
+
+        // Na linha de cima, End para antes do espaço em que ela foi quebrada, ainda nela.
+        cx.simulate_keystrokes("up");
+        cx.simulate_keystrokes("end");
+        let (_, _, onde) = linhas(&campo, &mut cx);
+        let fim = quebras[ultima - 1] - 1;
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.cursor(), fim));
+        assert_eq!(&texto[fim..=fim], " ");
+        assert_eq!(onde.y, linha * (ultima - 1) as f32);
+        // Shift+Home seleciona a linha da tela inteira, e só ela.
+        cx.simulate_keystrokes("shift-home");
+        let comeco = if ultima >= 2 { quebras[ultima - 2] } else { 0 };
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.selecionado(), &texto[comeco..fim]));
+
+        // Ctrl+Home e Ctrl+End (no macOS, Command e as setas) continuam indo ao começo e ao fim do texto.
+        let (ao_comeco, ao_fim) = if cfg!(target_os = "macos") { ("cmd-up", "cmd-down") } else { ("ctrl-home", "ctrl-end") };
+        cx.simulate_keystrokes(ao_comeco);
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.cursor(), 0));
+        cx.simulate_keystrokes(ao_fim);
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.cursor(), texto.len()));
+    }
+
+    #[gpui::test]
+    fn o_clique_no_comeco_de_uma_linha_quebrada_poe_o_cursor_nela(cx: &mut TestAppContext) {
+        let (campo, mut cx) = abrir(cx, |cx| CampoDeTexto::area("dica", 4000, (1, 20), false, cx));
+        campo.update(&mut cx, |campo, cx| campo.definir(&paragrafo_longo(), cx));
+        let (quebras, linha, _) = linhas(&campo, &mut cx);
+        let area = area_do_texto(&campo, &mut cx);
+        cx.simulate_click(point(area.left() + px(1.), area.top() + linha * 1.5), Modifiers::none());
+        let (_, _, onde) = linhas(&campo, &mut cx);
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.cursor(), quebras[0]));
+        assert_eq!(onde, point(px(0.), linha), "no começo da segunda linha, e não no fim da primeira");
+        // O que se digita ali entra no começo da linha.
+        cx.simulate_input("x");
+        campo.read_with(&cx, |campo, _| assert!(campo.texto()[quebras[0]..].starts_with("xp")));
+    }
+
+    // --- Cursor que pisca ---------------------------------------------------------------------
+
+    fn aceso(campo: &Entity<CampoDeTexto>, cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        campo.read_with(cx, |campo, _| campo.aceso)
+    }
+
+    #[gpui::test]
+    fn o_cursor_pisca_com_o_teclado_e_fica_aceso_enquanto_a_pessoa_digita(cx: &mut TestAppContext) {
+        let meio_segundo = Duration::from_millis(500);
+        let (campo, mut cx) = abrir(cx, move |cx| {
+            let mut campo = CampoDeTexto::new("dica", 40, cx);
+            campo.intervalo_de_piscar = Some(meio_segundo);
+            campo
+        });
+        cx.update(|window, _| window.activate_window());
+        assert!(aceso(&campo, &mut cx));
+        cx.executor().advance_clock(meio_segundo);
+        assert!(!aceso(&campo, &mut cx), "apaga");
+        cx.executor().advance_clock(meio_segundo);
+        assert!(aceso(&campo, &mut cx), "e acende");
+
+        // Quem digita vê o cursor aceso, e a contagem recomeça dali.
+        cx.executor().advance_clock(meio_segundo);
+        assert!(!aceso(&campo, &mut cx));
+        cx.simulate_input("a");
+        assert!(aceso(&campo, &mut cx));
+        cx.executor().advance_clock(Duration::from_millis(300));
+        assert!(aceso(&campo, &mut cx), "a contagem recomeçou na tecla");
+        cx.executor().advance_clock(Duration::from_millis(250));
+        assert!(!aceso(&campo, &mut cx));
+
+        // Com a janela fora da frente, o cursor para de piscar.
+        cx.deactivate_window();
+        assert!(aceso(&campo, &mut cx));
+        cx.executor().advance_clock(meio_segundo * 3);
+        assert!(aceso(&campo, &mut cx));
+    }
+
+    #[gpui::test]
+    fn sem_piscar_no_sistema_o_cursor_fica_aceso(cx: &mut TestAppContext) {
+        let (campo, mut cx) = abrir(cx, |cx| {
+            let mut campo = CampoDeTexto::new("dica", 40, cx);
+            campo.intervalo_de_piscar = None;
+            campo
+        });
+        cx.update(|window, _| window.activate_window());
+        for _ in 0..4 {
+            cx.executor().advance_clock(Duration::from_millis(600));
+            assert!(aceso(&campo, &mut cx));
+        }
+    }
+
+    // --- Arrastar para fora do campo ----------------------------------------------------------
+
+    #[gpui::test]
+    fn arrastar_para_fora_da_area_segue_selecionando_e_rola_o_texto(cx: &mut TestAppContext) {
+        let (campo, mut cx) = abrir(cx, |cx| CampoDeTexto::area("dica", 4000, (1, 4), false, cx));
+        let texto = (1..=20).map(|numero| format!("linha {numero}")).collect::<Vec<_>>().join("\n");
+        campo.update(&mut cx, |campo, cx| campo.definir(&texto, cx));
+        cx.run_until_parked();
+        let rolagem = |campo: &Entity<CampoDeTexto>, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            campo.read_with(cx, |campo, _| campo.rolagem.y)
+        };
+        let no_fim = rolagem(&campo, &mut cx);
+        assert!(no_fim > px(0.), "com o cursor no fim, o começo do texto rolou para cima");
+
+        // Aperta na última linha à vista e arrasta para cima da área de texto, e para ali.
+        let area = area_do_texto(&campo, &mut cx);
+        let na_ultima = point(area.left() + px(1.), area.bottom() - px(4.));
+        let acima = point(area.left() + px(1.), area.top() - px(2.));
+        cx.simulate_mouse_down(na_ultima, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(acima, MouseButton::Left, Modifiers::none());
+        assert!(rolagem(&campo, &mut cx) < no_fim, "o texto rolou para baixo, mostrando o que estava acima");
+
+        // Com o mouse parado fora da área, o texto continua rolando até o começo.
+        for _ in 0..100 {
+            cx.executor().advance_clock(PASSO_DO_ARRASTO);
+            if rolagem(&campo, &mut cx) == px(0.) && campo.read_with(&cx, |campo, _| campo.edicao.cursor()) == 0 {
+                break;
+            }
+        }
+        assert_eq!(rolagem(&campo, &mut cx), px(0.));
+        campo.read_with(&cx, |campo, _| {
+            assert_eq!(campo.edicao.cursor(), 0, "a seleção foi junto até o começo");
+            assert!(campo.edicao.selecionado().starts_with("linha 1\n"));
+        });
+
+        // Solto o botão, mexer o mouse não seleciona mais, e o texto para de rolar.
+        cx.simulate_mouse_up(acima, MouseButton::Left, Modifiers::none());
+        let selecionado = campo.read_with(&cx, |campo, _| campo.edicao.selecionado().to_owned());
+        cx.simulate_mouse_move(na_ultima, None, Modifiers::none());
+        cx.executor().advance_clock(PASSO_DO_ARRASTO * 4);
+        cx.run_until_parked();
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.selecionado(), selecionado));
+
+        // Para baixo, com o mouse bem longe do campo, fora dele, na janela: a seleção vai até a
+        // última linha, na coluna do mouse, e o texto rola até ela.
+        let ultima_linha = texto.rfind('\n').expect("várias linhas") + 1;
+        let na_primeira = point(area.left() + px(1.), area.top() + px(4.));
+        let longe = point(area.left() + px(1.), area.bottom() + px(200.));
+        let campo_inteiro = cx.update(|window, _| window.bounds());
+        assert!(longe.y < campo_inteiro.size.height, "o ponto ainda está dentro da janela");
+        cx.simulate_mouse_down(na_primeira, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(longe, MouseButton::Left, Modifiers::none());
+        for _ in 0..100 {
+            cx.executor().advance_clock(PASSO_DO_ARRASTO);
+            cx.run_until_parked();
+            if campo.read_with(&cx, |campo, _| campo.edicao.cursor()) == ultima_linha {
+                break;
+            }
+        }
+        assert_eq!(rolagem(&campo, &mut cx), no_fim, "o texto rolou de volta até a última linha");
+        campo.read_with(&cx, |campo, _| {
+            assert_eq!(campo.edicao.cursor(), ultima_linha);
+            assert!(campo.edicao.selecionado().starts_with("linha 1\n") && campo.edicao.selecionado().ends_with("linha 19\n"));
+        });
+        cx.simulate_mouse_up(longe, MouseButton::Left, Modifiers::none());
     }
 }

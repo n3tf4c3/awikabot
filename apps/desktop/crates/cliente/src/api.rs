@@ -37,8 +37,10 @@ pub enum ErroApi {
     Servidor { status: u16, codigo: String },
     /// Status de erro com corpo fora do contrato: veio de um proxy ou do túnel, não do servidor.
     NoCaminho { status: u16 },
-    /// Sem resposta: rede, prazo, certificado ou redirecionamento.
+    /// Sem resposta: rede, certificado ou redirecionamento.
     Rede(String),
+    /// O pedido saiu e a resposta não chegou no prazo: o servidor pode tê-lo atendido ou não.
+    Prazo,
     /// Resposta de sucesso que não segue o contrato.
     RespostaInvalida,
     /// Identificador que não tem a forma dos ids do servidor.
@@ -52,6 +54,7 @@ impl std::fmt::Display for ErroApi {
             Self::Servidor { status, codigo } => write!(saida, "o servidor respondeu {status} ({codigo})"),
             Self::NoCaminho { status } => write!(saida, "resposta {status} no caminho até o servidor"),
             Self::Rede(motivo) => write!(saida, "sem resposta do servidor: {motivo}"),
+            Self::Prazo => write!(saida, "o servidor não respondeu no prazo"),
             Self::RespostaInvalida => write!(saida, "o servidor respondeu algo fora do contrato"),
             Self::IdInvalido => write!(saida, "identificador inválido"),
         }
@@ -87,10 +90,19 @@ pub(crate) fn erro_do_status(status: u16, corpo: &str) -> ErroApi {
 
 type Resposta = Result<http::Response<Body>, ureq::Error>;
 
+/// O prazo estourado fica à parte: quem mandou um pedido que muda algo no servidor não sabe se
+/// ele foi atendido.
+fn da_rede(erro: ureq::Error) -> ErroApi {
+    match erro {
+        ureq::Error::Timeout(_) => ErroApi::Prazo,
+        outro => ErroApi::Rede(outro.to_string()),
+    }
+}
+
 fn ler_texto(resposta: Resposta) -> Result<(u16, String), ErroApi> {
-    let mut resposta = resposta.map_err(|erro| ErroApi::Rede(erro.to_string()))?;
+    let mut resposta = resposta.map_err(da_rede)?;
     let status = resposta.status().as_u16();
-    let corpo = resposta.body_mut().read_to_string().map_err(|erro| ErroApi::Rede(erro.to_string()))?;
+    let corpo = resposta.body_mut().read_to_string().map_err(da_rede)?;
     Ok((status, corpo))
 }
 
@@ -125,7 +137,12 @@ impl Default for Api {
 
 impl Api {
     pub fn new() -> Self {
-        Self { agente: configurar_agente().timeout_global(Some(Duration::from_secs(15))).build().new_agent() }
+        Self::com_prazo(Duration::from_secs(15))
+    }
+
+    /// Com outro prazo para cada pedido inteiro. Só os testes usam outro valor.
+    pub fn com_prazo(prazo: Duration) -> Self {
+        Self { agente: configurar_agente().timeout_global(Some(prazo)).build().new_agent() }
     }
 
     fn obter<T: DeserializeOwned>(&self, credencial: &Credencial, caminho: &str) -> Result<T, ErroApi> {
@@ -263,6 +280,34 @@ mod testes {
         for ruim in ["", "abc", "abcdefgh1234567/", "../../../../etc/x", "ABCDEFGH12345678", "abcdefgh123456789"] {
             assert!(!id_valido(ruim), "{ruim}");
         }
+    }
+
+    #[test]
+    fn resposta_que_nao_chega_no_prazo_e_prazo_e_nao_falha_de_rede() {
+        // Um servidor que aceita a conexão, lê o pedido e não responde.
+        let escuta = std::net::TcpListener::bind("127.0.0.1:0").expect("porta livre");
+        let servidor = format!("http://127.0.0.1:{}", escuta.local_addr().expect("endereço").port());
+        let calado = std::thread::spawn(move || {
+            let (conexao, _) = escuta.accept().expect("conexão");
+            std::thread::sleep(Duration::from_secs(2));
+            drop(conexao);
+        });
+        let credencial = Credencial { servidor, token: "t".repeat(43) };
+        let pedido = PedidoTurno { texto: "oi".into() };
+        let resposta = Api::com_prazo(Duration::from_millis(300)).enviar_turno(&credencial, "abcdefgh12345678", &pedido);
+        assert_eq!(resposta, Err(ErroApi::Prazo));
+        calado.join().expect("servidor calado");
+    }
+
+    #[test]
+    fn ninguem_ouvindo_e_falha_de_rede_e_nao_prazo() {
+        let morto = {
+            let escuta = std::net::TcpListener::bind("127.0.0.1:0").expect("porta livre");
+            format!("http://127.0.0.1:{}", escuta.local_addr().expect("endereço").port())
+        };
+        let credencial = Credencial { servidor: morto, token: "t".repeat(43) };
+        let resposta = Api::com_prazo(Duration::from_secs(5)).listar_bots(&credencial);
+        assert!(matches!(resposta, Err(ErroApi::Rede(_))), "{resposta:?}");
     }
 
     #[test]

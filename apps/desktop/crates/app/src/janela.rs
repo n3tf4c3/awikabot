@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use awikabot_cliente::api::{Api, Credencial, ErroApi};
 use awikabot_cliente::aprovacoes::{Aprovacoes, Item, Situacao, intercalar, rotulo_do_desfecho, situacao_do_bot};
@@ -25,6 +26,7 @@ use awikabot_cliente::despareamento::Despareamento;
 use awikabot_cliente::endereco::normalizar_endereco;
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
 use awikabot_cliente::formulario_bot::{CamposBot, ErrosBot, campos_do_bot, edicao_do_bot, validar_bot};
+use awikabot_cliente::guarda_de_rascunhos::{Dona, GuardaDeRascunhos};
 use awikabot_cliente::lista_de_bots::ListaDeBots;
 use awikabot_cliente::rascunho::{Envio, Rascunhos};
 use awikabot_cliente::recarga::{Carga, Recarga};
@@ -189,6 +191,12 @@ struct SessaoAberta {
     terminados: TurnosTerminados,
     /// O que a pessoa está escrevendo para cada bot. O campo mostra o do bot selecionado.
     rascunhos: Rascunhos,
+    /// A sessão dona dos rascunhos guardados no disco.
+    dona: Dona,
+    /// Os rascunhos mudaram depois da última gravação no disco.
+    rascunhos_por_gravar: bool,
+    /// A gravação marcada para quando a pessoa parar de digitar. Sai de cena com a sessão.
+    _gravacao_dos_rascunhos: Option<Task<()>>,
     /// Os pedidos de aprovação de todos os bots: os pendentes, os resolvidos nesta execução e os
     /// já resolvidos que vieram com a página de cada conversa.
     aprovacoes: Aprovacoes,
@@ -212,6 +220,12 @@ struct SessaoAberta {
     conexao: Option<Conexao>,
     aviso: Option<SharedString>,
     rolagem: ScrollHandle,
+    /// A conversa acabou de ser aberta: a página que chegar a leva ao fim, onde quer que estivesse.
+    abrir_no_fim: bool,
+    /// Chegou algo na conversa aberta enquanto a pessoa lia mais acima: o botão de descer avisa.
+    novidade_abaixo: bool,
+    /// A conversa foi mandada ao fim e ainda não foi desenhada lá.
+    rolando_ao_fim: bool,
     _assinaturas: [Subscription; 2],
     _fluxo: FluxoAtivo,
 }
@@ -222,6 +236,8 @@ enum Tela {
 }
 
 const AVISO_DE_RECUSA: &str = "O servidor não reconhece mais este computador. Pareie de novo.";
+const AVISO_SEM_CONFIRMACAO: &str =
+    "O servidor demorou demais e não deu para confirmar se a mensagem chegou. Confira a conversa antes de mandar de novo.";
 
 pub struct Janela {
     api: Api,
@@ -242,8 +258,13 @@ pub struct Janela {
     avisados: HashSet<String>,
     /// O aviso de versão nova. Não existe onde não há pacote para baixar.
     atualizacao: Option<Entity<PainelDeAtualizacao>>,
-    _observadores: [Subscription; 2],
+    /// Onde os rascunhos ficam entre uma abertura e outra. Sem ela, vivem só na memória.
+    guarda: Option<GuardaDeRascunhos>,
+    _observadores: [Subscription; 3],
 }
+
+/// Quanto esperar, depois da última tecla, para gravar os rascunhos no disco.
+const ESPERA_PARA_GRAVAR: Duration = Duration::from_millis(500);
 
 fn mensagem_do_erro(erro: &ErroApi) -> SharedString {
     let do_servidor = |codigo: &str| -> Option<&'static str> {
@@ -263,6 +284,7 @@ fn mensagem_do_erro(erro: &ErroApi) -> SharedString {
             None => format!("Não deu certo: {erro}.").into(),
         },
         ErroApi::Rede(_) => "Sem resposta do servidor. Confira o endereço e a rede.".into(),
+        ErroApi::Prazo => "O servidor demorou demais para responder. Tente de novo.".into(),
         outro => format!("Não deu certo: {outro}.").into(),
     }
 }
@@ -277,7 +299,13 @@ fn tema_para(window: &Window) -> tema::Tema {
 }
 
 impl Janela {
-    pub fn new(cofre: Arc<dyn Cofre>, atualizacao: Option<Configuracao>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        cofre: Arc<dyn Cofre>,
+        atualizacao: Option<Configuracao>,
+        guarda: Option<GuardaDeRascunhos>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         tema::usar(tema_para(window));
         let observadores = [
             // O tema acompanha o do sistema, inclusive quando a pessoa o troca com o app aberto.
@@ -286,6 +314,12 @@ impl Janela {
                 window.refresh();
             }),
             cx.observe_window_activation(window, |janela: &mut Self, window, cx| janela.ao_mudar_de_plano(window.is_window_active(), cx)),
+            // O "Sair", a atualização e o Windows desligando encerram o app: o que a pessoa digitou
+            // por último, ainda à espera de ir para o disco, vai agora.
+            cx.on_app_quit(|janela: &mut Self, _| {
+                janela.gravar_rascunhos();
+                async {}
+            }),
         ];
         let pareamento = Self::tela_de_pareamento(None, cx);
         window.focus(&pareamento.servidor.focus_handle(cx), cx);
@@ -301,12 +335,13 @@ impl Janela {
             presenca: Presenca::NaTela,
             avisados: HashSet::new(),
             atualizacao: atualizacao.map(|configuracao| cx.new(|cx| PainelDeAtualizacao::new(configuracao, cx))),
+            guarda,
             _observadores: observadores,
         };
         // Quem já pareou este computador abre direto na conversa. Se o token não valer mais, o
         // primeiro pedido descobre, e o app volta ao pareamento explicando.
         if let Some(guardada) = sessao::carregar(janela.cofre.as_ref()) {
-            janela.entrar(guardada.credencial(), cx);
+            janela.entrar(guardada.credencial(), guardada.dispositivo.id, cx);
         }
         janela
     }
@@ -382,7 +417,7 @@ impl Janela {
                 let nova = Sessao { servidor, token: resposta.token, dispositivo: resposta.dispositivo };
                 // A sessão só passa a valer depois de guardada.
                 match sessao::guardar(self.cofre.as_ref(), &nova) {
-                    Ok(()) => self.entrar(nova.credencial(), cx),
+                    Ok(()) => self.entrar(nova.credencial(), nova.dispositivo.id.clone(), cx),
                     Err(_) => {
                         tela.aviso = Some("Não foi possível guardar o pareamento neste computador. Tente de novo.".into());
                         // O token que não vai ser usado é revogado, para não ficar um aparelho fantasma no servidor.
@@ -410,7 +445,15 @@ impl Janela {
 
     // --- Sessão -----------------------------------------------------------------
 
-    fn entrar(&mut self, credencial: Credencial, cx: &mut Context<Self>) {
+    fn entrar(&mut self, credencial: Credencial, dispositivo: String, cx: &mut Context<Self>) {
+        // Os rascunhos que esta sessão deixou no disco, de uma abertura anterior.
+        let dona = Dona { servidor: credencial.servidor.clone(), dispositivo };
+        let mut rascunhos = Rascunhos::default();
+        if let Some(guarda) = &self.guarda {
+            for (bot_id, texto) in guarda.carregar(&dona) {
+                rascunhos.editar(&bot_id, &texto);
+            }
+        }
         // Enter envia; Shift+Enter quebra a linha. O campo cresce com o texto até seis linhas.
         let compositor = cx.new(|cx| CampoDeTexto::area("Escreva para o bot", limites::TEXTO, (1, 6), true, cx));
         let assinaturas = [
@@ -446,7 +489,10 @@ impl Janela {
             conversa: Conversa::default(),
             carregando_anteriores: false,
             terminados: TurnosTerminados::default(),
-            rascunhos: Rascunhos::default(),
+            rascunhos,
+            dona,
+            rascunhos_por_gravar: false,
+            _gravacao_dos_rascunhos: None,
             aprovacoes: Aprovacoes::default(),
             carga_de_aprovacoes: Carga::default(),
             recarga_de_aprovacoes: Recarga::default(),
@@ -460,6 +506,9 @@ impl Janela {
             conexao: None,
             aviso: iniciada.is_err().then(|| "Não foi possível acompanhar o servidor em tempo real.".into()),
             rolagem: ScrollHandle::new(),
+            abrir_no_fim: true,
+            novidade_abaixo: false,
+            rolando_ao_fim: false,
             _assinaturas: assinaturas,
             _fluxo: FluxoAtivo { parar, _escuta: escuta },
         }));
@@ -490,6 +539,11 @@ impl Janela {
         // Os avisos do sistema eram da sessão que acabou.
         for aprovacao_id in std::mem::take(&mut self.avisados) {
             cx.dismiss_system_notification(&etiqueta_do_aviso(&aprovacao_id));
+        }
+        // Os rascunhos também: o que foi escrito para os bots de um pareamento que acabou não fica
+        // no disco. A gravação marcada sai de cena com a sessão, logo abaixo, e não os traz de volta.
+        if let Some(guarda) = &self.guarda {
+            let _ = guarda.apagar();
         }
         let mut pareamento = Self::tela_de_pareamento(aviso, cx);
         pareamento.despareamento = despareamento.map(Box::new);
@@ -556,21 +610,34 @@ impl Janela {
             let no_campo = sessao.compositor.read(cx).texto().to_owned();
             match sessao.selecionado.as_deref() {
                 Some(anterior) => {
-                    sessao.rascunhos.editar(anterior, &no_campo);
+                    sessao.rascunhos_por_gravar |= sessao.rascunhos.editar(anterior, &no_campo);
                     let do_novo = sessao.rascunhos.texto(&bot_id).to_owned();
                     if do_novo != no_campo {
                         sessao.compositor.update(cx, |campo, cx| campo.definir(&do_novo, cx));
                     }
                 }
-                // A primeira seleção da sessão: não há de quem guardar.
-                None => sessao.rascunhos.editar(&bot_id, &no_campo),
+                // A primeira seleção da sessão: não há de quem guardar. O campo mostra o rascunho
+                // que ficou no disco de uma abertura anterior; o que a pessoa digitou antes de a
+                // lista chegar fica no lugar dele.
+                None if no_campo.is_empty() => {
+                    let guardado = sessao.rascunhos.texto(&bot_id).to_owned();
+                    if !guardado.is_empty() {
+                        sessao.compositor.update(cx, |campo, cx| campo.definir(&guardado, cx));
+                    }
+                }
+                None => {
+                    sessao.rascunhos_por_gravar |= sessao.rascunhos.editar(&bot_id, &no_campo);
+                }
             }
             sessao.conversa = Conversa::default();
             sessao.carregando_anteriores = false;
             sessao.selecionado = Some(bot_id.clone());
             sessao.parando = false;
+            sessao.abrir_no_fim = true;
+            sessao.novidade_abaixo = false;
         }
         cx.notify();
+        self.agendar_gravacao_dos_rascunhos(cx);
         self.carregar_mensagens(credencial, bot_id, cx);
     }
 
@@ -578,7 +645,33 @@ impl Janela {
     fn guardar_rascunho(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         let Some(bot_id) = sessao.selecionado.as_deref() else { return };
-        sessao.rascunhos.editar(bot_id, sessao.compositor.read(cx).texto());
+        sessao.rascunhos_por_gravar |= sessao.rascunhos.editar(bot_id, sessao.compositor.read(cx).texto());
+        self.agendar_gravacao_dos_rascunhos(cx);
+    }
+
+    /// Marca a gravação dos rascunhos para quando a pessoa parar de digitar. Cada mudança adia a
+    /// marcada; a que chega a sair grava o que houver no momento.
+    fn agendar_gravacao_dos_rascunhos(&mut self, cx: &mut Context<Self>) {
+        if self.guarda.is_none() {
+            return;
+        }
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        if !sessao.rascunhos_por_gravar {
+            return;
+        }
+        sessao._gravacao_dos_rascunhos = Some(cx.spawn(async move |janela, cx| {
+            cx.background_executor().timer(ESPERA_PARA_GRAVAR).await;
+            let _ = janela.update(cx, |janela, _| janela.gravar_rascunhos());
+        }));
+    }
+
+    /// Grava agora os rascunhos da sessão, se mudaram desde a última vez. Se o disco ou a cifra
+    /// recusarem, o texto continua no campo e na memória, e a próxima mudança tenta de novo.
+    fn gravar_rascunhos(&mut self) {
+        let (Some(guarda), Tela::Sessao(sessao)) = (&self.guarda, &mut self.tela) else { return };
+        if std::mem::take(&mut sessao.rascunhos_por_gravar) && guarda.gravar(&sessao.dona, sessao.rascunhos.com_texto()).is_err() {
+            sessao.rascunhos_por_gravar = true;
+        }
     }
 
     /// O clique num bot da lista: troca de conversa e fecha o formulário, se estava aberto.
@@ -617,10 +710,24 @@ impl Janela {
         }
         // A resposta de um bot que a pessoa já deixou de olhar não entra na conversa do outro.
         if sessao.selecionado.as_deref() == Some(bot_id) {
+            let ultima_antes = sessao.conversa.mensagens.last().cloned();
             sessao.conversa.aplicar_pagina_recente(pagina.mensagens, pagina.tem_mais);
-            sessao.rolagem.scroll_to_bottom();
+            if std::mem::take(&mut sessao.abrir_no_fim) {
+                ir_ao_fim(sessao);
+            } else {
+                // Uma busca de novo, com a conversa já aberta: quem lia mais acima continua onde estava.
+                let mudou_o_fim = sessao.conversa.mensagens.last() != ultima_antes.as_ref();
+                acompanhar_o_fim(sessao, mudou_o_fim);
+            }
             cx.notify();
         }
+    }
+
+    /// O botão de descer: leva a conversa aberta ao fim.
+    fn descer(&mut self, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        ir_ao_fim(sessao);
+        cx.notify();
     }
 
     /// Busca a página anterior à mensagem mais antiga da conversa aberta, a pedido da pessoa.
@@ -702,10 +809,27 @@ impl Janela {
     /// A resposta de um envio. Recusa e falha de rede deixam o texto no campo, com o aviso do
     /// motivo. No aceite, sai do campo só o que foi enviado: o que a pessoa digitou depois fica.
     fn ao_enviar(&mut self, credencial: &Credencial, envio: &Envio, resposta: Result<RespostaTurno, ErroApi>, cx: &mut Context<Self>) {
+        let sem_confirmacao = matches!(resposta, Err(ErroApi::Prazo));
+        // O servidor sabe de um turno que o app não via: a lista de bots conserta o "respondendo".
+        let turno_que_nao_se_via = matches!(&resposta, Err(ErroApi::Servidor { codigo, .. }) if codigo == "turno_em_andamento");
         let aceito = self.conferir(credencial, resposta, cx);
         let Some(sessao) = self.sessao_de(credencial) else { return };
         let Some(turno) = aceito else {
             sessao.rascunhos.recusar(envio);
+            if sem_confirmacao {
+                // A resposta não chegou a tempo, mas o servidor pode ter criado o turno: a conversa é
+                // buscada de novo, para a pessoa ver o que chegou. Uma mensagem igual nela não
+                // confirma o envio, porque pode ter vindo de outro aparelho: o texto fica no campo,
+                // e quem decide se manda de novo é a pessoa. A mesma regra do app de celular.
+                sessao.aviso = Some(AVISO_SEM_CONFIRMACAO.into());
+                let bot_id = envio.bot_id().to_owned();
+                if sessao.selecionado.as_deref() == Some(bot_id.as_str()) {
+                    self.carregar_mensagens(credencial, bot_id, cx);
+                }
+                self.carregar_bots(credencial, cx);
+            } else if turno_que_nao_se_via {
+                self.carregar_bots(credencial, cx);
+            }
             return;
         };
         let bot_id = envio.bot_id();
@@ -714,6 +838,8 @@ impl Janela {
             sessao.rascunhos.editar(bot_id, sessao.compositor.read(cx).texto());
         }
         sessao.rascunhos.aceitar(envio);
+        // O que foi enviado sai também do disco.
+        sessao.rascunhos_por_gravar = true;
         if na_tela {
             let fica = sessao.rascunhos.texto(bot_id).to_owned();
             if sessao.compositor.read(cx).texto() != fica {
@@ -726,9 +852,11 @@ impl Janela {
         }
         if na_tela {
             sessao.conversa.registrar_turno(turno);
-            sessao.rolagem.scroll_to_bottom();
+            // Quem acabou de enviar quer ver a resposta chegar.
+            ir_ao_fim(sessao);
         }
         cx.notify();
+        self.agendar_gravacao_dos_rascunhos(cx);
     }
 
     /// Para a resposta em andamento do bot selecionado.
@@ -1231,7 +1359,10 @@ impl Janela {
                     Some(bot_id) => (sessao.conversa.aplicar(&bot_id, &evento) == Efeito::Recarregar).then_some(bot_id),
                     None => None,
                 };
-                sessao.rolagem.scroll_to_bottom();
+                // Só o que é da conversa aberta mexe nela. Quem lia mais acima continua onde estava.
+                if sessao.selecionado.as_deref().is_some_and(|bot_id| do_bot(&evento) == Some(bot_id)) {
+                    acompanhar_o_fim(sessao, true);
+                }
                 cx.notify();
                 match &evento {
                     Evento::AprovacaoPedida { aprovacao } => self.avisar_pedido(aprovacao, cx),
@@ -1355,6 +1486,46 @@ fn posicao_na_conversa(sessao: &SessaoAberta, e_o_item: impl Fn(&Item<'_>) -> bo
     let do_bot = sessao.aprovacoes.do_bot(sessao.selecionado.as_deref()?);
     let posicao = intercalar(&sessao.conversa.mensagens, &do_bot).iter().position(e_o_item)?;
     Some(posicao + usize::from(sessao.conversa.tem_mais))
+}
+
+/// O bot de quem é o evento, quando é de um bot só.
+fn do_bot(evento: &Evento) -> Option<&str> {
+    match evento {
+        Evento::BotSalvo { bot } => Some(&bot.id),
+        Evento::TurnoIniciado { bot_id, .. } | Evento::Texto { bot_id, .. } | Evento::TurnoTerminado { bot_id, .. } => Some(bot_id),
+        Evento::AprovacaoPedida { aprovacao } | Evento::AprovacaoResolvida { aprovacao } => Some(&aprovacao.bot_id),
+        Evento::Ressincronizar => None,
+    }
+}
+
+/// Quanto acima do fim a conversa ainda conta como no fim: o resto de uma linha.
+const FOLGA_DO_FIM: f32 = 24.;
+
+/// A rolagem está no fim, ou tudo cabe na tela. O deslocamento fica mais negativo à medida que a
+/// conversa desce, e no fim vale o máximo com o sinal trocado.
+fn esta_no_fim(deslocamento: gpui::Pixels, maximo: gpui::Pixels) -> bool {
+    -deslocamento >= maximo - px(FOLGA_DO_FIM)
+}
+
+/// Pelo último desenho da conversa: é ele que diz onde a pessoa estava antes do que acabou de chegar.
+fn no_fim(rolagem: &ScrollHandle) -> bool {
+    esta_no_fim(rolagem.offset().y, rolagem.max_offset().y)
+}
+
+fn ir_ao_fim(sessao: &mut SessaoAberta) {
+    sessao.rolagem.scroll_to_bottom();
+    sessao.novidade_abaixo = false;
+    sessao.rolando_ao_fim = true;
+}
+
+/// Mudou a conversa aberta. Quem estava no fim continua nele, vendo o que chega; quem lia mais
+/// acima continua onde estava, e o botão de descer avisa que há novidade.
+fn acompanhar_o_fim(sessao: &mut SessaoAberta, ha_novidade: bool) {
+    if no_fim(&sessao.rolagem) {
+        ir_ao_fim(sessao);
+    } else if ha_novidade {
+        sessao.novidade_abaixo = true;
+    }
 }
 
 /// O bot ainda está respondendo: é quando o botão de enviar dá lugar ao de parar.
@@ -1661,7 +1832,7 @@ impl Janela {
             .child(texto_pequeno("Sem resposta, o pedido expira e a ação não roda.", tema::texto_apagado()))
     }
 
-    fn desenhar_conversa(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> gpui::Div {
+    fn desenhar_conversa(&self, sessao: &SessaoAberta, descendo: bool, cx: &mut Context<Self>) -> gpui::Div {
         let bot = sessao.selecionado.as_ref().and_then(|id| sessao.bots.iter().find(|bot| &bot.id == id));
         let Some(bot) = bot else {
             return div()
@@ -1690,6 +1861,15 @@ impl Janela {
                 )
                 .debug_selector(|| "carregar-anteriores".into())
                 .on_click(cx.listener(|janela, _, _, cx| janela.carregar_anteriores(cx))),
+            )
+        });
+        // Quem lê mais acima volta ao fim por aqui; o rótulo diz se chegou algo enquanto isso.
+        let descer = (!descendo && !no_fim(&sessao.rolagem)).then(|| {
+            let rotulo = if sessao.novidade_abaixo { "Novas mensagens" } else { "Ir para o fim" };
+            div().absolute().bottom_3().right_6().child(
+                botao("descer", rotulo, sessao.novidade_abaixo)
+                    .debug_selector(|| "descer".into())
+                    .on_click(cx.listener(|janela, _, _, cx| janela.descer(cx))),
             )
         });
         let aviso = sessao.aviso.clone().map(|texto| div().px_4().pb_2().text_color(tema::estado_de_aviso()).child(texto));
@@ -1754,19 +1934,25 @@ impl Janela {
             )
             .child(
                 div()
-                    .id("mensagens")
-                    .debug_selector(|| "mensagens".into())
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&sessao.rolagem)
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    // A ordem dos filhos é a que `posicao_na_conversa` conta.
-                    .children(anteriores)
-                    .children(itens),
+                    .relative()
+                    .child(
+                        div()
+                            .id("mensagens")
+                            .debug_selector(|| "mensagens".into())
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&sessao.rolagem)
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            // A ordem dos filhos é a que `posicao_na_conversa` conta.
+                            .children(anteriores)
+                            .children(itens),
+                    )
+                    .children(descer),
             )
             .children(sem_pedidos)
             .children(aviso)
@@ -1925,6 +2111,19 @@ impl Render for Janela {
             window.focus(&foco, cx);
         }
         let ficou_sem_botao = self.acertar_foco_dos_cartoes(window, cx);
+        // A rolagem só chega ao fim depois deste desenho, que ainda a vê onde estava: este não mostra
+        // o botão de descer, e o quadro seguinte desenha de novo, já com ela no fim.
+        let mut descendo = false;
+        if let Tela::Sessao(sessao) = &mut self.tela {
+            descendo = std::mem::take(&mut sessao.rolando_ao_fim);
+            if descendo {
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+            // Quem desceu até o fim já viu a novidade.
+            if sessao.novidade_abaixo && no_fim(&sessao.rolagem) {
+                sessao.novidade_abaixo = false;
+            }
+        }
         // Um clique num botão ou numa área vazia deixa o teclado na janela, sem campo nenhum:
         // ele volta para o campo em que estava, para a pessoa seguir digitando. O mesmo vale para
         // o teclado que estava no botão de um cartão que saiu da tela, decidido ou não.
@@ -1942,7 +2141,7 @@ impl Render for Janela {
             Tela::Sessao(sessao) => {
                 let central = match &sessao.formulario {
                     Some(formulario) => self.desenhar_formulario(formulario, sessao.catalogo.as_ref(), cx),
-                    None => self.desenhar_conversa(sessao, cx),
+                    None => self.desenhar_conversa(sessao, descendo, cx),
                 };
                 div().size_full().flex().child(self.desenhar_lateral(sessao, cx)).child(central)
             }
@@ -1981,13 +2180,22 @@ mod testes {
     use crate::campo;
 
     fn abrir(cofre: &Arc<CofreEmMemoria>, cx: &mut TestAppContext) -> (Entity<Janela>, VisualTestContext) {
+        abrir_com_guarda(cofre, None, cx)
+    }
+
+    /// Abre a janela com os rascunhos guardados em `guarda`, como o app instalado faz.
+    fn abrir_com_guarda(
+        cofre: &Arc<CofreEmMemoria>,
+        guarda: Option<GuardaDeRascunhos>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Janela>, VisualTestContext) {
         cx.update(|cx| {
             campo::registrar_teclas(cx);
             registrar_teclas(cx);
             identificar_o_app(cx);
         });
         let do_app: Arc<dyn Cofre> = cofre.clone();
-        let janela = cx.add_window(|window, cx| Janela::new(do_app, None, window, cx));
+        let janela = cx.add_window(|window, cx| Janela::new(do_app, None, guarda, window, cx));
         cx.update(|cx| ligar_avisos(janela, cx));
         let mut cx = VisualTestContext::from_window(janela.into(), cx);
         // Como no app, que abre a janela na frente.
@@ -2480,13 +2688,13 @@ mod testes {
             identificar_o_app(cx);
         });
         let sem_sessao: Arc<dyn Cofre> = Arc::new(CofreEmMemoria::default());
-        let de_pareamento = cx.add_window(|window, cx| Janela::new(sem_sessao, Some(configuracao.clone()), window, cx));
+        let de_pareamento = cx.add_window(|window, cx| Janela::new(sem_sessao, Some(configuracao.clone()), None, window, cx));
         let mut no_pareamento = VisualTestContext::from_window(de_pareamento.into(), cx);
         assert!(na_tela(&mut no_pareamento, "alternar-aviso-de-versao"));
 
         // Com sessão: a tela é a da conversa, e o aviso fica na lateral.
         let com_sessao: Arc<dyn Cofre> = cofre_com(&guardada);
-        let de_conversa = no_pareamento.add_window(|window, cx| Janela::new(com_sessao, Some(configuracao), window, cx));
+        let de_conversa = no_pareamento.add_window(|window, cx| Janela::new(com_sessao, Some(configuracao), None, window, cx));
         let mut na_conversa = VisualTestContext::from_window(de_conversa.into(), &no_pareamento);
         let raiz = de_conversa.root(&mut na_conversa).expect("raiz da janela");
         esperar(&mut na_conversa, &raiz, "sessão conectada, com o bot selecionado", pronta_com_bot);
@@ -3257,6 +3465,211 @@ mod testes {
         clicar(&mut cx, "bot-1");
         esperar(&mut cx, &janela, "conversa do Vigia aberta", |janela| selecionado(janela) == Some(segundo.id.as_str()));
         assert_eq!(texto_do_campo(&janela, &mut cx), "para o Vigia");
+    }
+
+    #[gpui::test]
+    fn envio_sem_resposta_no_prazo_deixa_o_texto_avisa_e_busca_a_conversa(cx: &mut TestAppContext) {
+        let (_servidor, _guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+        cx.simulate_input("chegou?");
+        let (credencial, envio) = janela.update(&mut cx, |janela, cx| janela.comecar_envio(cx)).expect("envio começado");
+        // O pedido chega ao servidor, mas a resposta não volta a tempo: o teste faz o papel da rede.
+        Api::new().enviar_turno(&credencial, &bot.id, &PedidoTurno { texto: envio.texto().to_owned() }).expect("turno");
+        janela.update(&mut cx, |janela, cx| janela.ao_enviar(&credencial, &envio, Err(ErroApi::Prazo), cx));
+
+        esperar(&mut cx, &janela, "a conversa mostra o que chegou ao servidor", |janela| {
+            resposta_completa(janela) && aberta(janela).is_some_and(|sessao| sessao.conversa.mensagens.len() == 2)
+        });
+        janela.read_with(&cx, |janela, _| {
+            assert_eq!(aviso_da_sessao(janela).as_deref(), Some(AVISO_SEM_CONFIRMACAO));
+            let sessao = aberta(janela).expect("sessão");
+            assert!(!sessao.rascunhos.enviando(&bot.id), "o envio sem confirmação já voltou");
+        });
+        // Uma mensagem igual na conversa não confirma o envio: pode ter vindo de outro aparelho. O
+        // texto fica, e quem decide se manda de novo é a pessoa.
+        assert_eq!(texto_do_campo(&janela, &mut cx), "chegou?");
+    }
+
+    // --- Rascunhos guardados entre uma abertura e outra -----------------------------
+
+    /// Uma cifra de mentira: a de verdade é do sistema e tem teste próprio. Aqui importa o caminho
+    /// do texto entre a janela e o disco.
+    struct CifraDeTeste;
+
+    impl awikabot_cliente::guarda_de_rascunhos::Cifra for CifraDeTeste {
+        fn cifrar(&self, claro: &[u8]) -> Option<Vec<u8>> {
+            Some(claro.to_vec())
+        }
+
+        fn decifrar(&self, cifrado: &[u8]) -> Option<Vec<u8>> {
+            Some(cifrado.to_vec())
+        }
+    }
+
+    /// A pasta de dados de um teste, apagada no fim.
+    struct PastaDeDados(std::path::PathBuf);
+
+    impl PastaDeDados {
+        fn nova(nome: &str) -> Self {
+            let pasta = std::env::temp_dir().join(format!("awikabot-teste-janela-{}-{nome}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&pasta);
+            Self(pasta)
+        }
+
+        fn guarda(&self) -> GuardaDeRascunhos {
+            GuardaDeRascunhos::new(self.arquivo(), Arc::new(CifraDeTeste))
+        }
+
+        fn arquivo(&self) -> std::path::PathBuf {
+            self.0.join("rascunhos.bin")
+        }
+    }
+
+    impl Drop for PastaDeDados {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn dona_de(guardada: &Sessao) -> Dona {
+        Dona { servidor: guardada.servidor.clone(), dispositivo: guardada.dispositivo.id.clone() }
+    }
+
+    fn no_disco(pasta: &PastaDeDados, guardada: &Sessao) -> Vec<(String, String)> {
+        pasta.guarda().carregar(&dona_de(guardada)).into_iter().collect()
+    }
+
+    /// Deixa passar a espera da gravação, como a pessoa que parou de digitar.
+    fn parar_de_digitar(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(ESPERA_PARA_GRAVAR + Duration::from_millis(50));
+        cx.run_until_parked();
+    }
+
+    fn abrir_com_bot_e_guarda(
+        cx: &mut TestAppContext,
+        pasta: &PastaDeDados,
+    ) -> (ServidorDeTeste, Sessao, Bot, Arc<CofreEmMemoria>, Entity<Janela>, VisualTestContext) {
+        cx.executor().allow_parking();
+        let servidor = ServidorDeTeste::subir();
+        let guardada = parear_pela_api(&servidor, "Computador de teste");
+        let bot = criar_bot_pela_api(&guardada, "Scout");
+        let cofre = cofre_com(&guardada);
+        let (janela, mut cx) = abrir_com_guarda(&cofre, Some(pasta.guarda()), cx);
+        esperar(&mut cx, &janela, "sessão conectada, com o bot selecionado", pronta_com_bot);
+        (servidor, guardada, bot, cofre, janela, cx)
+    }
+
+    #[gpui::test]
+    fn o_rascunho_volta_na_abertura_seguinte_e_o_que_foi_enviado_sai_do_disco(cx: &mut TestAppContext) {
+        let pasta = PastaDeDados::nova("rascunho-volta");
+        let (_servidor, guardada, bot, cofre, janela, mut cx) = abrir_com_bot_e_guarda(cx, &pasta);
+
+        cx.simulate_input("meio escrito");
+        cx.run_until_parked();
+        assert_eq!(no_disco(&pasta, &guardada), Vec::new(), "enquanto a pessoa digita, nada vai ao disco");
+        parar_de_digitar(&mut cx);
+        assert_eq!(no_disco(&pasta, &guardada), vec![(bot.id.clone(), "meio escrito".to_owned())]);
+
+        // O app fecha e abre de novo: o campo do bot volta com o que estava escrito.
+        cx.update(|window, _| window.remove_window());
+        drop(janela);
+        let (outra, mut cx) = abrir_com_guarda(&cofre, Some(pasta.guarda()), &mut cx);
+        esperar(&mut cx, &outra, "sessão conectada de novo", pronta_com_bot);
+        assert_eq!(texto_do_campo(&outra, &mut cx), "meio escrito");
+
+        // Enviado, o texto sai do campo e também do disco.
+        cx.simulate_keystrokes("enter");
+        esperar(&mut cx, &outra, "resposta completa", resposta_completa);
+        assert_eq!(texto_do_campo(&outra, &mut cx), "");
+        parar_de_digitar(&mut cx);
+        assert!(!pasta.arquivo().exists(), "sem rascunho nenhum, não há arquivo");
+    }
+
+    #[gpui::test]
+    fn ao_sair_do_app_o_ultimo_texto_vai_para_o_disco_sem_esperar(cx: &mut TestAppContext) {
+        let pasta = PastaDeDados::nova("rascunho-sair");
+        let (_servidor, guardada, bot, _cofre, _janela, mut cx) = abrir_com_bot_e_guarda(cx, &pasta);
+        cx.simulate_input("última frase");
+        cx.run_until_parked();
+        assert_eq!(no_disco(&pasta, &guardada), Vec::new());
+        // O "Sair" do ícone, a atualização e o Windows desligando encerram o app por aqui.
+        cx.quit();
+        assert_eq!(no_disco(&pasta, &guardada), vec![(bot.id, "última frase".to_owned())]);
+    }
+
+    #[gpui::test]
+    fn desparear_apaga_os_rascunhos_do_disco(cx: &mut TestAppContext) {
+        let pasta = PastaDeDados::nova("rascunho-desparear");
+        let (_servidor, guardada, _bot, _cofre, _janela, mut cx) = abrir_com_bot_e_guarda(cx, &pasta);
+        cx.simulate_input("não deixe isto para trás");
+        parar_de_digitar(&mut cx);
+        assert_eq!(no_disco(&pasta, &guardada).len(), 1);
+
+        cx.simulate_input(" e mais isto");
+        clicar(&mut cx, "desparear");
+        assert!(!pasta.arquivo().exists(), "o despareamento apaga o arquivo");
+        // A gravação que esperava a pessoa parar de digitar saiu de cena com a sessão.
+        parar_de_digitar(&mut cx);
+        assert!(!pasta.arquivo().exists(), "e nada o traz de volta");
+    }
+
+    // --- Rolagem da conversa ---------------------------------------------------------
+
+    fn rolagem_no_fim(janela: &Entity<Janela>, cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        janela.read_with(cx, |janela, _| aberta(janela).is_some_and(|sessao| no_fim(&sessao.rolagem)))
+    }
+
+    fn deslocamento(janela: &Entity<Janela>, cx: &mut VisualTestContext) -> gpui::Pixels {
+        cx.run_until_parked();
+        janela.read_with(cx, |janela, _| aberta(janela).expect("sessão").rolagem.offset().y)
+    }
+
+    #[test]
+    fn no_fim_e_o_deslocamento_maximo_com_a_folga_de_uma_linha() {
+        assert!(esta_no_fim(px(0.), px(0.)), "tudo cabe na tela");
+        assert!(esta_no_fim(px(-500.), px(500.)));
+        assert!(esta_no_fim(px(-490.), px(500.)), "a folga é o resto de uma linha");
+        assert!(!esta_no_fim(px(-400.), px(500.)));
+        assert!(!esta_no_fim(px(0.), px(500.)), "no começo de uma conversa que não cabe");
+    }
+
+    #[gpui::test]
+    fn quem_le_mais_acima_nao_e_puxado_para_o_fim_e_o_botao_desce(cx: &mut TestAppContext) {
+        let (_servidor, guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+        let (api, credencial) = (Api::new(), guardada.credencial());
+        // Uma conversa mais alta que a janela, que chega com a pessoa no fim: ela acompanha.
+        for numero in 1..=15 {
+            api.enviar_turno(&credencial, &bot.id, &PedidoTurno { texto: format!("mensagem {numero}") }).expect("turno");
+            esperar(&mut cx, &janela, "resposta completa", |janela| {
+                resposta_completa(janela) && aberta(janela).is_some_and(|sessao| sessao.conversa.mensagens.len() == 2 * numero)
+            });
+            assert!(rolagem_no_fim(&janela, &mut cx), "quem estava no fim continua nele");
+        }
+        assert!(!na_tela(&mut cx, "descer"), "no fim, não há para onde descer");
+
+        // A pessoa sobe para ler o começo, e outro aparelho manda mais uma mensagem.
+        rolar_ao_comeco(&mut cx);
+        let lendo = deslocamento(&janela, &mut cx);
+        assert!(!rolagem_no_fim(&janela, &mut cx), "a conversa tem de passar da altura da janela");
+        assert!(na_tela(&mut cx, "descer"), "de fora do fim, o botão leva de volta");
+        janela.read_with(&cx, |janela, _| assert!(!aberta(janela).expect("sessão").novidade_abaixo));
+        api.enviar_turno(&credencial, &bot.id, &PedidoTurno { texto: "mais uma".into() }).expect("turno");
+        esperar(&mut cx, &janela, "mais uma resposta completa", |janela| {
+            resposta_completa(janela) && aberta(janela).is_some_and(|sessao| sessao.conversa.mensagens.len() == 32)
+        });
+        assert_eq!(deslocamento(&janela, &mut cx), lendo, "a leitura fica onde estava");
+        janela.read_with(&cx, |janela, _| assert!(aberta(janela).expect("sessão").novidade_abaixo, "o botão avisa da novidade"));
+
+        // O botão desce até o fim, e dali em diante o que chega continua à vista.
+        clicar(&mut cx, "descer");
+        assert!(rolagem_no_fim(&janela, &mut cx));
+        assert!(!na_tela(&mut cx, "descer"));
+        janela.read_with(&cx, |janela, _| assert!(!aberta(janela).expect("sessão").novidade_abaixo));
+        api.enviar_turno(&credencial, &bot.id, &PedidoTurno { texto: "palavra ".repeat(200) }).expect("turno");
+        esperar(&mut cx, &janela, "a resposta seguinte completa", |janela| {
+            resposta_completa(janela) && aberta(janela).is_some_and(|sessao| sessao.conversa.mensagens.len() == 34)
+        });
+        assert!(rolagem_no_fim(&janela, &mut cx), "no fim, a conversa acompanha o que chega");
     }
 
     // --- Resposta HTTP que chega depois do evento ----------------------------------

@@ -16,6 +16,7 @@ mod edicao;
 mod inicializacao;
 mod instancia;
 mod janela;
+mod protecao_de_dados;
 mod tema;
 
 use std::sync::Arc;
@@ -103,7 +104,9 @@ fn main() {
         };
         // Sem janela não há app: uma falha aqui encerra com a mensagem do erro.
         let janela = cx
-            .open_window(opcoes, |window, cx| cx.new(|cx| Janela::new(cofre(), atualizador::Configuracao::do_app(), window, cx)))
+            .open_window(opcoes, |window, cx| {
+                cx.new(|cx| Janela::new(cofre(), atualizador::Configuracao::do_app(), protecao_de_dados::guarda_do_app(), window, cx))
+            })
             .expect("abrir a janela do awikabot");
         janela::ligar_avisos(janela, cx);
         if let Some((bandeja, eventos)) = bandeja {
