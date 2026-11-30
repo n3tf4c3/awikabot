@@ -767,6 +767,16 @@ O gate de segurança da 0.1.6, emitido sobre `b4a0a8f`, saiu aprovado: 29 PASS, 
 | Desktop no Windows (rustfmt, clippy e testes) | Passa. Testes novos: um processo de outro executável não conta como o app aberto, e o `WM_NCCREATE` mandado depois da criação é recusado sem mudar nada. |
 | App de desenvolvimento, conferido de fora, com uma janela falsa da classe do ícone criada por outro executável | 10 de 10. Com a falsa, o app abre normalmente, o `--sair` não a toma pelo app, e a segunda abertura acha o app de verdade e mostra a janela dele. |
 
+O gate reemitido sobre `3567d6e` saiu aprovado, com a mesma contagem, e deu as três observações por resolvidas. Deixou uma nova, também corrigida antes de assinar:
+
+- **26, informativa.** A busca não tinha teto e lia o executável de cada candidata antes da integridade, com o caminho conferido no disco.
+  - Um programa com várias janelas falsas, reordenando-as, alongava a busca. Uma falsa cujo executável estivesse num caminho de rede fazia a abertura esperar essa rede.
+  - Agora a busca olha no máximo 16 janelas, compara a integridade antes do caminho e lê o executável e a integridade deste processo uma vez só.
+  - Os dois caminhos vêm do núcleo e são comparados sem diferenciar maiúsculas, sem tocar no disco nem na rede.
+  - Se a criação da janela do ícone falha depois do `WM_NCCREATE`, a entrada dela sai da tabela.
+
+O teste novo confere que a busca termina com janelas falsas sem fim. A conferência de fora, com a janela falsa, passou de novo, 10 de 10.
+
 Não coberto: o menu do ícone visto por uma pessoa, com os textos, a marca e os cliques; o ícone de volta depois de o Explorer reiniciar; o "Abrir com o Windows" ligado pelo menu e o app aberto de verdade na entrada de uma sessão; um controle negativo do QA, com um pacote sem bandeja; o pacote assinado e o Smart App Control ligado. O Sandbox prova o Windows 11.
 
 ### Decisões que são do titular
