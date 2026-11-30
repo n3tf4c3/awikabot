@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Aprovacao, Bot, ListaAprovacoes, ListaBots, ListaMensagens, Mensagem } from '@awikabot/core';
+import { LIMITES, type Aprovacao, type Bot, type ListaAprovacoes, type ListaBots, type ListaMensagens, type Mensagem } from '@awikabot/core';
 import type { Api } from './api';
 import { criarArmazemDados } from './dados';
-import { ErroApi } from './erros';
+import { ErroApi, mensagemDeErro } from './erros';
 import { criarOperacoes } from './operacoes';
 
 const BOT = 'bot0000000000001';
@@ -363,6 +363,27 @@ describe('enviar', () => {
     const enviarTurno = vi.fn(async () => resposta);
     const { operacoes } = comConversa({ enviarTurno });
     await expect(operacoes.enviar(BOT, '   ')).rejects.toMatchObject({ codigo: 'dados_invalidos' });
+    expect(enviarTurno).not.toHaveBeenCalled();
+  });
+
+  // O contrato conta caracteres, não as unidades do texto do JavaScript: um emoji vale um.
+  it('manda uma mensagem de emojis no limite do contrato', async () => {
+    const enviarTurno = vi.fn(async () => resposta);
+    const { operacoes } = comConversa({ enviarTurno });
+    const texto = '😀'.repeat(LIMITES.texto);
+    await operacoes.enviar(BOT, texto);
+    expect(enviarTurno).toHaveBeenCalledWith(BOT, { texto });
+  });
+
+  it.each([
+    ['letras', 'a'],
+    ['emojis', '😀'],
+  ])('com mais %s que o limite, não chama o servidor e diz qual é o limite', async (_tipo, caractere) => {
+    const enviarTurno = vi.fn(async () => resposta);
+    const { operacoes } = comConversa({ enviarTurno });
+    const falha = await operacoes.enviar(BOT, caractere.repeat(LIMITES.texto + 1)).catch((erro: unknown) => erro);
+    expect(falha).toMatchObject({ codigo: 'mensagem_longa_demais' });
+    expect(mensagemDeErro(falha)).toBe('A mensagem passa de 20.000 caracteres. Encurte e tente de novo.');
     expect(enviarTurno).not.toHaveBeenCalled();
   });
 

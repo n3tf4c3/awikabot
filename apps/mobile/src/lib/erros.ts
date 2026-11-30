@@ -1,4 +1,4 @@
-import { EsquemaErro } from '@awikabot/core';
+import { EsquemaErro, LIMITES } from '@awikabot/core';
 
 /**
  * Erro de uma chamada ao servidor. `codigo` é o código estável que veio no corpo
@@ -30,7 +30,12 @@ export const CODIGOS_DO_APP = {
    * conversa diz de qual aparelho veio uma mensagem. O rascunho fica, e a pessoa confere.
    */
   envioSemConfirmacao: 'envio_sem_confirmacao',
+  /** A mensagem passa do limite do contrato, contado em caracteres: o app recusa antes de enviar. */
+  mensagemLongaDemais: 'mensagem_longa_demais',
 } as const;
+
+/** Um número com o ponto dos milhares, sem depender dos dados de idioma do motor de JavaScript. */
+const comMilhares = (numero: number): string => String(numero).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 
 /** O código de erro de um corpo no formato do contrato (`EsquemaErro`), ou `null` se o corpo é outra coisa. */
 export function codigoDoCorpo(texto: string): string | null {
@@ -71,6 +76,7 @@ const MENSAGENS: Readonly<Record<string, string>> = {
     'O acesso foi recusado antes de chegar ao servidor awikabot. Confira o endereço e o túnel ou proxy no caminho.',
   [CODIGOS_DO_APP.envioSemConfirmacao]:
     'O servidor demorou demais e não deu para confirmar se a mensagem chegou. Confira a conversa antes de mandar de novo.',
+  [CODIGOS_DO_APP.mensagemLongaDemais]: `A mensagem passa de ${comMilhares(LIMITES.texto)} caracteres. Encurte e tente de novo.`,
 };
 
 /** Texto de tela para um código de erro. Código desconhecido vira uma frase genérica com o status. */
