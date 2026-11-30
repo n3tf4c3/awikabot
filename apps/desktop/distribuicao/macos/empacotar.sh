@@ -45,9 +45,12 @@ alvo_do_cargo="$desktop/target/distribuicao/macos"
 echo "compilando o awikabot $versao a partir de ${commit:0:7}, para ${alvos[*]}..."
 (cd "$desktop" && rustup target add "${alvos[@]}" > /dev/null)
 for alvo in "${alvos[@]}"; do
-  # Separadas por este caractere, as opções podem ter espaço no caminho.
+  # Separadas por este caractere, as opções podem ter espaço no caminho. Sem os símbolos de
+  # depuração: no macOS o linker grava neles o caminho de cada arquivo objeto, que a troca de
+  # caminhos do compilador não alcança.
   (cd "$desktop" && IFS=$'\x1f' && CARGO_ENCODED_RUSTFLAGS="${opcoes[*]}" CARGO_TARGET_DIR="$alvo_do_cargo" \
-    MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked -p awikabot-desktop --target "$alvo")
+    CARGO_PROFILE_RELEASE_STRIP=debuginfo MACOSX_DEPLOYMENT_TARGET=13.0 \
+    cargo build --release --locked -p awikabot-desktop --target "$alvo")
 done
 
 mkdir -p "$pasta"
@@ -59,7 +62,10 @@ lipo -create -output "$executavel" \
 sed -e "s/@VERSAO@/$versao/g" "$aqui/Info.plist" > "$app/Contents/Info.plist"
 cp "$aqui/awikabot.icns" "$app/Contents/Resources/awikabot.icns"
 cp "$raiz/LICENSE" "$app/Contents/Resources/LICENSE.txt"
-echo "licencas de terceiros: $(node "$desktop/distribuicao/licencas-de-terceiros.mjs" "$app/Contents/Resources/LICENCAS-DE-TERCEIROS.txt" aarch64-apple-darwin | tail -1)"
+# Uma licença fora da lista das aceitas para o pacote, como no Windows.
+licencas="$(node "$desktop/distribuicao/licencas-de-terceiros.mjs" "$app/Contents/Resources/LICENCAS-DE-TERCEIROS.txt" aarch64-apple-darwin)" ||
+  falhar "a lista de licencas de terceiros recusou o pacote"
+echo "licencas de terceiros: $(printf '%s\n' "$licencas" | tail -1)"
 # Assinatura ad hoc, com o runtime endurecido que a notarização vai pedir.
 codesign --force --options runtime --sign - "$app"
 
