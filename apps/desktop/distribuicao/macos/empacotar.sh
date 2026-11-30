@@ -80,7 +80,11 @@ for arquitetura in arm64 x86_64; do
 done
 codesign --verify --strict "$app" || falhar "a assinatura do pacote nao confere"
 for caminho in "$cargo_home" "$rustup_home" "$raiz" "$HOME"; do
-  if LC_ALL=C grep -qaF "$caminho" "$executavel"; then falhar "um caminho desta maquina ficou dentro do executavel: $caminho"; fi
+  if LC_ALL=C grep -qaF "$caminho" "$executavel"; then
+    # Os trechos que o contêm dizem de onde ele veio.
+    strings -a "$executavel" | grep -F "$caminho" | head -5 | sed 's/^/  trecho: /' >&2
+    falhar "um caminho desta maquina ficou dentro do executavel: $caminho"
+  fi
 done
 # O Cargo leu a pasta enquanto compilava: o pacote só leva este commit se ele e a pasta continuam
 # os do começo.
