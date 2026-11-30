@@ -137,7 +137,7 @@ else {
     "no Sandbox, no painel do app: quando aparecer o aviso da versao $versao, clicar em Baixar e, depois, em Instalar e reabrir"
     "esperando ate $PrazoEmMinutos minutos; fechar o Sandbox encerra a rodada"
 }
-Start-Process -FilePath "$env:SystemRoot\System32\WindowsSandbox.exe" -ArgumentList "`"$arquivoDoSandbox`""
+Start-WindowsSandbox $arquivoDoSandbox | Out-Null
 
 $inicio = Get-Date
 $fim = $inicio.AddMinutes($PrazoEmMinutos)
