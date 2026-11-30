@@ -390,9 +390,78 @@ impl Edicao {
     }
 }
 
+// --- Linhas da tela ------------------------------------------------------------------------------
+//
+// Na área de texto, um parágrafo longo ocupa várias linhas da tela. `quebras` são as posições, no
+// parágrafo, em que cada linha a partir da segunda começa; o campo as tira do texto desenhado. A
+// posição de uma quebra é ao mesmo tempo o fim de uma linha e o começo da seguinte: `depois_da_quebra`
+// diz em qual das duas o cursor está.
+
+/// Em que linha da tela do parágrafo está a posição, contando da primeira, que é a zero.
+pub fn linha_da_tela(quebras: &[usize], posicao: usize, depois_da_quebra: bool) -> usize {
+    quebras.iter().filter(|quebra| **quebra < posicao).count() + usize::from(depois_da_quebra && quebras.contains(&posicao))
+}
+
+/// Onde começa a linha da tela em que está a posição: é para lá que Home leva.
+pub fn inicio_da_linha_da_tela(quebras: &[usize], posicao: usize, depois_da_quebra: bool) -> usize {
+    match linha_da_tela(quebras, posicao, depois_da_quebra) {
+        0 => 0,
+        linha => quebras[linha - 1],
+    }
+}
+
+/// Onde termina a linha da tela em que está a posição: é para lá que End leva. Numa linha que o
+/// campo quebrou, o espaço em que ela foi quebrada fica para trás, e o que se digita ali continua
+/// na mesma linha.
+pub fn fim_da_linha_da_tela(paragrafo: &str, quebras: &[usize], posicao: usize, depois_da_quebra: bool) -> usize {
+    let linha = linha_da_tela(quebras, posicao, depois_da_quebra);
+    let Some(&quebra) = quebras.get(linha) else { return paragrafo.len() };
+    let inicio = inicio_da_linha_da_tela(quebras, posicao, depois_da_quebra);
+    let sem_os_espacos = paragrafo[inicio..quebra].trim_end_matches(char::is_whitespace).len();
+    // Uma linha que é toda espaço fica com a quebra.
+    if sem_os_espacos == 0 { quebra } else { inicio + sem_os_espacos }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    // --- Linhas da tela ---------------------------------------------------------------------------
+
+    /// "um dois tres quatro" quebrado em três linhas da tela: "um dois ", "tres " e "quatro".
+    const QUEBRADO: &str = "um dois tres quatro";
+    const QUEBRAS: [usize; 2] = [8, 13];
+
+    #[test]
+    fn a_posicao_da_quebra_e_o_fim_de_uma_linha_ou_o_comeco_da_seguinte() {
+        assert_eq!(linha_da_tela(&QUEBRAS, 0, false), 0);
+        assert_eq!(linha_da_tela(&QUEBRAS, 5, false), 0);
+        assert_eq!(linha_da_tela(&QUEBRAS, 8, false), 0, "sem a preferência, a quebra é o fim da primeira linha");
+        assert_eq!(linha_da_tela(&QUEBRAS, 8, true), 1, "com ela, o começo da segunda");
+        assert_eq!(linha_da_tela(&QUEBRAS, 10, false), 1);
+        assert_eq!(linha_da_tela(&QUEBRAS, 19, false), 2);
+        assert_eq!(linha_da_tela(&[], 7, true), 0, "sem quebra, uma linha só");
+    }
+
+    #[test]
+    fn home_vai_ao_comeco_da_linha_da_tela() {
+        assert_eq!(inicio_da_linha_da_tela(&QUEBRAS, 5, false), 0);
+        assert_eq!(inicio_da_linha_da_tela(&QUEBRAS, 10, false), 8);
+        assert_eq!(inicio_da_linha_da_tela(&QUEBRAS, 13, false), 8, "no fim da segunda linha");
+        assert_eq!(inicio_da_linha_da_tela(&QUEBRAS, 13, true), 13, "no começo da terceira, já está lá");
+        assert_eq!(inicio_da_linha_da_tela(&QUEBRAS, 19, false), 13);
+    }
+
+    #[test]
+    fn end_vai_ao_fim_da_linha_da_tela_antes_do_espaco_da_quebra() {
+        assert_eq!(&QUEBRADO[..fim_da_linha_da_tela(QUEBRADO, &QUEBRAS, 0, false)], "um dois");
+        assert_eq!(fim_da_linha_da_tela(QUEBRADO, &QUEBRAS, 8, true), "um dois tres".len());
+        assert_eq!(fim_da_linha_da_tela(QUEBRADO, &QUEBRAS, 15, false), QUEBRADO.len(), "a última linha termina no fim");
+        // Uma palavra comprida demais quebrada no meio: não há espaço para deixar para trás.
+        assert_eq!(fim_da_linha_da_tela("abcdefghij", &[5], 2, false), 5);
+        // Uma linha só de espaços fica com a quebra.
+        assert_eq!(fim_da_linha_da_tela("ab   cd", &[2, 5], 3, false), 5);
+    }
 
     fn com(texto: &str) -> Edicao {
         let mut edicao = Edicao::new(200, false);

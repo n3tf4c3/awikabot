@@ -50,14 +50,23 @@ impl Rascunhos {
         self.por_bot.get(bot_id).map_or("", |rascunho| rascunho.texto.as_str())
     }
 
-    /// O que está no campo do bot agora. Texto igual ao guardado não muda nada.
-    pub fn editar(&mut self, bot_id: &str, texto: &str) {
+    /// O que está no campo do bot agora. Texto igual ao guardado não muda nada. Diz se mudou.
+    pub fn editar(&mut self, bot_id: &str, texto: &str) -> bool {
         if self.texto(bot_id) == texto {
-            return;
+            return false;
         }
         let rascunho = self.por_bot.entry(bot_id.to_owned()).or_default();
         rascunho.texto = texto.to_owned();
         rascunho.revisao += 1;
+        true
+    }
+
+    /// Os rascunhos com texto, por bot: o que vai para o disco.
+    pub fn com_texto(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.por_bot
+            .iter()
+            .filter(|(_, rascunho)| !rascunho.texto.is_empty())
+            .map(|(bot_id, rascunho)| (bot_id.as_str(), rascunho.texto.as_str()))
     }
 
     /// Há um envio do rascunho deste bot que ainda não voltou.
@@ -255,6 +264,15 @@ mod testes {
         rascunhos.editar(BOT_A, "tudo bem?");
         rascunhos.aceitar(&envio);
         assert_eq!(rascunhos.texto(BOT_A), "tudo bem?");
+    }
+
+    #[test]
+    fn so_os_rascunhos_com_texto_vao_para_o_disco() {
+        let mut rascunhos = com(BOT_A, "para o primeiro");
+        assert!(rascunhos.editar(BOT_B, "x"));
+        assert!(rascunhos.editar(BOT_B, ""));
+        assert!(!rascunhos.editar(BOT_B, ""), "o mesmo texto não é mudança");
+        assert_eq!(rascunhos.com_texto().collect::<Vec<_>>(), vec![(BOT_A, "para o primeiro")]);
     }
 
     #[test]

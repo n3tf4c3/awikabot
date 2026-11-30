@@ -1,9 +1,11 @@
 # Prova visual do app de desktop no Windows: abre o app de verdade contra um servidor local com o
 # motor simulado e percorre o que só a tela mostra, gravando capturas da janela dele em cada passo:
 # parear, criar um bot pelo formulário, aprovar e negar um pedido no cartão, parar uma resposta,
-# receber o aviso do sistema com a janela minimizada, fechar e reabrir com a sessão que estava no
-# cofre do sistema, no tema claro, e desparear com o servidor fora do ar, que deixa um aviso na tela
-# de pareamento até o "Tentar de novo" depois de o servidor voltar.
+# receber o aviso do sistema com a janela minimizada, levar o teclado aos botões do cartão com Tab,
+# carregar as mensagens anteriores de uma conversa longa, ver o botão de descer avisar de mensagem
+# nova sem puxar a leitura para o fim, fechar e reabrir com a sessão que estava no cofre do
+# sistema, no tema claro, e desparear com o servidor fora do ar, que deixa um aviso na tela de
+# pareamento até o "Tentar de novo" depois de o servidor voltar.
 #
 #   pnpm server:build
 #   cargo build -p awikabot-desktop      (em apps/desktop)
@@ -43,7 +45,9 @@ public static class JanelaDoApp {
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int comando);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT ponto);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
 }
 '@
 
@@ -96,6 +100,21 @@ function Clicar([int]$x, [int]$y) {
     [JanelaDoApp]::PostMessageW($script:janela, 0x0200, [IntPtr]0, $onde) | Out-Null
     [JanelaDoApp]::PostMessageW($script:janela, 0x0201, [IntPtr]1, $onde) | Out-Null
     [JanelaDoApp]::PostMessageW($script:janela, 0x0202, [IntPtr]0, $onde) | Out-Null
+    Start-Sleep -Milliseconds 400
+}
+# A roda do mouse sobre um ponto da janela: entalhes positivos sobem, negativos descem. A mensagem
+# leva o ponto na tela, não na janela.
+function Rolar([int]$x, [int]$y, [int]$entalhes) {
+    $ponto = New-Object JanelaDoApp+POINT
+    $ponto.X = $x; $ponto.Y = $y
+    [JanelaDoApp]::ClientToScreen($script:janela, [ref]$ponto) | Out-Null
+    $onde = [IntPtr](($ponto.Y -shl 16) -bor ($ponto.X -band 0xFFFF))
+    $passo = if ($entalhes -ge 0) { 120 } else { -120 }
+    $roda = [IntPtr][int](($passo -band 0xFFFF) -shl 16)
+    for ($i = 0; $i -lt [Math]::Abs($entalhes); $i++) {
+        [JanelaDoApp]::PostMessageW($script:janela, 0x020A, $roda, $onde) | Out-Null
+        Start-Sleep -Milliseconds 30
+    }
     Start-Sleep -Milliseconds 400
 }
 function Capturar([string]$nome) {
@@ -152,12 +171,25 @@ function PararServidor {
     }
 }
 function AparelhosAtivos { @((& node $pacote dispositivos) -match '  ativo  ').Count }
+# Espera o bot terminar a resposta, como outro aparelho veria pela lista de bots.
+function EsperarTurno([string]$botId, [string]$token) {
+    for ($i = 0; $i -lt 40; $i++) {
+        $bot = @((Pedir 'GET' '/v1/bots' $null $token).bots | Where-Object { $_.id -eq $botId })[0]
+        if ($bot -and -not $bot.turnoAtivo) { return }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "o bot $botId nao terminou a resposta"
+}
 
 # Onde ficam os botões, na janela do tamanho em que o app abre (980 por 680).
 $novoBot = @(190, 27)        # no alto da lateral
 $aprovar = @(305, 295)       # no cartão de aprovação de uma conversa nova: uma mensagem de uma linha, a resposta e o cartão
 $negar = @(380, 295)
 $segundoBot = @(120, 104)    # a segunda linha da lista de bots
+$terceiroBot = @(120, 138)   # a terceira
+$meioDaConversa = @(610, 350)
+$carregarAnteriores = @(610, 88) # no alto da conversa, rolada até o começo
+$descer = @(884, 594)        # no canto de baixo da conversa, acima do campo de mensagem
 $parar = @(938, 653)         # à direita do campo de mensagem, no lugar do "Enviar"
 $desparear = @(119, 653)     # no pé da lateral
 $tentarDesparear = @(356, 274) # abaixo do aviso do despareamento sem servidor, que ocupa três linhas
@@ -242,6 +274,45 @@ try {
     Capturar '12-negado.png'
     "pedidos ainda pendentes no servidor: $(@((Pedir 'GET' '/v1/aprovacoes' $null $outro.token).aprovacoes).Count)"
     "sessao no cofre do sistema depois de parear: $(NoCofre)"
+
+    # --- O teclado nos botões do cartão: Tab, a borda de foco e Espaço ------------------
+    Digitar '!comando date'
+    Tecla 0x0D
+    Start-Sleep -Milliseconds 1800
+    Tecla 0x09                 # Tab: do campo de mensagem ao "Aprovar" do cartão
+    Start-Sleep -Milliseconds 300
+    Capturar '12b-teclado-no-aprovar.png'
+    Tecla 0x09                 # e ao "Negar"
+    Start-Sleep -Milliseconds 300
+    Capturar '12c-teclado-no-negar.png'
+    Tecla 0x20                 # Espaço aciona o botão em que o teclado está
+    Start-Sleep -Milliseconds 1500
+    Capturar '12d-negado-pelo-teclado.png'
+    "pedidos pendentes depois do Espaco: $(@((Pedir 'GET' '/v1/aprovacoes' $null $outro.token).aprovacoes).Count)"
+
+    # --- Conversa longa: as mensagens anteriores e o botão de descer ---------------------
+    # 26 turnos são 52 mensagens, duas a mais do que cabe numa página.
+    $arquivo = Pedir 'POST' '/v1/bots' @{ nome = 'Arquivo' } $outro.token
+    for ($n = 1; $n -le 26; $n++) {
+        Pedir 'POST' "/v1/bots/$($arquivo.id)/turnos" @{ texto = "mensagem $n da conversa longa" } $outro.token | Out-Null
+        EsperarTurno $arquivo.id $outro.token
+    }
+    Clicar $terceiroBot[0] $terceiroBot[1]
+    Start-Sleep -Milliseconds 1500
+    Capturar '17-conversa-longa-aberta-no-fim.png'
+    Rolar $meioDaConversa[0] $meioDaConversa[1] 60
+    Capturar '18-no-comeco-com-carregar-anteriores.png'
+    Clicar $carregarAnteriores[0] $carregarAnteriores[1]
+    Start-Sleep -Milliseconds 1500
+    Capturar '19-anteriores-carregadas.png'
+    # Com a pessoa lendo lá em cima, chega mais uma resposta: a leitura fica onde estava.
+    Pedir 'POST' "/v1/bots/$($arquivo.id)/turnos" @{ texto = "mais uma, com a pessoa lendo o come$($cedilha)o" } $outro.token | Out-Null
+    EsperarTurno $arquivo.id $outro.token
+    Start-Sleep -Milliseconds 800
+    Capturar '20-novas-mensagens-sem-puxar-a-leitura.png'
+    Clicar $descer[0] $descer[1]
+    Start-Sleep -Milliseconds 1000
+    Capturar '21-de-volta-ao-fim.png'
 
     # --- Fechar e reabrir, agora no tema claro: a sessão volta do cofre -----------------
     FecharApp

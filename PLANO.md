@@ -795,6 +795,31 @@ O modelo das notas do release dizia que a instalação não mexe na inicializaç
 
 Não coberto, desta versão: a bandeja num app instalado, vista por uma pessoa; o QA a confere de fora, pelo processo, pela janela e pelo registro.
 
+### Ajustes da conversa no desktop (2026-11-30)
+
+Com a 0.1.6 publicada, o titular escolheu a segunda frente do desktop: os ajustes da conversa. Para o rascunho, escolheu guardá-lo no disco, cifrado, entre três opções: guardar cifrado, perguntar ao sair, ou deixar só na memória, já que com a bandeja fechar a janela não o apaga mais. E pôs na mesma rodada os ajustes do campo de texto que estavam nas limitações, mais ver na tela o que só tinha teste sem tela.
+
+- **Rolagem.** O que chega na conversa aberta só a leva ao fim se a pessoa já estava lá. Quem lê mais acima continua onde estava, e o botão "Ir para o fim", no canto da conversa, vira "Novas mensagens" quando chega algo. Abrir a conversa e enviar levam ao fim, como antes.
+- **Envio sem confirmação.** O cliente separa o prazo estourado (`ErroApi::Prazo`) da falha de rede. Sem resposta no prazo, o texto fica no campo, a conversa é buscada de novo e a tela diz que não deu para confirmar, como no celular. O 409 de turno em andamento busca de novo a lista de bots, também como no celular.
+- **Rascunho no disco.**
+  - No app instalado no Windows, os rascunhos vão para `rascunhos.bin`, na pasta de dados, cifrados pela proteção de dados do Windows, que só a conta da pessoa decifra naquele computador.
+  - O arquivo leva o servidor e o aparelho pareado, e o de outra sessão não é lido.
+  - A gravação espera meio segundo sem digitar, e sai na hora quando o app encerra pelo "Sair", pela atualização ou pelo Windows.
+  - Desparear e a recusa do token apagam o arquivo, e o desinstalador já apagava a pasta inteira.
+  - O app de desenvolvimento e o macOS seguem só com a memória.
+- **Campo de texto.**
+  - Na área de texto, Home e End vão pela linha da tela, e End para antes do espaço em que a linha foi quebrada.
+  - O cursor pisca no ritmo do Windows, e não pisca para quem desligou isso nas opções de acessibilidade.
+  - Arrastar para fora do campo segue selecionando e rola o texto, também com o mouse parado.
+  - O clique no começo de uma linha quebrada põe o cursor nela, e não mais no fim da linha de cima.
+
+| Verificação | Resultado |
+|---|---|
+| Desktop no Windows (rustfmt, clippy e testes) | Passa: 338 testes. Testes novos: o prazo estourado separado da falha de rede, com um servidor que não responde; o arquivo de rascunhos, com uma cifra de mentira, de outra sessão, que não se decifra, fora do formato, acima do limite e do teto; a cifra do Windows, que decifra o que cifrou e recusa sem a mistura do app; na janela, o envio sem confirmação, o rascunho que volta numa janela nova e sai do disco depois de enviado, o último texto gravado ao sair do app, o desparear que apaga o arquivo, e a leitura que não é puxada para o fim, com o botão; no campo, Home e End pela linha da tela, o clique no começo de uma linha quebrada, o piscar com e sem a configuração do sistema, e o arrasto para cima e para fora do campo, com o mouse parado. |
+| Prova visual no Windows, app de desenvolvimento | A prova ganhou três trechos e passou inteira. Vistos nas capturas: a borda de foco no "Aprovar" e no "Negar", com Tab, e o Espaço negando; "Carregar mensagens anteriores" numa conversa de 52 mensagens, com a leitura no lugar depois de carregar; a resposta nova que não puxa a leitura, com "Novas mensagens" em destaque; e o clique que leva ao fim. |
+
+Não coberto: os rascunhos guardados num app instalado, que só o build de release grava; Home e End, o piscar e o arrasto vistos numa janela; um leitor de tela. Sai numa versão nova, com o roteiro de release.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige.
