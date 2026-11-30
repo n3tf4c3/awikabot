@@ -13,6 +13,7 @@ import { useConversa } from '@/hooks/use-conversa';
 import { useTecladoAberto } from '@/hooks/use-teclado-aberto';
 import { chaveDoItem, ehAprovacao } from '@/lib/aprovacoes';
 import { rotuloDoEstado } from '@/lib/conversa';
+import { tetoDoCampoNativo } from '@/lib/texto';
 import { cores, espaco } from '@/tema';
 
 function Balao({ mensagem }: { mensagem: Mensagem }) {
@@ -133,7 +134,9 @@ export default function Conversa() {
           value={texto}
           onChangeText={definirTexto}
           multiline
-          maxLength={LIMITES.texto}
+          // O campo nativo conta unidades, e um emoji ocupa duas: o teto folgado não corta o que o
+          // contrato aceita, e quem diz que a mensagem passou do limite é o envio.
+          maxLength={tetoDoCampoNativo(LIMITES.texto)}
           editable={!conversa.enviando}
           style={estilos.entrada}
         />

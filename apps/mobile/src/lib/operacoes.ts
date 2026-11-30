@@ -9,6 +9,7 @@ import {
 import type { Api } from './api';
 import type { ArmazemDados } from './dados';
 import { CODIGOS_DO_APP, ErroApi, temCodigo } from './erros';
+import { contarCaracteres } from './texto';
 
 /** O que as telas pedem: cada operação fala com o servidor e põe o resultado no armazém. */
 export interface Operacoes {
@@ -160,7 +161,11 @@ export function criarOperacoes(api: Api, armazem: ArmazemDados): Operacoes {
 
     async enviar(botId, texto) {
       const pedido = EsquemaPedidoTurno.safeParse({ texto });
-      if (!pedido.success) throw new ErroApi('dados_invalidos', null);
+      if (!pedido.success) {
+        // Acima do limite do contrato, contado em caracteres, a tela diz o limite; o texto fica no campo.
+        const longaDemais = contarCaracteres(texto.trim()) > LIMITES.texto;
+        throw new ErroApi(longaDemais ? CODIGOS_DO_APP.mensagemLongaDemais : 'dados_invalidos', null);
+      }
       try {
         const resposta = await api.enviarTurno(botId, pedido.data);
         armazem.despachar({ tipo: 'turno_enviado', botId, resposta });
