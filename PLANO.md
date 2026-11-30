@@ -820,6 +820,21 @@ Com a 0.1.6 publicada, o titular escolheu a segunda frente do desktop: os ajuste
 
 Não coberto: os rascunhos guardados num app instalado, que só o build de release grava; Home e End, o piscar e o arrasto vistos numa janela; um leitor de tela. Sai numa versão nova, com o roteiro de release.
 
+### Release 0.1.7: preparação (2026-11-30)
+
+A 0.1.7 leva a quem já instalou os ajustes da conversa. Antes do release, o QA no Sandbox passou a conferir os rascunhos guardados num app instalado, a parte que o build de desenvolvimento não alcança.
+
+- **Versão 0.1.7** declarada, para o QA partir da 0.1.6 publicada.
+- **QA com sessão.** Até aqui o Sandbox nunca pareava: sem sessão, não há rascunho. O roteiro sobe lá dentro um servidor de teste, só em loopback e com o motor simulado, com o pacote do servidor e o Node deste computador, os dois somente leitura. O app pareia pela tela, como uma pessoa faria. O roteiro então digita, sai, abre de novo e despareia, e decifra o arquivo com a cifra da conta para conferir o que ficou nele.
+
+| Verificação | Resultado |
+|---|---|
+| Sandbox, pacote 0.1.7 sem assinatura, partindo da 0.1.6 publicada, sem rede | 44 de 44 passos, na primeira rodada. O app pareou pela tela de pareamento. O texto digitado foi para `rascunhos.bin`, ilegível no arquivo; a cifra da conta o devolveu inteiro, preso ao servidor e ao aparelho do app. Sair logo depois de digitar mais um trecho guardou o texto todo. Aberto de novo, o app pôs o rascunho no campo, e o que se digitou depois ficou depois dele. O "Desparear" apagou o arquivo, esvaziou o cofre e revogou o aparelho. Nas capturas, o rascunho de volta no campo, com o acento, e a tela de pareamento depois de desparear. O resto do roteiro, com a atualização a partir da 0.1.6, passou como antes. |
+| Conferência da atualização (`testar-ver-atualizacao.ps1`) | 88 de 88, com a guarda dos dois roteiros de dentro do Sandbox. |
+| Gate de segurança sobre `277178b` (`relatorios/seguranca-2026-11-30-174321.md`) | Aprovado: 29 PASS, 0 PARCIAL, 0 FALHA e 23 N-A, sem observação nova. Olhou o arquivo de rascunhos como dado pessoal no disco: cifra da conta, provisório também cifrado, leitura presa à dona, limpeza ao sair e na recusa do token, nada em log. Deixou três notas menores: a limpeza que falha não avisa, o provisório que sobra de uma gravação interrompida, e a memória da cifra, que não é zerada. |
+
+Segue o roteiro: o PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige.

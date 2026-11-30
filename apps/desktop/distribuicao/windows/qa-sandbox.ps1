@@ -11,9 +11,11 @@
 # dela, em target\distribuicao\pacotes, ou os dois arquivos baixados do release.
 #
 # O Sandbox abre uma janela e fecha sozinho no fim, em poucos minutos. Ele roda sem rede, sem área
-# de transferência, sem impressora, sem microfone e sem câmera, e só enxerga duas pastas daqui:
-# uma de entrada, somente leitura, com o pacote e o roteiro, e uma de saída, por onde volta o
-# `result.json`. Um Sandbox por vez: com outro aberto, o script para.
+# de transferência, sem impressora, sem microfone e sem câmera, e só enxerga três pastas daqui:
+# uma de entrada, somente leitura, com o pacote, o roteiro e o pacote do servidor; a do Node
+# deste computador, também somente leitura; e uma de saída, por onde volta o `result.json`. O
+# servidor de teste, com o motor simulado, é o que o app pareia lá dentro para conferir os
+# rascunhos: rode `pnpm server:build` antes. Um Sandbox por vez: com outro aberto, o script para.
 param(
     [string]$Pacote,
     [string]$Anterior,
@@ -45,11 +47,23 @@ if ($Anterior) {
     $partida = $versaoDePartida.Partida
 }
 
+# O servidor de teste que o app pareia lá dentro: o pacote dele e o Node deste computador, na
+# versão do repositório (.nvmrc).
+$pacoteDoServidor = Join-Path $script:RaizDoRepositorio 'apps\server\dist\server.mjs'
+if (-not (Test-Path $pacoteDoServidor)) { throw "falta $pacoteDoServidor; rode pnpm server:build" }
+$node = (Get-Command node -ErrorAction SilentlyContinue).Source
+if (-not $node) { throw 'o Node nao esta no PATH: o servidor de teste roda com ele dentro do Sandbox' }
+$versaoDoNode = (& $node --version).Trim()
+$versaoEsperada = (Get-Content -Raw (Join-Path $script:RaizDoRepositorio '.nvmrc')).Trim().TrimStart('v').Split('.')[0]
+if ($versaoDoNode.TrimStart('v').Split('.')[0] -ne $versaoEsperada) { throw "o Node deste computador e o $versaoDoNode; o repositorio pede o $versaoEsperada" }
+$pastaDoNode = Split-Path -Parent $node
+
 $rodada = Join-Path $script:PastaDeBuild ("qa-sandbox\" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $entrada = Join-Path $rodada 'entrada'
 $saida = Join-Path $rodada 'saida'
-New-Item -ItemType Directory -Force $entrada, $saida | Out-Null
+New-Item -ItemType Directory -Force $entrada, $saida, (Join-Path $entrada 'servidor') | Out-Null
 Copy-Item -LiteralPath $instalador, (Join-Path $Pacote 'awikabot-desktop-windows-x64.json'), (Join-Path $PSScriptRoot 'qa-sandbox-dentro.ps1') -Destination $entrada
+Copy-Item -LiteralPath $pacoteDoServidor -Destination (Join-Path $entrada 'servidor')
 if ($partida) {
     New-Item -ItemType Directory -Force (Join-Path $entrada 'anterior') | Out-Null
     Copy-Item -LiteralPath $versaoDePartida.Instalador, $versaoDePartida.Manifesto -Destination (Join-Path $entrada 'anterior')
@@ -69,6 +83,7 @@ $configuracao = @"
   <VideoInput>Disable</VideoInput>
   <MappedFolders>
     <MappedFolder><HostFolder>$entrada</HostFolder><SandboxFolder>C:\qa\entrada</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
+    <MappedFolder><HostFolder>$pastaDoNode</HostFolder><SandboxFolder>C:\qa\node</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
     <MappedFolder><HostFolder>$saida</HostFolder><SandboxFolder>C:\qa\saida</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>
   </MappedFolders>
   <LogonCommand>
