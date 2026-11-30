@@ -96,7 +96,7 @@ Write-EvidenciaEmAndamento $copia ([ordered]@{
         com_rede   = [bool]$ComRede
     })
 "abrindo o Windows Sandbox (rede: $rede); ele fecha sozinho no fim..."
-Start-Process -FilePath "$env:SystemRoot\System32\WindowsSandbox.exe" -ArgumentList "`"$arquivoDoSandbox`""
+Start-WindowsSandbox $arquivoDoSandbox | Out-Null
 
 $resultadoDoSandbox = Join-Path $saida 'result.json'
 $fim = (Get-Date).AddMinutes($PrazoEmMinutos)

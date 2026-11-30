@@ -4,11 +4,13 @@
 #
 # A pasta vem em AWIKA_WSB_DE_MENTIRA. Nela, `lista.txt` é o que `list --raw` escreve e
 # `codigo.txt`, o código com que ele sai. Um arquivo vazio `falhar-ao-parar` faz o `stop` sair com
-# erro. Cada chamada é anotada em `chamadas.log`.
+# erro. Cada chamada é anotada em `chamadas.log`, e a pasta de onde ela partiu, em `pastas.log`: o
+# de verdade sobe o processo de fundo do Sandbox, que herda essa pasta e a segura.
 $ErrorActionPreference = 'Stop'
 $estado = $env:AWIKA_WSB_DE_MENTIRA
 if (-not $estado -or -not (Test-Path $estado)) { 'wsb de mentira: falta a pasta de estado'; exit 2 }
 Add-Content -LiteralPath (Join-Path $estado 'chamadas.log') -Value ($args -join ' ') -Encoding UTF8
+Add-Content -LiteralPath (Join-Path $estado 'pastas.log') -Value (Get-Location).ProviderPath -Encoding UTF8
 $linha = [string[]]$args
 
 if ($linha.Count -eq 2 -and $linha[0] -eq 'list' -and $linha[1] -eq '--raw') {

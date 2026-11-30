@@ -2,7 +2,8 @@
 # julgamento do histórico, de quem a evidência diz que foram os cliques, as recusas da versão
 # anterior, que o QA também usa, e qual é a última versão pública quando a lista de releases não
 # cabe numa página. Da regra que diz se há um Windows Sandbox aberto e de como ele é fechado, que
-# esta conferência e o QA usam, com um `wsb` de mentira. E da guarda que abre os dois roteiros de
+# esta conferência e o QA usam, com um `wsb` de mentira, e de que pasta partem o `wsb` e a janela
+# do Sandbox. E da guarda que abre os dois roteiros de
 # dentro do Sandbox, o desta conferência e o do QA: eles começam por ela, e ela para fora da conta
 # do Sandbox.
 #
@@ -254,7 +255,8 @@ try {
     $comSandbox = $semSandbox + @('WindowsSandboxRemoteSession', 'vmmemWindowsSandbox')
     $estadosDoWsb = 0
     # Roda a ação com o `wsb` de mentira respondendo `$lista` e saindo com `$codigo`, e devolve o
-    # que ela devolveu, o erro que ela lançou e as chamadas que o `wsb` recebeu.
+    # que ela devolveu, o erro que ela lançou, as chamadas que o `wsb` recebeu e as pastas de onde
+    # cada uma partiu. A ação roda a partir da área do teste, que não é a pasta do Windows.
     function Com-Wsb([string]$lista, [int]$codigo, [scriptblock]$acao, [switch]$FalharAoParar) {
         $script:estadosDoWsb++
         $estado = Join-Path $area "wsb-$script:estadosDoWsb"
@@ -262,13 +264,24 @@ try {
         Write-TextoSemBom (Join-Path $estado 'lista.txt') $lista
         Write-TextoSemBom (Join-Path $estado 'codigo.txt') "$codigo"
         if ($FalharAoParar) { New-Item -ItemType File (Join-Path $estado 'falhar-ao-parar') | Out-Null }
-        $visto = [pscustomobject]@{ Resultado = $null; Erro = ''; Chamadas = @() }
+        $visto = [pscustomobject]@{ Resultado = $null; Erro = ''; Chamadas = @(); Pastas = @() }
         $env:AWIKA_WSB_DE_MENTIRA = $estado
+        Push-Location $area
         try { $visto.Resultado = & $acao } catch { $visto.Erro = "$_" }
-        finally { Remove-Item Env:\AWIKA_WSB_DE_MENTIRA -ErrorAction SilentlyContinue }
+        finally { Pop-Location; Remove-Item Env:\AWIKA_WSB_DE_MENTIRA -ErrorAction SilentlyContinue }
         $chamadas = Join-Path $estado 'chamadas.log'
         if (Test-Path $chamadas) { $visto.Chamadas = @(Get-Content $chamadas) }
+        $pastas = Join-Path $estado 'pastas.log'
+        if (Test-Path $pastas) { $visto.Pastas = @(Get-Content $pastas) }
         return $visto
+    }
+    # O `wsb` sobe o processo de fundo do Sandbox quando ele não está vivo, e esse processo herda a
+    # pasta de onde o `wsb` partiu e a segura até a conta sair: toda chamada parte da pasta do Windows.
+    function Motivos-DaPasta($visto) {
+        if ($visto.Pastas.Count -ne $visto.Chamadas.Count) { return @("o wsb anotou $($visto.Chamadas.Count) chamadas e $($visto.Pastas.Count) pastas") }
+        $fora = @($visto.Pastas | Where-Object { $_.TrimEnd('\') -ne $env:SystemRoot.TrimEnd('\') } | Sort-Object -Unique)
+        if ($fora.Count -gt 0) { return @("o wsb partiu de '$($fora -join "', '")', e nao da pasta do Windows") }
+        return @()
     }
     # `$qualWsb` vazio é o computador sem `wsb`. Get-SandboxAberto e Test-SandboxAberto têm de
     # concordar, e o `wsb`, quando há, só recebe o pedido da lista, uma vez para cada uma.
@@ -284,6 +297,7 @@ try {
         }
         $esperadas = if ($qualWsb) { 'list --raw | list --raw' } else { '' }
         if (($visto.Chamadas -join ' | ') -cne $esperadas) { $motivos += "o wsb recebeu: '$($visto.Chamadas -join ' | ')'" }
+        $motivos += @(Motivos-DaPasta $visto)
         Anotar-Caso $nome $motivos
     }
 
@@ -312,6 +326,7 @@ try {
         if ($visto.Erro) { $motivos += "parou: $($visto.Erro)" }
         if (($visto.Chamadas -join ' | ') -cne ($esperadas -join ' | ')) { $motivos += "o wsb recebeu: '$($visto.Chamadas -join ' | ')'" }
         if ($script:janelasEncerradas -ne 1) { $motivos += "as janelas foram encerradas $script:janelasEncerradas vezes, e nao uma" }
+        $motivos += @(Motivos-DaPasta $visto)
         Anotar-Caso $nome $motivos
     }
     Esperar-Fechamento 'fechar: para pelo wsb cada ambiente, menos o de id fora do formato, e encerra as janelas' $wsb (Lista-DoWsb @($idAberto, 'nao-e-um-id', $outroId)) @('list --raw', "stop --id $idAberto", "stop --id $outroId")
@@ -319,12 +334,32 @@ try {
     Esperar-Fechamento 'fechar: sem wsb, so as janelas' '' '' @()
     Esperar-Fechamento 'fechar: wsb que nao para nao impede de encerrar as janelas' $wsb $listaComUm @('list --raw', "stop --id $idAberto") -FalharAoParar
 
-    # Os dois scripts que abrem o Sandbox perguntam pela regra de comum.ps1, e não procuram processo por conta própria.
+    # Abrir: a janela do Sandbox parte da pasta do Windows, qualquer que seja a pasta do script. Um
+    # programa de mentira anota a pasta de onde partiu no arquivo que receberia como configuração.
+    $ondeEstou = Join-Path $area 'onde-estou.cmd'
+    Set-Content -LiteralPath $ondeEstou -Value '@cd>"%~1"' -Encoding Ascii
+    $anotada = Join-Path $area 'pasta-da-janela.txt'
+    $motivos = @()
+    Push-Location $area
+    try {
+        $processo = Start-WindowsSandbox $anotada $ondeEstou
+        if (-not $processo) { $motivos += 'nao devolveu o processo' }
+        elseif (-not $processo.WaitForExit(30000)) { $motivos += 'o programa de mentira nao terminou' }
+    } catch { $motivos += "parou: $_" } finally { Pop-Location }
+    if ($motivos.Count -eq 0) {
+        $pasta = if (Test-Path $anotada) { (Get-Content -Raw -LiteralPath $anotada).Trim() } else { '' }
+        if ($pasta.TrimEnd('\') -ne $env:SystemRoot.TrimEnd('\')) { $motivos += "a janela partiu de '$pasta', e nao da pasta do Windows" }
+    }
+    Anotar-Caso 'abrir: a janela do Sandbox parte da pasta do Windows' $motivos
+
+    # Os dois scripts que abrem o Sandbox perguntam pela regra de comum.ps1, e não procuram processo
+    # por conta própria; e o abrem por ela, que fixa a pasta de onde a janela parte.
     foreach ($nome in 'qa-sandbox.ps1', 'ver-atualizacao.ps1') {
         $texto = Get-Content -Raw (Join-Path $PSScriptRoot "..\$nome")
         $motivos = @()
         if ($texto -match 'Get-Process') { $motivos += 'procura processo por conta propria' }
-        foreach ($funcao in 'Get-SandboxAberto', 'Stop-SandboxesAbertos') { if ($texto -notmatch $funcao) { $motivos += "nao usa $funcao" } }
+        foreach ($funcao in 'Get-SandboxAberto', 'Stop-SandboxesAbertos', 'Start-WindowsSandbox') { if ($texto -notmatch $funcao) { $motivos += "nao usa $funcao" } }
+        if ($texto -match 'Start-Process[^\r\n]*WindowsSandbox') { $motivos += 'abre o Sandbox por conta propria' }
         Anotar-Caso "sandbox: o $nome usa a regra de comum.ps1" $motivos
     }
 

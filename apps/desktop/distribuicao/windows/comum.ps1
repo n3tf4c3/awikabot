@@ -605,6 +605,11 @@ function Get-TextoDaGuardaDoSandbox {
 # nenhum, o próprio `wsb` o sobe a cada chamada, e ele volta depois que o Sandbox fecha. Os scripts
 # o ignoram e não o encerram: encerrá-lo não adianta, porque a chamada seguinte ao `wsb` o sobe de
 # novo, e ele não impede de abrir o Sandbox, que sobe com ele vivo.
+#
+# Quem sobe o WindowsSandboxServer, o `wsb` ou a janela do Sandbox, passa a ele a própria pasta de
+# trabalho, e ele a segura enquanto vive, até a conta sair: partindo da pasta do repositório, um
+# worktree não se deixaria apagar depois do release. Por isso os dois partem da pasta do Windows.
+$script:PastaDosProgramasDoSandbox = $env:SystemRoot
 $script:ProcessosDoSandboxAberto = @('WindowsSandboxRemoteSession', 'vmmemWindowsSandbox', 'WindowsSandboxClient', 'WindowsSandbox')
 # Os que fecham o Sandbox quando encerrados: a janela. A máquina é do sistema e sai junto.
 $script:JanelasDoSandbox = @('WindowsSandboxRemoteSession', 'WindowsSandboxClient', 'WindowsSandbox')
@@ -622,7 +627,7 @@ function Get-AmbientesDoWsb {
     param([string]$Wsb)
     $semResposta = [pscustomobject]@{ Respondeu = $false; Quantos = 0; Ids = @() }
     if (-not $Wsb) { return $semResposta }
-    try { $lido = ((Invoke-Programa $Wsb @('list', '--raw')) -join "`n") | ConvertFrom-Json } catch { return $semResposta }
+    try { $lido = ((Invoke-Programa $Wsb @('list', '--raw') -Pasta $script:PastaDosProgramasDoSandbox) -join "`n") | ConvertFrom-Json } catch { return $semResposta }
     if (-not $lido -or @($lido.PSObject.Properties.Name) -notcontains 'WindowsSandboxEnvironments') { return $semResposta }
     $ambientes = @($lido.WindowsSandboxEnvironments | Where-Object { $_ })
     # Só um id no formato que o `wsb` aceita volta para ele, no `wsb stop`.
@@ -654,12 +659,19 @@ function Test-SandboxAberto {
 function Stop-SandboxesAbertos {
     param([string]$Wsb = (Get-WsbDoSistema), [scriptblock]$EncerrarJanelas)
     foreach ($id in (Get-AmbientesDoWsb $Wsb).Ids) {
-        try { Invoke-Programa $Wsb @('stop', '--id', $id) | Out-Null } catch { }
+        try { Invoke-Programa $Wsb @('stop', '--id', $id) -Pasta $script:PastaDosProgramasDoSandbox | Out-Null } catch { }
     }
     if (-not $EncerrarJanelas) {
         $EncerrarJanelas = { Get-Process -Name $script:JanelasDoSandbox -ErrorAction SilentlyContinue | Stop-Process -Force -Confirm:$false -ErrorAction SilentlyContinue }
     }
     & $EncerrarJanelas
+}
+
+# Abre o Windows Sandbox com a configuração dada, a partir da pasta do Windows, e devolve o
+# processo da janela. `$Programa` é para o teste, que não pode abrir um Sandbox de verdade.
+function Start-WindowsSandbox {
+    param([string]$Configuracao, [string]$Programa = "$env:SystemRoot\System32\WindowsSandbox.exe")
+    return Start-Process -FilePath $Programa -ArgumentList "`"$Configuracao`"" -WorkingDirectory $script:PastaDosProgramasDoSandbox -PassThru
 }
 
 # Os hashes dos arquivos de uma pasta batem com os que a conferência dos artefatos registrou?
