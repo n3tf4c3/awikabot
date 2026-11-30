@@ -50,6 +50,20 @@ export function validarBot(campos: CamposBot): { ok: true; entrada: BotEntrada }
   return { ok: false, erros };
 }
 
+/**
+ * Os avisos que a tela mostra, depois da última tentativa de salvar (`erros`), com os campos como
+ * estão agora. O aviso de um campo que voltou a valer sai na hora e volta se ele errar de novo; um
+ * campo que só ficou errado depois da tentativa não ganha aviso enquanto a pessoa digita.
+ */
+export function errosAposMudanca(erros: ErrosBot, campos: CamposBot): ErrosBot {
+  if (Object.keys(erros).length === 0) return erros;
+  const lido = validarBot(campos);
+  if (lido.ok) return {};
+  const seguem: ErrosBot = {};
+  for (const campo of CAMPOS) if (erros[campo] !== undefined && lido.erros[campo] !== undefined) seguem[campo] = lido.erros[campo];
+  return seguem;
+}
+
 /** Só os campos que mudaram em relação ao bot, para o `PATCH`. `null` quando nada mudou. O motor nunca vai: é da criação. */
 export function edicaoDoBot(bot: Bot, entrada: BotEntrada): BotEdicao | null {
   const edicao: BotEdicao = {};
