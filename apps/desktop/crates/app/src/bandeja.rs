@@ -81,27 +81,33 @@ pub use plataforma::{criar, esconder, mostrar, pedir_a_instancia_aberta};
 
 #[cfg(windows)]
 mod plataforma {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
+    use std::path::PathBuf;
     use std::ptr::{null, null_mut};
 
     use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
     use gpui::Window;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
     use windows_sys::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
         Shell_NotifyIconW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, AppendMenuW, CREATESTRUCTW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        FindWindowW, GWLP_USERDATA, GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON,
-        LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassExW,
-        RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_SHOW, SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW,
-        ShowWindowAsync, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_NCCREATE, WM_NULL, WNDCLASSEXW,
-        WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+        AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, FindWindowExW,
+        GetSystemMetrics, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED,
+        MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_SHOW,
+        SetForegroundWindow, SetMenuDefaultItem, ShowWindowAsync, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP,
+        WM_NCCREATE, WM_NULL, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
     };
 
     use super::{DaBandeja, ID_ABRIR, ID_INICIALIZACAO, ID_SAIR, Item, NoIcone, Pedido};
@@ -138,6 +144,18 @@ mod plataforma {
         }
     }
 
+    thread_local! {
+        /// O estado de cada janela de ícone desta thread. Fica aqui, e não guardado na própria
+        /// janela: o que mora na janela outro processo pode trocar por mensagem, e isto, não.
+        static ESTADOS: RefCell<Vec<(HWND, *const Estado)>> = const { RefCell::new(Vec::new()) };
+        /// O estado da janela que esta thread está criando agora, à espera do `WM_NCCREATE` dela.
+        static EM_CRIACAO: Cell<*const Estado> = const { Cell::new(null()) };
+    }
+
+    fn estado_de(janela: HWND) -> *const Estado {
+        ESTADOS.with_borrow(|estados| estados.iter().find(|(de, _)| *de == janela).map_or(null(), |(_, estado)| *estado))
+    }
+
     fn largo(texto: &str) -> Vec<u16> {
         texto.encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -166,9 +184,9 @@ mod plataforma {
         let classe = largo(&super::classe(identidade));
         let titulo = largo(dica);
         // SAFETY: os textos terminam em zero e vivem até o fim das chamadas que os usam. O estado
-        // vai para a janela pelo parâmetro de criação e é guardado nela em `WM_NCCREATE`; fica
-        // vivo enquanto o processo durar, ou é liberado aqui mesmo se a janela não vier, quando
-        // nenhuma mensagem dela pode chegar mais.
+        // fica à espera em `EM_CRIACAO` durante a criação, que é síncrona, e vai para `ESTADOS` no
+        // `WM_NCCREATE` da janela; fica vivo enquanto o processo durar, ou é liberado aqui mesmo
+        // se a janela não vier, quando nenhuma mensagem dela pode chegar mais.
         unsafe {
             let instancia = GetModuleHandleW(null());
             let registro = WNDCLASSEXW {
@@ -184,6 +202,7 @@ mod plataforma {
             let estado = Box::into_raw(Box::new(Estado { enviar, icone: Cell::new(zeroed()), inicializacao, barra_recriada }));
             // Uma janela de verdade, que nunca é mostrada: só uma assim recebe o aviso de que a
             // barra de tarefas voltou e é achada pela outra abertura do app.
+            EM_CRIACAO.set(estado);
             let janela = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 classe.as_ptr(),
@@ -196,8 +215,9 @@ mod plataforma {
                 null_mut(),
                 null_mut(),
                 instancia,
-                estado as *const c_void,
+                null(),
             );
+            EM_CRIACAO.set(null());
             if janela.is_null() {
                 drop(Box::from_raw(estado));
                 return None;
@@ -229,6 +249,7 @@ mod plataforma {
             // de `DestroyWindow`, nenhuma outra chega, e o estado pode sair.
             unsafe {
                 DestroyWindow(self.janela);
+                ESTADOS.with_borrow_mut(|estados| estados.retain(|(de, _)| *de != self.janela));
                 drop(Box::from_raw(self.estado as *mut Estado));
             }
         }
@@ -279,16 +300,20 @@ mod plataforma {
     }
 
     unsafe extern "system" fn procedimento(janela: HWND, mensagem: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        // SAFETY: em `WM_NCCREATE`, `lparam` aponta para a estrutura de criação, cujo parâmetro é
-        // o estado posto por `criar`. Depois disso, o valor guardado na janela é esse estado,
-        // que nunca é liberado enquanto a janela existe.
+        // SAFETY: o estado achado em `ESTADOS` é o posto por `criar_janela` para esta janela, que
+        // nunca é liberado enquanto ela existe.
         unsafe {
             if mensagem == WM_NCCREATE {
-                let criacao = lparam as *const CREATESTRUCTW;
-                SetWindowLongPtrW(janela, GWLP_USERDATA, (*criacao).lpCreateParams as isize);
+                // Só vale o da criação que esta thread está fazendo; outro, mandado de fora
+                // depois, não troca nada nem chega ao Windows com um ponteiro que não é dele.
+                let pendente = EM_CRIACAO.replace(null());
+                if pendente.is_null() {
+                    return 0;
+                }
+                ESTADOS.with_borrow_mut(|estados| estados.push((janela, pendente)));
                 return DefWindowProcW(janela, mensagem, wparam, lparam);
             }
-            let Some(estado) = (GetWindowLongPtrW(janela, GWLP_USERDATA) as *const Estado).as_ref() else {
+            let Some(estado) = estado_de(janela).as_ref() else {
                 return DefWindowProcW(janela, mensagem, wparam, lparam);
             };
             match mensagem {
@@ -365,23 +390,96 @@ mod plataforma {
     /// Se o app já está aberto, passa a ele o pedido desta abertura e devolve `true`: esta não
     /// precisa abrir. Sem pedido, só diz se há outra aberta.
     pub fn pedir_a_instancia_aberta(identidade: &str, pedido: Option<Pedido>) -> bool {
-        let classe = largo(&super::classe(identidade));
-        // SAFETY: o texto termina em zero e vive até o fim da busca; a janela achada só recebe
-        // uma mensagem postada, que não espera resposta.
+        let Some((janela, processo)) = janela_deste_app(identidade) else { return false };
+        let Some(pedido) = pedido else { return true };
+        // SAFETY: a janela achada só recebe uma mensagem postada, que não espera resposta.
         unsafe {
-            let janela = FindWindowW(classe.as_ptr(), null());
-            if janela.is_null() {
-                return false;
-            }
-            let Some(pedido) = pedido else { return true };
             if pedido == Pedido::Mostrar {
                 // Quem a pessoa acabou de abrir pode trazer uma janela para a frente; o app que
                 // estava na bandeja, não. Esta abertura passa a ele esse direito.
-                let mut processo = 0u32;
-                GetWindowThreadProcessId(janela, &mut processo);
                 AllowSetForegroundWindow(processo);
             }
             PostMessageW(janela, WM_DE_OUTRA_ABERTURA, pedido as usize, 0) != 0
+        }
+    }
+
+    /// A janela do ícone do app aberto, e o processo dela. Qualquer programa pode criar uma janela
+    /// com a mesma classe; só vale a de um processo que roda este mesmo executável, com
+    /// integridade igual ou maior que a desta abertura. Sem nenhuma assim, esta abre normalmente.
+    fn janela_deste_app(identidade: &str) -> Option<(HWND, u32)> {
+        let classe = largo(&super::classe(identidade));
+        let mut depois: HWND = null_mut();
+        loop {
+            // SAFETY: o texto termina em zero e vive até o fim da busca; `depois` é nulo ou uma
+            // janela devolvida pela busca anterior.
+            let janela = unsafe { FindWindowExW(null_mut(), depois, classe.as_ptr(), null()) };
+            if janela.is_null() {
+                return None;
+            }
+            let mut processo = 0u32;
+            // SAFETY: `processo` é um destino válido.
+            unsafe { GetWindowThreadProcessId(janela, &mut processo) };
+            if processo != 0 && processo_deste_app(processo) {
+                return Some((janela, processo));
+            }
+            depois = janela;
+        }
+    }
+
+    /// O processo roda este mesmo executável, com integridade igual ou maior que a deste.
+    pub(super) fn processo_deste_app(processo: u32) -> bool {
+        let Ok(este) = std::env::current_exe().and_then(std::fs::canonicalize) else { return false };
+        // SAFETY: o identificador aberto é usado só nas consultas abaixo e fechado antes de sair;
+        // o do processo atual é um pseudo-identificador, que não se fecha.
+        unsafe {
+            let aberto = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, processo);
+            if aberto.is_null() {
+                return false;
+            }
+            let executavel = executavel_de(aberto);
+            let dele = integridade_de(aberto);
+            CloseHandle(aberto);
+            let deste = integridade_de(GetCurrentProcess());
+            let mesmo_executavel =
+                executavel.and_then(|caminho| std::fs::canonicalize(caminho).ok()).is_some_and(|caminho| caminho == este);
+            mesmo_executavel && matches!((dele, deste), (Some(dele), Some(deste)) if dele >= deste)
+        }
+    }
+
+    unsafe fn executavel_de(processo: HANDLE) -> Option<PathBuf> {
+        let mut caminho = vec![0u16; 32_768];
+        let mut tamanho = caminho.len() as u32;
+        // SAFETY: `caminho` tem `tamanho` unidades, e a API escreve no máximo isso.
+        if unsafe { QueryFullProcessImageNameW(processo, PROCESS_NAME_WIN32, caminho.as_mut_ptr(), &mut tamanho) } == 0 {
+            return None;
+        }
+        caminho.truncate(tamanho as usize);
+        Some(PathBuf::from(String::from_utf16_lossy(&caminho)))
+    }
+
+    /// O nível de integridade do processo: o último número do rótulo obrigatório da ficha dele.
+    unsafe fn integridade_de(processo: HANDLE) -> Option<u32> {
+        // SAFETY: a ficha é aberta só para consulta e fechada antes de sair; o rótulo é lido de
+        // um destino do tamanho que a própria API pediu, alinhado para a estrutura.
+        unsafe {
+            let mut ficha: HANDLE = null_mut();
+            if OpenProcessToken(processo, TOKEN_QUERY, &mut ficha) == 0 {
+                return None;
+            }
+            let mut tamanho = 0u32;
+            GetTokenInformation(ficha, TokenIntegrityLevel, null_mut(), 0, &mut tamanho);
+            let mut dados = vec![0u64; (tamanho as usize).div_ceil(8).max(1)];
+            let lido = GetTokenInformation(ficha, TokenIntegrityLevel, dados.as_mut_ptr().cast(), tamanho, &mut tamanho);
+            CloseHandle(ficha);
+            if lido == 0 {
+                return None;
+            }
+            let rotulo = &*(dados.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+            let partes = *GetSidSubAuthorityCount(rotulo.Label.Sid);
+            if partes == 0 {
+                return None;
+            }
+            Some(*GetSidSubAuthority(rotulo.Label.Sid, u32::from(partes) - 1))
         }
     }
 
@@ -489,12 +587,17 @@ mod testes {
     #[test]
     fn outra_abertura_acha_o_app_aberto_e_os_pedidos_chegam_como_eventos() {
         use futures::StreamExt;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WM_NCCREATE};
 
         let identidade = format!("awikabot.teste.{}", std::process::id());
         assert!(!pedir_a_instancia_aberta(&identidade, Some(Pedido::Mostrar)), "nada aberto ainda");
         let (bandeja, mut eventos) = plataforma::criar_janela(&identidade, "awikabot (teste)", None).expect("janela invisível");
         assert!(!bandeja.janela().is_null());
+        // Um `WM_NCCREATE` mandado depois da criação, como outro processo poderia mandar, não troca
+        // o estado da janela nem chega ao Windows com o ponteiro de quem mandou.
+        // SAFETY: a janela é a deste teste; o `lparam` nulo não é lido.
+        let resposta = unsafe { SendMessageW(bandeja.janela(), WM_NCCREATE, 0, 0) };
+        assert_eq!(resposta, 0, "o pedido de fora é recusado");
 
         assert!(pedir_a_instancia_aberta(&identidade, None), "sem pedido, só diz que há outra aberta");
         assert!(pedir_a_instancia_aberta(&identidade, Some(Pedido::Mostrar)));
@@ -511,5 +614,23 @@ mod testes {
         // SAFETY: as mensagens já foram todas despachadas; nenhuma está em andamento.
         unsafe { bandeja.destruir() };
         assert!(!pedir_a_instancia_aberta(&identidade, None), "sem a janela, nada fica para ser achado");
+    }
+
+    /// Só um processo deste mesmo executável, com integridade igual ou maior, conta como o app
+    /// aberto. Outro programa com uma janela da mesma classe não faz esta abertura desistir.
+    #[cfg(windows)]
+    #[test]
+    fn so_um_processo_deste_executavel_conta_como_o_app_aberto() {
+        assert!(plataforma::processo_deste_app(std::process::id()), "este processo roda este executável");
+        let mut outro = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("processo de outro executável");
+        let de_outro = plataforma::processo_deste_app(outro.id());
+        let _ = outro.kill();
+        let _ = outro.wait();
+        assert!(!de_outro, "um processo de outro executável não é o app aberto");
+        assert!(!plataforma::processo_deste_app(0), "nem um processo que não se deixa abrir");
     }
 }
