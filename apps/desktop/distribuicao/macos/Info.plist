@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- O Info.plist do awikabot.app. O empacotar.sh troca @VERSAO@ pela versão do workspace
+     (apps/desktop/Cargo.toml). O identificador é o do app no macOS: as Chaves, os avisos e a
+     notarização ficam presos a ele, e trocá-lo faz quem instalou perder a sessão. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.awikabot.desktop</string>
+  <key>CFBundleName</key>
+  <string>awikabot</string>
+  <key>CFBundleDisplayName</key>
+  <string>awikabot</string>
+  <key>CFBundleExecutable</key>
+  <string>awikabot</string>
+  <key>CFBundleIconFile</key>
+  <string>awikabot</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSAO@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSAO@</string>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>pt-BR</string>
+  <key>CFBundleAllowMixedLocalizations</key>
+  <true/>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.productivity</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSHumanReadableCopyright</key>
+  <string>Licença MIT</string>
+</dict>
+</plist>

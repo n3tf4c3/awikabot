@@ -1,21 +1,21 @@
 #!/bin/bash
 # Prova descartável: o app de desktop numa máquina macOS da CI (ver LEIAME.md).
 #
-#   bash spike/macos-ci/prova.sh <pasta de saída>
+#   bash spike/macos-ci/prova.sh <pasta de saída> <pasta do pacote>
 #
-# Só roda na CI do GitHub: monta um .app de teste na pasta temporária da execução, mexe nas
-# Chaves e sobe um servidor de teste em loopback. Segue até o fim mesmo quando um passo falha,
-# para o relato dizer até onde cada coisa funciona.
+# Só roda na CI do GitHub: instala o pacote do empacotar.sh em /Applications, mexe nas Chaves e
+# sobe um servidor de teste em loopback. Segue até o fim mesmo quando um passo falha, para o
+# relato dizer até onde cada coisa funciona.
 set -u
 if [ "${GITHUB_ACTIONS:-}" != "true" ] || [ "$(uname)" != "Darwin" ]; then
   echo "esta prova so roda numa maquina macOS da CI do GitHub" >&2
   exit 2
 fi
 saida="$1"
+pacote="$2"
 mkdir -p "$saida"
 aqui="$(cd "$(dirname "$0")" && pwd)"
 raiz="$(cd "$aqui/../.." && pwd)"
-exe="$raiz/apps/desktop/target/release/awikabot"
 pacote_do_servidor="$raiz/apps/server/dist/server.mjs"
 endereco="http://127.0.0.1:8790"
 trabalho="$RUNNER_TEMP/awikabot-prova"
@@ -52,29 +52,21 @@ swift "$aqui/permissoes.swift" 2>&1 | tee -a "$relato"
 system_profiler SPDisplaysDataType > "$saida/telas.txt" 2>&1
 capturar 0-tela-antes.png
 
-anota "--- .app de teste, com assinatura ad hoc"
-versao="$(grep -m1 '^version' "$raiz/apps/desktop/Cargo.toml" | cut -d'"' -f2)"
-app="$trabalho/awikabot.app"
-mkdir -p "$app/Contents/MacOS"
-cp "$exe" "$app/Contents/MacOS/awikabot"
-cat > "$app/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleIdentifier</key><string>com.awikabot.desktop</string>
-  <key>CFBundleName</key><string>awikabot</string>
-  <key>CFBundleExecutable</key><string>awikabot</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$versao</string>
-  <key>CFBundleVersion</key><string>$versao</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-PLIST
-codesign --force --sign - "$app" 2>&1 | tee -a "$relato"
-codesign --display --verbose=2 "$app" 2>&1 | grep -E '^(Identifier|Signature|TeamIdentifier|Format)' | tee -a "$relato"
+anota "--- instalar o pacote, como uma pessoa: o app do .dmg para /Applications"
+dmg="$(ls "$pacote"/*.dmg | head -1)"
+anota "dmg: $(basename "$dmg")"
+montado="$trabalho/volume"
+mkdir -p "$montado"
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$montado" "$dmg"
+ls "$montado" | sed 's/^/no dmg: /' | tee -a "$relato"
+app="/Applications/awikabot.app"
+rm -rf "$app"
+cp -R "$montado/awikabot.app" "$app"
+hdiutil detach -quiet "$montado"
+codesign --display --verbose=2 "$app" 2>&1 | grep -E '^(Identifier|Signature|TeamIdentifier|Format|Runtime)' | tee -a "$relato"
+anota "arquiteturas: $(lipo -archs "$app/Contents/MacOS/awikabot")"
+anota "versao no Info.plist: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+anota "Gatekeeper: $(spctl --assess --type execute "$app" 2>&1 | tr '\n' ' ')"
 
 anota "--- servidor de teste, em loopback"
 servidor > "$saida/servidor.log" 2>&1 &

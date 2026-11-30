@@ -2,13 +2,14 @@
 // quadrado escuro de cantos arredondados. A haste da letra termina numa ponta, como a de um balão
 // de conversa. O desenho é descrito por formas, não por imagem, para sair nítido em cada tamanho.
 //
-// Este módulo só desenha e escreve PNG. Quem grava os arquivos são os dois geradores, cada um ao
-// lado do que gera:
+// Este módulo só desenha e escreve PNG. Quem grava os arquivos são os geradores, cada um ao lado
+// do que gera:
 //
-//   apps/desktop/crates/app/recursos/gerar-icone.mjs   o .ico do app de desktop
+//   apps/desktop/crates/app/recursos/gerar-icone.mjs   o .ico do app de desktop no Windows
+//   apps/desktop/distribuicao/macos/gerar-icone.mjs    o .icns do app de desktop no macOS
 //   apps/mobile/assets/gerar-icones.mjs                os PNG do app de celular
 //
-// Sem dependência: só o que o Node traz. Mudou o desenho, rode os dois e versione o que saiu.
+// Sem dependência: só o que o Node traz. Mudou o desenho, rode os três e versione o que saiu.
 import { crc32, deflateSync } from 'node:zlib';
 
 // As cores são as do tema escuro do desktop (`tema.rs`): fundo, borda de controle, destaque e texto forte.

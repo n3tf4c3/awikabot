@@ -887,6 +887,22 @@ Com a 0.1.7 publicada no Windows, o titular escolheu o macOS como próxima frent
    Fica desligado até existir o Team ID: sem a conta da Apple, não há assinatura a conferir nem release do Mac a oferecer.
 7. **Prova visual do Mac na CI**, no formato que o passo 1 permitir: parear, conversar, o cartão de aprovação, a barra de menus e o rascunho de volta.
 
+**Resultado da prova na CI (30/11).** Duas rodadas, numa máquina macOS 26.7 arm64 do GitHub, com o build de release num `.app` com assinatura ad hoc e o servidor de teste em loopback:
+
+| Pergunta | Resposta |
+|---|---|
+| A janela desenha? | Sim. A máquina tem Metal ("Apple Paravirtual device"). Na primeira rodada a janela veio sem nenhum texto: a GPUI do commit fixado só liga o sistema de texto do macOS com o recurso `font-kit` do `gpui_platform`, e sem ele não há texto nem aviso visível. Com o recurso ligado, na segunda rodada, o texto aparece em todas as telas, com acentos. No Windows o recurso não muda nada. |
+| A captura sai? | Sim, sem pedido de permissão: a máquina já dá acessibilidade e gravação de tela ao processo da CI. |
+| O teclado chega ao app? | Sim, por eventos mandados ao processo do app. O app pareou digitando o endereço, Tab, o código e Enter, e o texto digitado na conversa apareceu no campo. |
+| As Chaves guardam a sessão? | Sim, sem pedir senha, com o mesmo build. Entre builds com assinatura ad hoc diferentes, não foi testado. |
+| O aviso do sistema sai? | Não apareceu, com o Finder na frente e o pedido de aprovação chegando. Fica para o passo 3: pode ser o pedido de permissão de avisos, que ninguém vê na CI, ou a assinatura ad hoc. |
+
+Vistos nas capturas: a tela de pareamento, a conversa, o "Respondendo…", o cartão de aprovação com "Aprovar" e "Negar" e o "aguardando aprovação" na lista de bots. Dois ajustes de Mac apareceram:
+- o nome do computador vem como "Computador", porque o app procura `COMPUTERNAME` e `HOSTNAME`, que um app aberto pelo Finder não tem;
+- o menu do app só tem o nome, sem "Sair" nem atalhos. Entra no passo 3.
+
+Com isso, a prova visual do Mac (passo 7) pode rodar na CI, no mesmo formato da do Windows.
+
 **Até a conta da Apple, ficam parados:**
 - a assinatura Developer ID e a notarização;
 - o release público do Mac e o atualizador ligado;
