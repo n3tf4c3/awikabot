@@ -2,9 +2,10 @@
 # trabalho: ele instala e desinstala o app, mexe no cofre de credenciais e desliga a máquina no fim.
 #
 # Confere o instalador como uma pessoa o usaria: instala, abre o app, atualiza por cima com o app
-# aberto, desinstala, e olha o que sobrou. Com a versão anterior na entrada, instala também a
-# dela e atualiza para o pacote. O resultado vai para C:\qa\saida\result.json, que é a única
-# coisa que volta para fora.
+# aberto, pareia com um servidor de teste que roda aqui dentro e confere o rascunho guardado no
+# disco, desinstala, e olha o que sobrou. Com a versão anterior na entrada, instala também a
+# dela e atualiza para o pacote. O resultado vai para C:\qa\saida\result.json, que volta para
+# fora com o log do servidor de teste e duas capturas da janela.
 param(
     # Só para pacote sem assinatura, e só aqui dentro: sem isso o Smart App Control o bloqueia.
     [switch]$DesligarSmartAppControl,
@@ -71,6 +72,10 @@ function EsperarJanela([int]$prazoS = 90) {
 # (bandeja.rs). É por ela que outra abertura do app o acha.
 Add-Type -Namespace QaDoApp -Name Janelas -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string classe, string titulo);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+[DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 function BandejaDoApp { [QaDoApp.Janelas]::FindWindowW("$identidade.bandeja", [NullString]::Value) -ne [IntPtr]::Zero }
 function EsperarAte([scriptblock]$condicao, [int]$prazoS = 30) {
@@ -136,6 +141,126 @@ function IdentidadeDoAtalho {
 function EntradaDeDesinstalacao([string]$raiz) {
     Get-ChildItem "$raiz\Software\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue |
         Where-Object { $_.GetValue('DisplayName') -eq 'awikabot' } | Select-Object -First 1
+}
+
+# O rascunho só existe numa sessão. O app pareia, como uma pessoa faria, com um servidor de teste
+# que roda aqui dentro, só em loopback e com o motor simulado. O Node e o pacote do servidor
+# chegam somente leitura (qa-sandbox.ps1).
+$node = 'C:\qa\node\node.exe'
+$pacoteDoServidor = Join-Path $entrada 'servidor\server.mjs'
+$enderecoDoServidor = 'http://127.0.0.1:8790'
+$ambienteDoServidor = [ordered]@{
+    NODE_ENV           = 'test'
+    AWIKA_HOST         = '127.0.0.1'
+    AWIKA_PORTA        = '8790'
+    AWIKA_PORTA_GANCHO = '8791'
+    AWIKA_DADOS        = (Join-Path $trabalho 'servidor')
+    AWIKA_MOTOR        = 'simulado'
+    AWIKA_AVISO_PUSH   = 'desligado'
+}
+$rascunhosNoDisco = Join-Path $pastaDeDados 'rascunhos.bin'
+# A entropia com que o app cifra os rascunhos para a conta (protecao_de_dados.rs).
+$entropiaDosRascunhos = [Text.Encoding]::ASCII.GetBytes('awikabot.desktop.rascunhos')
+Add-Type -AssemblyName System.Security, System.Drawing
+$script:servidor = $null
+
+# As variáveis do servidor valem só para o que ele roda: o app, aberto depois, não as herda.
+function ComAmbienteDoServidor([scriptblock]$bloco) {
+    foreach ($nome in $ambienteDoServidor.Keys) { Set-Item "env:$nome" $ambienteDoServidor[$nome] }
+    try { & $bloco } finally { foreach ($nome in $ambienteDoServidor.Keys) { Remove-Item "env:$nome" -ErrorAction SilentlyContinue } }
+}
+function SubirServidor {
+    New-Item -ItemType Directory -Force $ambienteDoServidor.AWIKA_DADOS | Out-Null
+    $script:servidor = ComAmbienteDoServidor {
+        Start-Process -FilePath $node -ArgumentList "`"$pacoteDoServidor`"" -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $saida 'servidor.log') -RedirectStandardError (Join-Path $saida 'servidor-erros.log')
+    }
+    $noAr = EsperarAte { try { (Invoke-WebRequest -UseBasicParsing "$enderecoDoServidor/healthz" -TimeoutSec 2).StatusCode -eq 200 } catch { $false } } 40
+    if (-not $noAr) { 'o servidor de teste nao respondeu' }
+}
+function PararServidor {
+    if ($script:servidor -and -not $script:servidor.HasExited) { $script:servidor.Kill(); [void]$script:servidor.WaitForExit(5000) }
+}
+function ComandoDoServidor([string[]]$argumentos) { ComAmbienteDoServidor { & $node $pacoteDoServidor @argumentos } }
+function CodigoDePareamento { ((ComandoDoServidor @('parear')) -join ' ') -replace '.*?([A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}).*', '$1' }
+function AparelhosAtivos { @((ComandoDoServidor @('dispositivos')) -match '  ativo  ').Count }
+# Um pedido ao servidor de teste como outro aparelho faria. O corpo vai em UTF-8.
+function PedirAoServidor([string]$caminho, $corpo, [string]$token) {
+    $cabecalhos = @{ accept = 'application/json' }
+    if ($token) { $cabecalhos.authorization = "Bearer $token" }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($corpo | ConvertTo-Json -Compress))
+    Invoke-RestMethod -Method Post -Uri "$enderecoDoServidor$caminho" -Headers $cabecalhos -ContentType 'application/json' -Body $bytes -TimeoutSec 10
+}
+
+# As teclas e os cliques vão por mensagem direto para a janela do app, como na prova visual
+# (scripts/desktop-prova-visual.ps1), contados para a janela no tamanho em que o app abre.
+function JanelaDoApp {
+    $comJanela = ProcessosDoApp | Where-Object { $_.Refresh(); $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+    if ($comJanela) { $comJanela.MainWindowHandle } else { [IntPtr]::Zero }
+}
+function Digitar([string]$texto) {
+    $janela = JanelaDoApp
+    foreach ($letra in $texto.ToCharArray()) {
+        [void][QaDoApp.Janelas]::PostMessageW($janela, 0x0102, [IntPtr][int]$letra, [IntPtr]1)
+        Start-Sleep -Milliseconds 15
+    }
+    Start-Sleep -Milliseconds 300
+}
+function Tecla([int]$codigoDaTecla) {
+    $janela = JanelaDoApp
+    [void][QaDoApp.Janelas]::PostMessageW($janela, 0x0100, [IntPtr]$codigoDaTecla, [IntPtr]1)
+    [void][QaDoApp.Janelas]::PostMessageW($janela, 0x0101, [IntPtr]$codigoDaTecla, [IntPtr]0xC0000001)
+    Start-Sleep -Milliseconds 120
+}
+function Clicar([int]$x, [int]$y) {
+    $janela = JanelaDoApp
+    $onde = [IntPtr](($y -shl 16) -bor $x)
+    [void][QaDoApp.Janelas]::PostMessageW($janela, 0x0200, [IntPtr]0, $onde)
+    [void][QaDoApp.Janelas]::PostMessageW($janela, 0x0201, [IntPtr]1, $onde)
+    [void][QaDoApp.Janelas]::PostMessageW($janela, 0x0202, [IntPtr]0, $onde)
+    Start-Sleep -Milliseconds 400
+}
+# Uma captura da janela do app, para quem olha a rodada depois. Melhor esforço: não reprova nada.
+function Capturar([string]$nome) {
+    try {
+        $janela = JanelaDoApp
+        $retangulo = New-Object QaDoApp.Janelas+RECT
+        [void][QaDoApp.Janelas]::GetClientRect($janela, [ref]$retangulo)
+        if ($retangulo.Right -le 0 -or $retangulo.Bottom -le 0) { return }
+        $imagem = New-Object System.Drawing.Bitmap $retangulo.Right, $retangulo.Bottom
+        $desenho = [System.Drawing.Graphics]::FromImage($imagem)
+        $hdc = $desenho.GetHdc()
+        [void][QaDoApp.Janelas]::PrintWindow($janela, $hdc, 3)
+        $desenho.ReleaseHdc($hdc); $desenho.Dispose()
+        $imagem.Save((Join-Path $saida $nome), [System.Drawing.Imaging.ImageFormat]::Png); $imagem.Dispose()
+    } catch { }
+}
+# O arquivo de rascunhos lido sem travar a troca que o app faz dele (gravar um novo e renomear).
+function BytesDosRascunhos {
+    $fluxo = [IO.File]::Open($rascunhosNoDisco, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    try {
+        $memoria = New-Object IO.MemoryStream
+        $fluxo.CopyTo($memoria)
+        return , $memoria.ToArray()
+    } finally { $fluxo.Dispose() }
+}
+function RascunhosDecifrados {
+    $escopo = [Security.Cryptography.DataProtectionScope]::CurrentUser
+    $claro = [Security.Cryptography.ProtectedData]::Unprotect((BytesDosRascunhos), $entropiaDosRascunhos, $escopo)
+    return [Text.Encoding]::UTF8.GetString($claro) | ConvertFrom-Json
+}
+function RascunhoNoDisco([string]$botId) {
+    if (-not (Test-Path $rascunhosNoDisco)) { return $null }
+    try {
+        $propriedade = (RascunhosDecifrados).rascunhos.PSObject.Properties[$botId]
+        if ($propriedade) { [string]$propriedade.Value }
+    } catch { $null }
+}
+# O texto aparece no arquivo como está, em UTF-8 ou em UTF-16, em qualquer alinhamento.
+function LegivelNoArquivo([string]$texto) {
+    $bytes = BytesDosRascunhos
+    $leituras = @([Text.Encoding]::UTF8.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes))
+    if ($bytes.Length -gt 1) { $leituras += [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1) }
+    return [bool]($leituras | Where-Object { $_.Contains($texto) })
 }
 
 $estadoDoSac = $null
@@ -260,6 +385,76 @@ try {
         SairDoApp
     }
 
+    # --- Rascunhos guardados no disco -------------------------------------------------
+    # O texto digitado na conversa vai cifrado para o disco, preso à sessão, volta ao campo
+    # quando o app abre de novo e some com o "Desparear" (guarda_de_rascunhos.rs).
+    $campoDeMensagem = @(820, 653)   # no pé da conversa, à esquerda do "Enviar"
+    $desparear = @(119, 653)         # no pé da lateral
+    $marca = 'rascunho-do-qa'
+    # Os acentos vão por código, para não depender de como o PowerShell lê este arquivo.
+    $primeiroTexto = "$marca com acentua$([char]0xE7)$([char]0xE3)o"
+    $segundoTexto = ' e mais'
+    $terceiroTexto = ' de volta'
+    $deFora = $null
+    $botDoQa = $null
+    Conferir 'o servidor de teste sobe aqui dentro, so em loopback, com um bot' {
+        $falha = SubirServidor
+        if ($falha) { return $falha }
+        # Outro aparelho cria o bot da conversa.
+        $script:deFora = PedirAoServidor '/v1/parear' @{ codigo = (CodigoDePareamento); nome = 'Outro aparelho do QA' } $null
+        $script:botDoQa = (PedirAoServidor '/v1/bots' @{ nome = 'Rascunho' } $script:deFora.token).id
+        if (-not $script:botDoQa) { 'o servidor de teste nao criou o bot' }
+    }
+    Conferir 'o app pareia com o servidor de teste pela tela de pareamento' {
+        Start-Process -FilePath $exeDoApp
+        if (-not (EsperarJanela)) { return 'a janela nao apareceu' }
+        Start-Sleep -Seconds 2
+        Digitar $enderecoDoServidor
+        Tecla 0x09                   # Tab, do endereço ao código
+        Digitar (CodigoDePareamento)
+        Tecla 0x0D                   # Enter
+        if (-not (EsperarAte { NoCofre } 20)) { return 'a sessao nao foi para o cofre' }
+        if ((AparelhosAtivos) -ne 2) { 'o servidor de teste nao tem os dois aparelhos ativos' }
+    }
+    Conferir 'o texto digitado na conversa vai cifrado para o disco, preso a sessao' {
+        Start-Sleep -Seconds 2       # a lista de bots chega, e o único bot fica escolhido
+        Clicar $campoDeMensagem[0] $campoDeMensagem[1]
+        Digitar $primeiroTexto
+        if (-not (EsperarAte { (RascunhoNoDisco $botDoQa) -eq $primeiroTexto } 15)) { return "no disco: '$(RascunhoNoDisco $botDoQa)'" }
+        if (LegivelNoArquivo $marca) { return 'o texto do rascunho esta legivel no arquivo' }
+        $conteudo = RascunhosDecifrados
+        if ($conteudo.servidor -ne $enderecoDoServidor) { return "servidor no arquivo: $($conteudo.servidor)" }
+        if (-not $conteudo.dispositivo -or $conteudo.dispositivo -eq $deFora.dispositivo.id) { 'o arquivo nao esta preso ao aparelho do app' }
+    }
+    Conferir 'sair logo depois de digitar guarda o ultimo texto' {
+        Digitar $segundoTexto
+        $falha = SairDoApp
+        if ($falha) { return $falha }
+        $guardado = RascunhoNoDisco $botDoQa
+        if ($guardado -ne "$primeiroTexto$segundoTexto") { "no disco: '$guardado'" }
+    }
+    Conferir 'aberto de novo, o app poe o rascunho de volta no campo' {
+        Start-Process -FilePath $exeDoApp
+        if (-not (EsperarJanela)) { return 'a janela nao apareceu' }
+        Start-Sleep -Seconds 4
+        Capturar 'rascunho-de-volta.png'
+        # O que se digita agora só fica depois do rascunho se ele voltou ao campo.
+        Clicar $campoDeMensagem[0] $campoDeMensagem[1]
+        Digitar $terceiroTexto
+        $esperado = "$primeiroTexto$segundoTexto$terceiroTexto"
+        if (-not (EsperarAte { (RascunhoNoDisco $botDoQa) -eq $esperado } 15)) { "no disco: '$(RascunhoNoDisco $botDoQa)'" }
+    }
+    Conferir 'desparear apaga o rascunho do disco, esvazia o cofre e revoga o aparelho' {
+        Clicar $desparear[0] $desparear[1]
+        if (-not (EsperarAte { -not (Test-Path $rascunhosNoDisco) } 15)) { return 'o arquivo de rascunhos continua no disco' }
+        if (-not (EsperarAte { -not (NoCofre) } 10)) { return 'a sessao continua no cofre' }
+        Start-Sleep -Seconds 1
+        Capturar 'rascunho-depois-de-desparear.png'
+        if ((AparelhosAtivos) -ne 1) { 'o aparelho do app continua ativo no servidor de teste' }
+    }
+    Conferir 'depois de desparear, o app sai pelo Sair do icone' { SairDoApp }
+    PararServidor
+
     # --- Desinstalar --------------------------------------------------------------
     # Como se o app tivesse sido usado: um item no cofre, o registro que o primeiro aviso grava e
     # o "Abrir com o Windows" ligado, com a linha que o app grava.
@@ -371,6 +566,7 @@ try {
 } catch {
     Registrar 'roteiro' $false "$_"
 } finally {
+    try { PararServidor } catch { }
     $eventos = @()
     if (-not $aprovado) {
         # O que o Windows registrou ajuda a entender um bloqueio ou uma queda do app.

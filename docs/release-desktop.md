@@ -12,7 +12,7 @@ As etapas 3, 4 e 5 gravam cada uma um arquivo na pasta de evidências do commit,
 
 - A versão está em `[workspace.package]`, em `apps/desktop/Cargo.toml`. Subir a versão é um commit na `main`, por PR, antes de tudo. O atualizador só oferece versão maior que a instalada.
 - A pasta não tem mudança sem commit e está na `main` atualizada.
-- O Inno Setup, na versão fixada em `apps/desktop/distribuicao/windows/comum.ps1` (`$script:VersaoDoInnoSetup`), o Node e o `signtool` do Windows SDK estão instalados, e o Windows Sandbox está habilitado. Com outra versão do Inno Setup, o `empacotar.ps1` monta o instalador e para antes de assiná-lo.
+- O Inno Setup, na versão fixada em `apps/desktop/distribuicao/windows/comum.ps1` (`$script:VersaoDoInnoSetup`), o Node e o `signtool` do Windows SDK estão instalados, e o Windows Sandbox está habilitado. Com outra versão do Inno Setup, o `empacotar.ps1` monta o instalador e para antes de assiná-lo. O Node é o da versão do `.nvmrc`: o QA o leva ao Sandbox para rodar lá o servidor de teste.
 
 ## 1. Conferências do candidato
 
@@ -59,7 +59,18 @@ powershell -ExecutionPolicy Bypass -File apps/desktop/distribuicao/windows/qa-sa
 
 A primeira rodada é sem rede. A segunda marca o instalador como baixado da Internet e liga a rede, para o Windows consultar a reputação do arquivo, como aconteceria com quem baixa pelo navegador. Com pacote assinado, o Smart App Control fica ligado nas duas.
 
-O roteiro instala e abre o app. Confere a bandeja: fechar a janela deixa o app só com o ícone, e abri-lo de novo mostra a janela dele, sem um segundo app. Atualiza por cima com o app só na bandeja, conferindo que o instalador o fecha e que o app reaberto esvaziou a pasta do atualizador que o aberto segurava. Sai pelo pedido de sair, o mesmo do "Sair" do ícone, e abre o app como o Windows o abre na entrada da sessão, só na bandeja. Depois desinstala e confere que não sobrou arquivo, atalho, registro, "Abrir com o Windows", pasta de dados, credencial no cofre nem processo. Cada rodada grava uma `evidencia.json` com o SHA-256 do instalador testado, em `apps/desktop/target/distribuicao/qa-sandbox/<data>`, e deixa uma cópia na pasta de evidências do commit: `qa-sandbox-sem-rede.json` ou `qa-sandbox-com-rede.json`. Vale a rodada mais recente de cada tipo, aprovada ou não: a cópia é marcada como em andamento antes de o Sandbox abrir, e uma rodada que estoura o prazo a deixa assim.
+O roteiro instala e abre o app. Confere a bandeja: fechar a janela deixa o app só com o ícone, e abri-lo de novo mostra a janela dele, sem um segundo app. Atualiza por cima com o app só na bandeja, conferindo que o instalador o fecha e que o app reaberto esvaziou a pasta do atualizador que o aberto segurava. Sai pelo pedido de sair, o mesmo do "Sair" do ícone, e abre o app como o Windows o abre na entrada da sessão, só na bandeja.
+
+Depois confere os rascunhos guardados no disco, que só existem numa sessão. Sobe lá dentro um servidor de teste, só em loopback e com o motor simulado, com o pacote `apps/server/dist/server.mjs` e o Node deste computador, os dois somente leitura: rodar `pnpm server:build` antes. O app pareia com ele pela tela de pareamento, digitando o endereço e o código, e o roteiro digita um texto na conversa. Confere:
+
+- que o texto vai para `rascunhos.bin`, ilegível no arquivo, e que a cifra da conta o devolve inteiro, preso ao servidor e ao aparelho do app;
+- que sair logo depois de digitar mais um trecho guarda o texto todo;
+- que o app aberto de novo põe o rascunho de volta no campo: o que se digita então tem de ficar depois dele;
+- que o "Desparear" apaga o arquivo, esvazia o cofre e revoga o aparelho no servidor.
+
+As teclas e os cliques vão por mensagem à janela, com as coordenadas da janela de 980x680 da prova visual: mudou a conversa ou a lateral, confira-as. O log do servidor e duas capturas da janela, com o rascunho de volta e depois de desparear, voltam na pasta de saída da rodada.
+
+Por fim desinstala e confere que não sobrou arquivo, atalho, registro, "Abrir com o Windows", pasta de dados, credencial no cofre nem processo. Cada rodada grava uma `evidencia.json` com o SHA-256 do instalador testado, em `apps/desktop/target/distribuicao/qa-sandbox/<data>`, e deixa uma cópia na pasta de evidências do commit: `qa-sandbox-sem-rede.json` ou `qa-sandbox-com-rede.json`. Vale a rodada mais recente de cada tipo, aprovada ou não: a cópia é marcada como em andamento antes de o Sandbox abrir, e uma rodada que estoura o prazo a deixa assim.
 
 A partir da segunda versão, as duas rodadas levam também `-Anterior <pasta>`, com o instalador e o manifesto da versão que está publicada: a pasta do pacote dela, se ainda estiver neste computador, ou os dois arquivos baixados do release. Depois do roteiro comum, o QA instala a versão anterior, abre o app e atualiza para o pacote como o atualizador faz. Confere que a versão mudou no executável e no registro, que as preferências da pessoa ficaram, que o app novo esvaziou a pasta do atualizador e que a desinstalação não deixa nada. A evidência registra de que versão a rodada partiu e o SHA-256 do instalador dela.
 
