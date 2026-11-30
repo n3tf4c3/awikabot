@@ -756,6 +756,17 @@ Em 30/11 o titular pôs o desktop na frente do celular e escolheu começar pela 
 | App de desenvolvimento neste PC, conferido de fora | 17 de 17: o ícone existe; fechar esconde a janela e mantém o processo; abrir de novo mostra a mesma janela, sem segundo app; `--sair` encerra e responde 1 sem app aberto; `--na-bandeja` abre sem janela, uma segunda abertura assim não mostra nada, e o atalho mostra a janela que nunca apareceu, no tamanho pedido. Sem script versionado. |
 | Sandbox, pacote 0.1.6 sem assinatura, partindo da 0.1.5 publicada, sem rede | 35 de 35 passos. Com o app só na bandeja, o instalador o fecha, troca e reabre; o app sai pelo pedido de sair e tira o ícone; aberto como pelo Windows, fica só na bandeja; o desinstalador tira o "Abrir com o Windows". A 0.1.5, que segura a trava da pasta de pacotes, atualizou para a 0.1.6, e o app novo esvaziou a pasta. |
 
+O gate de segurança da 0.1.6, emitido sobre `b4a0a8f`, saiu aprovado: 29 PASS, 0 PARCIAL, 0 FALHA e 23 N-A, sem achado novo. Deixou três observações sobre a bandeja, corrigidas antes de assinar:
+
+- **23, baixa.** A segunda abertura cedia a vez a qualquer janela com a classe do ícone. Um programa qualquer na sessão, mesmo com integridade baixa, fazia o app sair em silêncio ao ser aberto. Agora só vale a janela de um processo deste mesmo executável, com integridade igual ou maior (`processo_deste_app`), e a busca passa pelas janelas falsas até achar a de verdade.
+- **24, informativa.** O estado da janela do ícone ficava guardado na própria janela, e um `WM_NCCREATE` mandado depois podia trocá-lo. Agora o estado mora numa tabela da thread, e um `WM_NCCREATE` fora da criação é recusado sem chegar ao Windows.
+- **25, informativa.** O QA passou a conferir que a instalação e as duas atualizações não ligam o "Abrir com o Windows".
+
+| Verificação dos consertos | Resultado |
+|---|---|
+| Desktop no Windows (rustfmt, clippy e testes) | Passa. Testes novos: um processo de outro executável não conta como o app aberto, e o `WM_NCCREATE` mandado depois da criação é recusado sem mudar nada. |
+| App de desenvolvimento, conferido de fora, com uma janela falsa da classe do ícone criada por outro executável | 10 de 10. Com a falsa, o app abre normalmente, o `--sair` não a toma pelo app, e a segunda abertura acha o app de verdade e mostra a janela dele. |
+
 Não coberto: o menu do ícone visto por uma pessoa, com os textos, a marca e os cliques; o ícone de volta depois de o Explorer reiniciar; o "Abrir com o Windows" ligado pelo menu e o app aberto de verdade na entrada de uma sessão; um controle negativo do QA, com um pacote sem bandeja; o pacote assinado e o Smart App Control ligado. O Sandbox prova o Windows 11.
 
 ### Decisões que são do titular

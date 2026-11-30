@@ -188,6 +188,8 @@ try {
         if (EntradaDeDesinstalacao 'HKLM:') { return 'ha entrada de desinstalacao no registro da maquina' }
         if ((EntradaDeDesinstalacao 'HKCU:').GetValue('DisplayVersion') -ne $manifesto.versao) { 'a versao no registro nao e a do manifesto' }
     }
+    # O "Abrir com o Windows" é do app, a pedido da pessoa: o instalador nunca o liga.
+    Conferir 'a instalacao nao liga o Abrir com o Windows' { if (InicializacaoDoApp) { 'a instalacao gravou o app na inicializacao do Windows' } }
 
     # --- Abrir ------------------------------------------------------------------
     Conferir 'o app abre a janela' {
@@ -242,6 +244,7 @@ try {
         if (-not $pacoteDeixado) { return 'nenhum pacote foi deixado na pasta' }
         if (-not (EsperarPacoteApagado $pacoteDeixado)) { 'o pacote deixado antes da atualizacao continua na pasta' }
     }
+    Conferir 'a atualizacao nao liga o Abrir com o Windows' { if (InicializacaoDoApp) { 'a atualizacao gravou o app na inicializacao do Windows' } }
     Conferir 'o app sai pelo Sair do icone, e o icone sai da bandeja' {
         $falha = SairDoApp
         if ($falha) { return $falha }
@@ -339,7 +342,8 @@ try {
             if ($versao -ne $manifesto.versao) { return "versao instalada: $versao" }
             $registrada = (EntradaDeDesinstalacao 'HKCU:').GetValue('DisplayVersion')
             if ($registrada -ne $manifesto.versao) { return "versao no registro: $registrada" }
-            if (@(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -eq 'awikabot' }).Count -ne 1) { 'ha mais de uma entrada de desinstalacao do app' }
+            if (@(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object { $_.GetValue('DisplayName') -eq 'awikabot' }).Count -ne 1) { return 'ha mais de uma entrada de desinstalacao do app' }
+            if (InicializacaoDoApp) { 'a atualizacao gravou o app na inicializacao do Windows' }
         }
         Conferir 'depois de atualizar, as preferencias continuam as da pessoa' {
             if (-not (Test-Path $preferencias)) { return 'o arquivo de preferencias sumiu' }
