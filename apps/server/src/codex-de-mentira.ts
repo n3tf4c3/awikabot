@@ -22,6 +22,9 @@
 // Um turno com `outputSchema` é o do juiz e não segue roteiro: responde CODEX_DE_MENTIRA_RESPOSTA
 // (ver `julgar`).
 //
+// Com CODEX_DE_MENTIRA_DEMORA_NA_PARTIDA_MS, a resposta ao `initialize` espera esse tempo, como um
+// processo lento para subir numa máquina carregada: o turno começa depois disso.
+//
 // Cada mensagem recebida vai, uma por linha, para o arquivo em CODEX_DE_MENTIRA_REGISTRO.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, writeSync } from 'node:fs';
@@ -41,6 +44,10 @@ const esperando = new Map<number, (resposta: Mensagem) => void>();
 let thread = '';
 let turno = '';
 let interrompido = false;
+let aoInterromper: () => void = () => {};
+const interrupcao = new Promise<void>((ok) => {
+  aoInterromper = ok;
+});
 const relogios: NodeJS.Timeout[] = [];
 
 function pedirAoCliente(method: string, params: Record<string, unknown>): Promise<Mensagem> {
@@ -190,7 +197,9 @@ async function rodarTurno(texto: string): Promise<void> {
 
 /**
  * Turno com `outputSchema`, o do juiz: a resposta final é o texto da última mensagem. Com
- * CODEX_DE_MENTIRA_JUIZ_TENTA=comando, tenta antes um comando, que pede aprovação.
+ * CODEX_DE_MENTIRA_JUIZ_TENTA=comando, tenta antes um comando, que pede aprovação. A resposta sai
+ * depois de CODEX_DE_MENTIRA_ATRASO_MS; uma interrupção nessa espera fecha o turno como
+ * interrompido na hora, como o Codex.
  */
 async function julgar(): Promise<void> {
   if (process.env.CODEX_DE_MENTIRA_JUIZ_TENTA === 'comando') {
@@ -203,7 +212,7 @@ async function julgar(): Promise<void> {
     });
   }
   await falar('Vou responder no formato pedido.', 'msg-comentario');
-  await depois(Number(process.env.CODEX_DE_MENTIRA_ATRASO_MS ?? 0));
+  await Promise.race([depois(Number(process.env.CODEX_DE_MENTIRA_ATRASO_MS ?? 0)), interrupcao]);
   if (interrompido) {
     terminarTurno('interrupted');
     return;
@@ -224,7 +233,9 @@ function tratar(mensagem: Mensagem): void {
   const params = mensagem.params ?? {};
   switch (mensagem.method) {
     case 'initialize':
-      escrever({ id: mensagem.id, result: { userAgent: 'codex-de-mentira/0.172.0' } });
+      void depois(Number(process.env.CODEX_DE_MENTIRA_DEMORA_NA_PARTIDA_MS ?? 0)).then(() =>
+        escrever({ id: mensagem.id, result: { userAgent: 'codex-de-mentira/0.172.0' } }),
+      );
       return;
     case 'thread/start':
       thread = `thread-${process.pid}`;
@@ -249,6 +260,7 @@ function tratar(mensagem: Mensagem): void {
     }
     case 'turn/interrupt':
       interrompido = true;
+      aoInterromper();
       escrever({ id: mensagem.id, result: {} });
       return;
     default:

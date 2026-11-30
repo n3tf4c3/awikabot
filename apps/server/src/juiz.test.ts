@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { GestorDeAprovacoes } from './aprovacoes';
-import { EsquemaPergunta, esquemaDaResposta, subirEscada, type PerguntaEntrada } from './decisao';
+import { EsquemaPergunta, esquemaDaResposta, subirEscada, type Decisor, type PerguntaEntrada } from './decisao';
 import { criarAppDoGancho, Ganchos } from './gancho';
 import { criarJuiz, INSTRUCOES_DO_JUIZ, textoDaPergunta } from './juiz';
 import type { Motor, PedidoMotor } from './motor';
@@ -90,16 +90,30 @@ function juizNoClaude(extras: Record<string, string> = {}, opcoes: { semGancho?:
 function juizNoCodex(extras: Record<string, string> = {}, opcoes: { prazoMs?: number } = {}) {
   rodada += 1;
   const registro = path.join(raiz, `codex-${rodada}.jsonl`);
-  const motor = criarMotorCodex({
+  const codex = criarMotorCodex({
     binario: process.execPath,
     prefixo: [CODEX],
     ambiente: ambiente({ CODEX_DE_MENTIRA_REGISTRO: registro, ...extras }),
     configuracaoGerenciada: false,
     prazoDaParadaMs: 1000,
   });
+  // O primeiro trecho de texto só chega ao driver depois de o turno começar: dali em diante, há um
+  // turno para interromper.
+  let avisarQueFalou: () => void = () => {};
+  const falou = new Promise<void>((ok) => {
+    avisarQueFalou = ok;
+  });
+  const motor: Motor = (pedido) =>
+    codex({
+      ...pedido,
+      aoTexto: (trecho) => {
+        avisarQueFalou();
+        pedido.aoTexto(trecho);
+      },
+    });
   const juiz = criarJuiz({ motor, motorId: 'codex', modelo: null, esforco: 'low', pasta, gancho: { ganchos, comando: 'nao-usado', porta }, prazoMs: opcoes.prazoMs });
   const recebido = (metodo: string) => lerJson(registro).find((linha) => linha.method === metodo)?.params as Record<string, unknown> | undefined;
-  return { juiz, recebido, registro: () => lerJson(registro) };
+  return { juiz, recebido, registro: () => lerJson(registro), falou };
 }
 
 describe('o texto do turno do juiz', () => {
@@ -196,13 +210,39 @@ describe('o juiz no Codex', () => {
     expect(await subirEscada([juiz], AFIRMACAO)).toEqual({ quem: 'pessoa', tentativas: [{ decisor: 'juiz:codex', razao: 'ilegivel' }] });
   });
 
-  it('a resposta atrasada sobe um degrau, e o turno é interrompido', async () => {
-    const { juiz, recebido } = juizNoCodex({ CODEX_DE_MENTIRA_ATRASO_MS: '600' }, { prazoMs: 200 });
-    expect(await subirEscada([juiz], AFIRMACAO)).toEqual({ quem: 'pessoa', tentativas: [{ decisor: 'juiz:codex', razao: 'atrasada' }] });
-    // O turno continua até a parada chegar ao Codex; espera o processo sair para ler o registro.
-    await new Promise((ok) => setTimeout(ok, 1500));
-    expect(recebido('turn/interrupt')).toBeDefined();
-  });
+  // O prazo da escada corre desde a pergunta, e numa máquina carregada o Codex pode nem ter começado
+  // o turno quando ele vence: aí o driver encerra o processo, porque não há turno para interromper.
+  // Para provar a interrupção, a parada só segue para o juiz depois do prazo e do primeiro trecho do
+  // turno, e o registro é lido depois de o turno do juiz terminar, não depois de um tempo fixo. O
+  // limite do teste só serve para pegar um travamento.
+  it.each<[string, Record<string, string>]>([
+    ['com o Codex pronto na hora', {}],
+    ['com o Codex mais lento para subir do que o prazo do juiz', { CODEX_DE_MENTIRA_DEMORA_NA_PARTIDA_MS: '600' }],
+  ])(
+    'a resposta atrasada sobe um degrau, e o turno começado é interrompido, %s',
+    async (_caso, extras) => {
+      const { juiz, recebido, falou } = juizNoCodex({ CODEX_DE_MENTIRA_ATRASO_MS: '30000', ...extras }, { prazoMs: 200 });
+      let turnoDoJuiz: Promise<string> = Promise.resolve('o juiz não foi chamado');
+      const juizSincronizado: Decisor = {
+        id: juiz.id,
+        prazoMs: juiz.prazoMs,
+        decidir: (pergunta, sinal) => {
+          const parada = new AbortController();
+          sinal.addEventListener('abort', () => void falou.then(() => parada.abort()), { once: true });
+          const decisao = juiz.decidir(pergunta, parada.signal);
+          turnoDoJuiz = decisao.then(
+            () => 'o turno do juiz terminou completo',
+            (erro: unknown) => (erro instanceof Error ? erro.message : String(erro)),
+          );
+          return decisao;
+        },
+      };
+      expect(await subirEscada([juizSincronizado], AFIRMACAO)).toEqual({ quem: 'pessoa', tentativas: [{ decisor: 'juiz:codex', razao: 'atrasada' }] });
+      expect(await turnoDoJuiz).toBe('o turno do juiz terminou como parada');
+      expect(recebido('turn/interrupt')).toBeDefined();
+    },
+    30_000,
+  );
 });
 
 describe('o juiz e o motor', () => {
