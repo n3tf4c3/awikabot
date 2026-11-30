@@ -8,4 +8,4 @@ Quem já tem o app instalado recebe o aviso da versão nova pelo próprio app, q
 | SHA-256 | `{sha256}` |
 | Commit | `{commit}` |
 
-O instalador e o executável são assinados. A instalação é só para o usuário, sem administrador, e não mexe em PATH, inicialização do Windows, firewall nem serviços.
+O instalador e o executável são assinados. A instalação é só para o usuário, sem administrador, e não mexe em PATH, firewall nem serviços. O instalador também não põe o app na inicialização do Windows: quem grava isso é o próprio app, se você ligar "Abrir com o Windows" no menu do ícone da bandeja, e a desinstalação tira.
