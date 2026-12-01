@@ -885,7 +885,7 @@ Com a 0.1.7 publicada no Windows, o titular escolheu o macOS como próxima frent
    - testes com dublês.
 
    Fica desligado até existir o Team ID: sem a conta da Apple, não há assinatura a conferir nem release do Mac a oferecer. O pacote saiu a imagem de disco, assinada, e a versão entrou no próprio requisito (ver o resultado).
-7. **Prova visual do Mac na CI**, no formato que o passo 1 permitir: parear, conversar, o cartão de aprovação, a barra de menus e o rascunho de volta.
+7. **Prova visual do Mac na CI**, no formato que o passo 1 permitir: parear, conversar, o cartão de aprovação, a barra de menus e o rascunho de volta. Saiu no formato da prova do Windows (ver o resultado).
 
 **Resultado da prova na CI (30/11).** Duas rodadas, numa máquina macOS 26.7 arm64 do GitHub, com o build de release num `.app` com assinatura ad hoc e o servidor de teste em loopback:
 
@@ -979,6 +979,39 @@ Os testes do Mac montam, na hora, apps e imagens com a assinatura ad hoc e uma r
 | Pacote na CI | O `.dmg` saiu assinado e conferido (12 MB). |
 
 Não visto: a troca do app em uso e a reabertura num app instalado, e a regra com um certificado Developer ID de verdade. As duas coisas pedem a conta da Apple.
+
+**Resultado da prova visual (passo 7, 01/12).** A prova do macOS saiu de `spike/macos-ci` para `scripts/macos/prova-visual.sh` e percorre, no app instalado do `.dmg`, o que a prova do Windows percorre:
+- **Pareamento e bots.** O app pareia pelo teclado e cria um bot pelo formulário.
+- **Cartão de aprovação.** Um pedido é aprovado e outro negado, os dois pelo teclado, com a borda de foco à vista.
+- **Resposta parada.** Uma mensagem longa é colada no campo, e a resposta é parada pelo botão.
+- **Conversa longa.** As mensagens anteriores são carregadas, e o botão de descer avisa de mensagem nova sem puxar a leitura para o fim.
+- **Temas.** O escuro e o claro, pela aparência do sistema.
+- **Desparear com o servidor fora do ar.** O aviso na tela de pareamento, e o "Tentar de novo" depois de o servidor voltar.
+
+Continuam lá a barra de menus, o "Abrir ao entrar no Mac" e o rascunho cifrado.
+
+Como a prova funciona:
+- **Cliques.** Os cliques e a roda vão pelo mouse do sistema (`clique.swift`), nas coordenadas da prova do Windows. O que fica preso embaixo conta do pé da janela, e um clique que cairia fora dela não sai.
+- **Conferências.** As que não dependem de olhar a tela reprovam a prova: a sessão nas Chaves, os pedidos pendentes e os aparelhos ativos no servidor, o servidor fora do ar e o rascunho.
+
+| Rodada | O que se viu |
+|---|---|
+| 1ª | Na tela de 1024 por 768 da CI, o Dock encolheu a janela e ficou sob os cliques do pé dela: o "Parar" abriu a Lixeira, e o clique no campo abriu o app TV, que cobriu o resto. O app abriu no tema claro com a preferência do sistema gravada como escura. Duas conferências reprovaram. |
+| 2ª | Com o Dock escondido, a janela abriu no tamanho certo (680 pontos de conteúdo e 33 de barra), e o tema escuro veio pelo System Events. Todas as conferências passaram, mas as capturas mostraram que o despareamento "sem servidor" acontecia com o servidor no ar: a prova matava uma cópia do shell, e não o servidor. |
+| 3ª | O servidor sai do ar de verdade, e a prova confere isso. As capturas mostram o aviso "O servidor não confirmou a saída deste computador" com o "Tentar de novo", e depois do clique o aviso some e o aparelho deixa de estar ativo. Todas as conferências passaram. |
+
+Nas capturas da terceira rodada, cada tela saiu como a do Windows, com o texto do macOS:
+- o foco no "Aprovar";
+- "Resposta interrompida";
+- "Negada";
+- "Carregar mensagens anteriores", o começo da conversa e "Novas mensagens";
+- o rascunho de volta no tema claro.
+
+Não visto, e só um Mac mostra:
+- o aviso do sistema na tela, porque a máquina da CI não tem a Central de Notificações;
+- a abertura numa entrada de sessão de verdade.
+
+O pé da janela fica cinco pontos abaixo da tela da CI, sem cobrir nada que a prova use.
 
 **Até a conta da Apple, ficam parados:**
 - a assinatura Developer ID e a notarização;
