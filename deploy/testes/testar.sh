@@ -404,16 +404,24 @@ diario "uma=$raiz/uma.env" "outra=$raiz/outra.env"
 fim=$(date +%s)
 conferir "com --batimento e sem falha: grava no arquivo o momento do fim, sem deixar o provisório" \
   "$(todas "$(se [ "$estado" -eq 0 ])" "$(se dia_completo_em "$backups/outra")" "$(se batimento_entre "$comeco" "$fim")" "$(se [ ! -e "$batimento.parcial" ])")"
+# Cada caso numa pasta de backups própria: o nome do backup tem o segundo, e dois backups da mesma
+# instância no mesmo segundo colidem, o que numa máquina rápida falharia o caso pelo motivo errado.
 echo 1000 >"$batimento"
+novo_volume
+backups="$raiz/backups-batimento-falha"
 FALSO_FALHA=copia-do-banco
 export FALSO_FALHA
 diario "uma=$raiz/uma.env"
 unset FALSO_FALHA
 conferir "com --batimento e uma instância com falha: sai com erro e não toca no batimento" \
   "$(todas "$(se [ "$estado" -ne 0 ])" "$(se batimento_entre 1000 1000)" "$(se [ ! -e "$batimento.parcial" ])")"
+novo_volume
+backups="$raiz/backups-batimento-parcial"
 diario "outra=$raiz/nao-existe.env" "uma=$raiz/uma.env"
-conferir "com --batimento, uma instância falha e a outra não: o batimento continua o de antes" \
-  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se batimento_entre 1000 1000)")"
+conferir "com --batimento, uma instância falha e a outra não: a outra sai completa, e o batimento continua o de antes" \
+  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se dia_completo_em "$backups/uma")" "$(se batimento_entre 1000 1000)")"
+novo_volume
+backups="$raiz/backups-batimento-sem-arquivo"
 echo "um arquivo comum" >"$raiz/arquivo-comum"
 batimento="$raiz/arquivo-comum/awikabot-backup"
 diario "uma=$raiz/uma.env"
