@@ -7,6 +7,25 @@
 
 use awikabot_cliente::guarda_de_rascunhos::GuardaDeRascunhos;
 
+/// A pasta de dados do app instalado: as preferências, os rascunhos e os pacotes de atualização.
+/// No Windows, `%LOCALAPPDATA%\awikabot`. No macOS, a pasta de suporte do app, com o identificador
+/// do pacote, dentro da Biblioteca da pessoa, que só a conta dela lê. `None` nos outros sistemas.
+pub fn pasta_de_dados() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("awikabot"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let casa = std::path::PathBuf::from(std::env::var_os("HOME")?);
+        casa.is_absolute().then(|| casa.join("Library/Application Support/com.awikabot.desktop"))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        None
+    }
+}
+
 /// A guarda de rascunhos do app, na pasta de dados dele. `None` fora do Windows e do macOS, e no
 /// build de desenvolvimento, que não se mistura com o app instalado.
 pub fn guarda_do_app() -> Option<GuardaDeRascunhos> {
@@ -16,18 +35,12 @@ pub fn guarda_do_app() -> Option<GuardaDeRascunhos> {
     #[cfg(windows)]
     {
         // Ao lado das preferências.
-        let pasta = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("awikabot");
+        let pasta = pasta_de_dados()?;
         Some(GuardaDeRascunhos::new(pasta.join("rascunhos.bin"), std::sync::Arc::new(plataforma::ProtecaoDaConta)))
     }
     #[cfg(target_os = "macos")]
     {
-        // A pasta de suporte do app, com o identificador do pacote, dentro da Biblioteca da
-        // pessoa, que só a conta dela lê.
-        let casa = std::path::PathBuf::from(std::env::var_os("HOME")?);
-        if !casa.is_absolute() {
-            return None;
-        }
-        let pasta = casa.join("Library/Application Support/com.awikabot.desktop");
+        let pasta = pasta_de_dados()?;
         let cifra = chave_guardada::CifraComChave::new(chave_guardada::NasChaves);
         Some(GuardaDeRascunhos::new(pasta.join("rascunhos.bin"), std::sync::Arc::new(cifra)))
     }

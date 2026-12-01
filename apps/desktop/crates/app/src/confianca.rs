@@ -11,18 +11,32 @@
 //! depois dela, confere-se o nome do produto e a versão que o próprio pacote traz gravados, e que
 //! a assinatura cobre: têm de ser os deste app e os da versão oferecida.
 //!
-//! Só há pacote, e portanto só há conferência, no Windows. Nos outros sistemas tudo é recusado.
+//! No macOS a regra é outra, com a mesma ideia, e mora em `confianca/mac.rs`: o pacote é a imagem
+//! de disco do app, e a assinatura dela e a do app de dentro são conferidas pelo próprio macOS.
+//! Nos outros sistemas não há pacote, e tudo é recusado.
 
-use std::path::Path;
+#[cfg(not(target_os = "macos"))]
+use std::path::{Path, PathBuf};
 
+#[cfg(not(target_os = "macos"))]
 use awikabot_cliente::atualizacao::Versao;
 
+// A regra do macOS também compila nos testes dos outros sistemas: a parte dela que é só texto
+// roda em qualquer computador.
+#[cfg(any(target_os = "macos", test))]
+pub mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::{Politica, conferir, conferir_pacote, preparar};
+
 /// Quem assina os pacotes do app, como está escrito no certificado.
+#[cfg(not(target_os = "macos"))]
 const PUBLICADOR_DO_APP: &str = "Paulo Engels Palma Gomes";
 /// A autoridade que emitiu o certificado. Trocar de autoridade ou de titular pede antes uma
 /// versão que aceite os dois: sem ela, quem já instalou recusa a atualização.
+#[cfg(not(target_os = "macos"))]
 const EMISSOR_DO_APP: &str = "Certum";
 /// O nome do produto gravado no executável e no instalador: o de `build.rs` e o de `instalador.iss`.
+#[cfg(not(target_os = "macos"))]
 const PRODUTO_DO_APP: &str = "awikabot";
 
 /// A opção de linha de comando que confere um arquivo pela regra do app:
@@ -30,6 +44,7 @@ const PRODUTO_DO_APP: &str = "awikabot";
 pub const OPCAO_DE_CONFERIR: &str = "--conferir-pacote";
 
 /// O que a assinatura de um pacote precisa ter para ele ser aceito.
+#[cfg(not(target_os = "macos"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Politica {
     /// O nome de quem assinou, igual, letra por letra.
@@ -42,20 +57,22 @@ pub struct Politica {
     pub produto: String,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Politica {
-    /// A regra do app de verdade.
-    pub fn do_app() -> Self {
-        Self {
+    /// A regra do app de verdade. Sempre existe aqui; no macOS, só com a conta da Apple.
+    pub fn do_app() -> Option<Self> {
+        Some(Self {
             publicador: PUBLICADOR_DO_APP.to_owned(),
             emissor_contem: EMISSOR_DO_APP.to_owned(),
             conferir_revogacao: true,
             produto: PRODUTO_DO_APP.to_owned(),
-        }
+        })
     }
 }
 
 /// O que um pacote diz de si mesmo: o nome do produto e a versão gravados nos recursos do arquivo.
 /// A assinatura cobre esses recursos, então eles só valem depois de ela ser conferida.
+#[cfg(not(target_os = "macos"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identidade {
     pub produto: String,
@@ -63,29 +80,40 @@ pub struct Identidade {
     pub versao: [u16; 4],
 }
 
-// Cada sistema só produz parte destes motivos: os três que vêm da conferência do Windows não
-// aparecem fora dele, e o último não aparece nele. Por isso a marcação em cada um, e não no tipo.
+// Cada sistema só produz parte destes motivos: os que vêm da conferência do Windows não aparecem
+// fora dele, os do macOS só aparecem nele, e o último só nos outros. Por isso a marcação em cada
+// um, e não no tipo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recusa {
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     SemAssinatura,
     /// O Windows não aceitou a assinatura: arquivo alterado, certificado vencido sem carimbo de
     /// tempo, revogado, de autoridade desconhecida, ou revogação que não pôde ser consultada.
     #[cfg_attr(not(windows), allow(dead_code))]
     AssinaturaInvalida(u32),
     /// A assinatura vale, mas é de outra pessoa ou de outra autoridade.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     OutroPublicador { publicador: String, emissor: String },
     /// Não foi possível ler quem assinou.
     #[cfg_attr(not(windows), allow(dead_code))]
     SemAssinante,
     /// A assinatura é de quem devia, mas o arquivo não é o pacote da versão oferecida: é outro
     /// produto do mesmo publicador, ou outra versão do app.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     OutroPacote { produto: String, versao: String },
     /// Não foi possível ler o nome do produto e a versão gravados no pacote.
     #[cfg_attr(not(windows), allow(dead_code))]
     SemIdentidade,
+    /// O macOS não aceitou a imagem de disco ou o app de dentro dela: assinatura alterada, de
+    /// outro time, de outro app ou de outra versão, ou certificado revogado. O número é o código
+    /// de erro do macOS.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    RecusadoPeloMac(i32),
+    /// A imagem de disco não abriu, ou não traz o app no lugar dele.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    SemApp,
     /// Este sistema não tem pacote de atualização para conferir.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     NaoSuportado,
 }
 
@@ -102,12 +130,17 @@ impl std::fmt::Display for Recusa {
                 write!(saida, "o arquivo assinado não é o pacote da versão esperada (ele se apresenta como {produto} {versao})")
             }
             Self::SemIdentidade => write!(saida, "não foi possível ler o nome do produto e a versão gravados no pacote"),
+            Self::RecusadoPeloMac(codigo) => {
+                write!(saida, "o macOS não aceitou o pacote como desta versão do app, assinado por quem o publica (código {codigo})")
+            }
+            Self::SemApp => write!(saida, "a imagem de disco não abriu, ou não traz o app"),
             Self::NaoSuportado => write!(saida, "este sistema não tem pacote de atualização para conferir"),
         }
     }
 }
 
 /// Decide se quem assinou é quem a regra espera.
+#[cfg(not(target_os = "macos"))]
 fn aceitar(politica: &Politica, publicador: &str, emissor: &str) -> Result<(), Recusa> {
     if publicador == politica.publicador && emissor.contains(&politica.emissor_contem) {
         Ok(())
@@ -118,6 +151,7 @@ fn aceitar(politica: &Politica, publicador: &str, emissor: &str) -> Result<(), R
 
 /// Decide se o arquivo é o pacote da versão esperada, e não outro programa ou outra versão que o
 /// mesmo publicador assinou.
+#[cfg(not(target_os = "macos"))]
 fn aceitar_identidade(politica: &Politica, esperada: Versao, lida: &Identidade) -> Result<(), Recusa> {
     // A quarta parte não existe na versão do app; os pacotes dele saem com zero nela.
     let [maior, menor, correcao, _] = lida.versao.map(u64::from);
@@ -132,11 +166,25 @@ fn aceitar_identidade(politica: &Politica, esperada: Versao, lida: &Identidade) 
 
 /// Confere um arquivo contra a regra: a assinatura, e que ele é o pacote da versão `versao`.
 /// Só `Ok` autoriza instalar.
+#[cfg(not(target_os = "macos"))]
 pub fn conferir(arquivo: &Path, politica: &Politica, versao: Versao) -> Result<(), Recusa> {
     let (publicador, emissor) = assinante(arquivo, politica.conferir_revogacao)?;
     aceitar(politica, &publicador, &emissor)?;
     // Só depois de a assinatura valer: é ela que garante que o nome e a versão não foram trocados.
     aceitar_identidade(politica, versao, &identidade(arquivo)?)
+}
+
+/// Do pacote baixado ao que vai ser instalado. Aqui o pacote é o próprio instalador: basta
+/// conferi-lo. No macOS, o app sai de dentro da imagem de disco para `_destino`.
+#[cfg(not(target_os = "macos"))]
+pub fn preparar(pacote: &Path, _destino: &Path, politica: &Politica, versao: Versao) -> Result<PathBuf, Recusa> {
+    conferir(pacote, politica, versao).map(|()| pacote.to_owned())
+}
+
+/// A conferência que o roteiro de release pede pela linha de comando: o pacote como ele é publicado.
+#[cfg(not(target_os = "macos"))]
+pub fn conferir_pacote(pacote: &Path, politica: &Politica, versao: Versao) -> Result<(), Recusa> {
+    conferir(pacote, politica, versao)
 }
 
 /// Quem assinou o arquivo e quem emitiu o certificado, se o Windows aceita a assinatura.
@@ -227,7 +275,7 @@ pub fn assinante(arquivo: &Path, conferir_revogacao: bool) -> Result<(String, St
     resultado
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn assinante(_arquivo: &Path, _conferir_revogacao: bool) -> Result<(String, String), Recusa> {
     Err(Recusa::NaoSuportado)
 }
@@ -309,10 +357,24 @@ pub fn identidade(arquivo: &Path) -> Result<Identidade, Recusa> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn identidade(_arquivo: &Path) -> Result<Identidade, Recusa> {
     Err(Recusa::NaoSuportado)
 }
+
+/// Uma regra que nenhum arquivo cumpre, para os testes do painel que não chegam a ter um pacote
+/// assinado: o que for baixado com ela é recusado.
+#[cfg(all(test, not(target_os = "macos")))]
+pub fn politica_de_ninguem() -> Politica {
+    Politica {
+        publicador: "Publicador de Teste".into(),
+        emissor_contem: "Autoridade de Teste".into(),
+        conferir_revogacao: false,
+        produto: "Produto de Teste".into(),
+    }
+}
+#[cfg(all(test, target_os = "macos"))]
+pub use mac::politica_de_ninguem;
 
 /// Um executável pequeno com assinatura embutida que existe em qualquer Windows de desenvolvimento
 /// e na CI: o `signtool` do Windows SDK, assinado pela Microsoft. Serve de pacote nos testes.
@@ -346,7 +408,8 @@ pub fn pacote_de_teste() -> (std::path::PathBuf, Politica, Versao) {
     (arquivo, politica, Versao { maior, menor, correcao })
 }
 
-#[cfg(test)]
+// A regra do Windows. A do macOS tem os testes dela em `confianca/mac.rs`.
+#[cfg(all(test, not(target_os = "macos")))]
 mod testes {
     use super::*;
 
@@ -417,7 +480,7 @@ mod testes {
 
     #[test]
     fn a_regra_do_app_confere_a_revogacao_e_o_produto() {
-        let do_app = Politica::do_app();
+        let do_app = Politica::do_app().expect("a regra do app existe fora do macOS");
         assert!(do_app.conferir_revogacao);
         assert!(!do_app.publicador.is_empty() && !do_app.emissor_contem.is_empty());
         assert_eq!(do_app.produto, "awikabot");
@@ -425,10 +488,21 @@ mod testes {
 
     #[cfg(not(windows))]
     #[test]
-    fn fora_do_windows_tudo_e_recusado() {
+    fn fora_do_windows_e_do_macos_tudo_e_recusado() {
         let este = std::env::current_exe().expect("o executável do teste");
-        assert_eq!(conferir(&este, &Politica::do_app(), V), Err(Recusa::NaoSuportado));
+        let do_app = Politica::do_app().expect("a regra do app");
+        assert_eq!(conferir(&este, &do_app, V), Err(Recusa::NaoSuportado));
         assert_eq!(identidade(&este), Err(Recusa::NaoSuportado));
+    }
+
+    #[test]
+    fn preparar_aqui_e_conferir_e_devolver_o_proprio_pacote() {
+        // Um pacote que não passa não é devolvido; nada é criado no destino.
+        let destino = std::env::temp_dir().join(format!("awikabot-teste-preparar-{}", std::process::id()));
+        let este = std::env::current_exe().expect("o executável do teste");
+        assert!(preparar(&este, &destino, &politica_de_ninguem(), V).is_err());
+        assert!(conferir_pacote(&este, &politica_de_ninguem(), V).is_err());
+        assert!(!destino.exists());
     }
 
     #[cfg(windows)]
@@ -450,6 +524,11 @@ mod testes {
             assert_eq!(publicador, "Microsoft Corporation");
             assert!(emissor.contains("Microsoft"), "{emissor}");
             assert_eq!(conferir(&assinado, &da_microsoft, versao), Ok(()));
+            // No Windows o pacote conferido é o próprio instalador: preparar não copia nada.
+            let destino = std::env::temp_dir().join(format!("awikabot-teste-preparar-assinado-{}", std::process::id()));
+            assert_eq!(preparar(&assinado, &destino, &da_microsoft, versao), Ok(assinado.clone()));
+            assert_eq!(conferir_pacote(&assinado, &da_microsoft, versao), Ok(()));
+            assert!(!destino.exists());
         }
 
         #[test]
@@ -472,7 +551,8 @@ mod testes {
         fn assinatura_valida_de_outro_publicador_e_recusada() {
             let (assinado, da_microsoft, versao) = pacote_de_teste();
             // A regra do app de verdade: um arquivo da Microsoft, por mais válido que seja, não é um pacote do app.
-            let recusa = conferir(&assinado, &Politica { conferir_revogacao: false, ..Politica::do_app() }, versao);
+            let do_app = Politica::do_app().expect("a regra do app existe no Windows");
+            let recusa = conferir(&assinado, &Politica { conferir_revogacao: false, ..do_app }, versao);
             assert!(matches!(recusa, Err(Recusa::OutroPublicador { .. })), "{recusa:?}");
             let recusa = conferir(&assinado, &Politica { emissor_contem: "Outra Autoridade".into(), ..da_microsoft }, versao);
             assert!(matches!(recusa, Err(Recusa::OutroPublicador { .. })), "{recusa:?}");

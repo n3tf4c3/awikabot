@@ -104,6 +104,9 @@ ln -s /Applications "$volume/Applications"
 dmg="$pasta/awikabot-$versao-macos-universal.dmg"
 hdiutil create -quiet -volname "awikabot $versao" -srcfolder "$volume" -fs HFS+ -format UDZO "$dmg"
 rm -rf "$volume"
+# A imagem também vai assinada: o atualizador do app só a abre depois de conferir quem a assinou.
+codesign --force --sign - "$dmg"
+codesign --verify "$dmg" || falhar "a assinatura da imagem nao confere"
 
 sha256="$(shasum -a 256 "$dmg" | cut -d' ' -f1)"
 jq -n --arg versao "$versao" --arg commit "$commit" --argjson com_mudancas "$com_mudancas" \

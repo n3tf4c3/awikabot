@@ -20,6 +20,8 @@ mod janela;
 mod menu_do_app;
 mod protecao_de_dados;
 mod tema;
+#[cfg(any(target_os = "macos", test))]
+mod troca_do_app;
 
 use std::sync::Arc;
 
@@ -54,11 +56,14 @@ fn main() {
     // oferecida. Nenhuma janela abre; o código de saída é a resposta.
     let mut opcoes = std::env::args().skip_while(|opcao| opcao != confianca::OPCAO_DE_CONFERIR).skip(1);
     if let Some(arquivo) = opcoes.next() {
-        let aceito = match opcoes.next().as_deref().and_then(awikabot_cliente::atualizacao::Versao::ler) {
-            Some(versao) => confianca::conferir(std::path::Path::new(&arquivo), &confianca::Politica::do_app(), versao)
-                .map_err(|recusa| recusa.to_string()),
+        let versao = opcoes.next().as_deref().and_then(awikabot_cliente::atualizacao::Versao::ler);
+        let aceito = match (versao, confianca::Politica::do_app()) {
+            (Some(versao), Some(politica)) => {
+                confianca::conferir_pacote(std::path::Path::new(&arquivo), &politica, versao).map_err(|recusa| recusa.to_string())
+            }
             // Sem a versão não há o que conferir além da assinatura, e só ela não basta.
-            None => Err(format!("informe a versão esperada: {} <arquivo> <x.y.z>", confianca::OPCAO_DE_CONFERIR)),
+            (None, _) => Err(format!("informe a versão esperada: {} <arquivo> <x.y.z>", confianca::OPCAO_DE_CONFERIR)),
+            (_, None) => Err("este app não tem regra para conferir pacotes: no macOS, ela espera a conta de desenvolvedor da Apple".into()),
         };
         if let Err(recusa) = &aceito {
             eprintln!("{recusa}");

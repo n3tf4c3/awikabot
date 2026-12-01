@@ -75,8 +75,15 @@ impl fmt::Display for Versao {
 }
 
 /// A plataforma deste build, como aparece no nome dos pacotes. `None` onde ainda não há pacote.
+/// O do macOS é um só para as duas arquiteturas.
 pub fn plataforma() -> Option<&'static str> {
-    cfg!(all(windows, target_arch = "x86_64")).then_some("windows-x64")
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        Some("windows-x64")
+    } else if cfg!(target_os = "macos") {
+        Some("macos-universal")
+    } else {
+        None
+    }
 }
 
 /// Passou um dia desde a última consulta? Relógio que andou para trás também pede consulta.
@@ -89,7 +96,9 @@ fn nome_do_manifesto(plataforma: &str) -> String {
 }
 
 fn nome_do_pacote(versao: Versao, plataforma: &str) -> String {
-    format!("awikabot-{versao}-{plataforma}.exe")
+    // No Windows, o instalador. No macOS, a imagem de disco com o app, a mesma que a pessoa baixa.
+    let extensao = if plataforma.starts_with("macos-") { "dmg" } else { "exe" };
+    format!("awikabot-{versao}-{plataforma}.{extensao}")
 }
 
 /// Uma versão nova que o app pode baixar.
@@ -498,6 +507,9 @@ mod testes {
     fn os_nomes_dos_arquivos_saem_da_versao_e_da_plataforma() {
         assert_eq!(nome_do_manifesto("windows-x64"), "awikabot-desktop-windows-x64.json");
         assert_eq!(nome_do_pacote(v(0, 2, 0), "windows-x64"), "awikabot-0.2.0-windows-x64.exe");
+        // O do macOS é o nome que o empacotador dá à imagem de disco.
+        assert_eq!(nome_do_manifesto("macos-universal"), "awikabot-desktop-macos-universal.json");
+        assert_eq!(nome_do_pacote(v(0, 2, 0), "macos-universal"), "awikabot-0.2.0-macos-universal.dmg");
     }
 
     #[test]
