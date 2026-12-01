@@ -1,0 +1,59 @@
+name: Prova do macOS
+
+# Prova descartável do passo 5 da etapa 6 (spike/macos-ci): o app de desktop numa máquina macOS
+# da CI, para saber se a janela desenha, se a captura sai e se o teclado chega ao app. Roda a cada
+# envio da branch desktop-macos, ou à mão. Não é verificação exigida pela main.
+on:
+  push:
+    branches: [desktop-macos]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-prova-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prova:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm server:build
+      # O mesmo cache do job do desktop na CI: o build de release do macOS já está nele.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/desktop/target
+          key: desktop-${{ runner.os }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/rust-toolchain.toml') }}
+      # O código do Mac só compila num Mac: o clippy e os testes vêm antes do pacote.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: apps/desktop
+      - run: cargo test --workspace --locked
+        working-directory: apps/desktop
+      # O pacote universal, sem assinatura da Apple, numa pasta fora de target/, que o cache guarda.
+      - run: bash apps/desktop/distribuicao/macos/empacotar.sh "$RUNNER_TEMP/pacotes"
+      - run: bash spike/macos-ci/prova.sh "$RUNNER_TEMP/prova-macos" "$(ls -d "$RUNNER_TEMP"/pacotes/*-macos)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: prova-macos
+          path: ${{ runner.temp }}/prova-macos
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pacote-macos
+          path: |
+            ${{ runner.temp }}/pacotes/*-macos/*.dmg
+            ${{ runner.temp }}/pacotes/*-macos/build-info.json
+          retention-days: 7

@@ -7,9 +7,13 @@
 //! acha pelo nome da classe: mostrar a janela, quando a pessoa abre o app de novo pelo atalho, ou
 //! sair, com `--sair`.
 //!
-//! Fora do Windows não há bandeja: `criar` devolve `None`, e fechar a janela encerra o app.
+//! No macOS, o mesmo papel é do ícone na barra de menus, com o mesmo menu. Fechar a janela também
+//! só a esconde, e o ícone no Dock a traz de volta. Uma segunda abertura do app o macOS já
+//! entrega ao app aberto, que recebe o pedido como uma reabertura.
+//!
+//! Nos outros sistemas não há bandeja: `criar` devolve `None`, e fechar a janela encerra o app.
 
-// O menu e os eventos do ícone só são usados pela parte do Windows; fora dele, só pelos testes.
+// Parte do menu e dos eventos do ícone só é usada pela parte do Windows; fora dele, só pelos testes.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 /// O que a pessoa pediu pelo ícone, ou outra abertura do app pediu por ela.
@@ -45,11 +49,12 @@ enum Item {
     Separador,
 }
 
-/// O menu do ícone. "Abrir com o Windows" só aparece onde ela existe, marcado quando ligada.
+/// O menu do ícone. "Abrir com o Windows" (no macOS, "Abrir ao entrar no Mac") só aparece onde
+/// ela existe, marcado quando ligada.
 fn itens_do_menu(inicializacao_ligada: Option<bool>) -> Vec<Item> {
     let mut itens = vec![Item::Opcao { id: ID_ABRIR, texto: "Abrir o awikabot", marcado: false }];
     if let Some(ligada) = inicializacao_ligada {
-        itens.push(Item::Opcao { id: ID_INICIALIZACAO, texto: "Abrir com o Windows", marcado: ligada });
+        itens.push(Item::Opcao { id: ID_INICIALIZACAO, texto: crate::inicializacao::NO_MENU, marcado: ligada });
     }
     itens.push(Item::Separador);
     itens.push(Item::Opcao { id: ID_SAIR, texto: "Sair", marcado: false });
@@ -568,10 +573,203 @@ mod plataforma {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub use mac::{avisar_reabertura, criar, esconder, mostrar, pedir_a_instancia_aberta};
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::cell::RefCell;
+
+    use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+    use gpui::Window;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+    use objc2_app_kit::{
+        NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem,
+        NSVariableStatusItemLength, NSView, NSWindow,
+    };
+    use objc2_foundation::{NSData, NSSize, NSString};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    use super::{DaBandeja, ID_ABRIR, ID_INICIALIZACAO, ID_SAIR, Item, Pedido, itens_do_menu};
+    use crate::inicializacao::Inicializacao;
+
+    /// O desenho do ícone na barra de menus: só a letra, numa tinta, que o macOS pinta na cor da
+    /// barra. Sai do gerador de `distribuicao/macos`.
+    const IMAGEM: &[u8] = include_bytes!("../recursos/barra-de-menus.png");
+    /// O lado do ícone na barra, em pontos. A imagem tem o dobro, para as telas de alta densidade.
+    const LADO: f64 = 18.0;
+
+    /// O ícone na barra de menus, enquanto o app durar.
+    pub struct Bandeja {
+        item: Retained<NSStatusItem>,
+        _menu: Retained<NSMenu>,
+        _alvo: Retained<Alvo>,
+    }
+
+    impl Bandeja {
+        pub fn remover(&self) {
+            NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+        }
+    }
+
+    struct Estado {
+        remetente: UnboundedSender<DaBandeja>,
+        inicializacao: Option<Inicializacao>,
+    }
+
+    thread_local! {
+        /// Quem recebe a reabertura do app pelo Dock ou pelo Finder: o mesmo canal do menu do ícone.
+        static REABERTURA: RefCell<Option<UnboundedSender<DaBandeja>>> = const { RefCell::new(None) };
+    }
+
+    fn marca(ligada: bool) -> isize {
+        if ligada { NSControlStateValueOn } else { NSControlStateValueOff }
+    }
+
+    define_class!(
+        // SAFETY: `NSObject` não pede nada de quem herda dele, e `Alvo` não implementa `Drop`.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "AwikabotMenuDaBarra"]
+        #[ivars = Estado]
+        struct Alvo;
+
+        unsafe impl NSObjectProtocol for Alvo {}
+
+        unsafe impl NSMenuDelegate for Alvo {
+            /// Antes de o menu abrir, a marca do "Abrir ao entrar no Mac" é lida de novo: a pessoa
+            /// pode tê-la mudado nos Ajustes do Sistema.
+            #[unsafe(method(menuNeedsUpdate:))]
+            fn menu_needs_update(&self, menu: &NSMenu) {
+                if let (Some(inicializacao), Some(item)) = (&self.ivars().inicializacao, menu.itemWithTag(ID_INICIALIZACAO as isize)) {
+                    item.setState(marca(inicializacao.ligada()));
+                }
+            }
+        }
+
+        impl Alvo {
+            /// Um item do menu foi escolhido; o número dele diz qual.
+            #[unsafe(method(escolher:))]
+            fn escolher(&self, item: &NSMenuItem) {
+                let estado = self.ivars();
+                match usize::try_from(item.tag()) {
+                    Ok(ID_ABRIR) => {
+                        let _ = estado.remetente.unbounded_send(DaBandeja::Abrir);
+                    }
+                    Ok(ID_SAIR) => {
+                        let _ = estado.remetente.unbounded_send(DaBandeja::Sair);
+                    }
+                    Ok(ID_INICIALIZACAO) => {
+                        if let Some(inicializacao) = &estado.inicializacao {
+                            let _ = inicializacao.alternar();
+                            item.setState(marca(inicializacao.ligada()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    );
+
+    impl Alvo {
+        fn novo(mtm: MainThreadMarker, estado: Estado) -> Retained<Self> {
+            let alvo = Self::alloc(mtm).set_ivars(estado);
+            // SAFETY: o `init` de `NSObject`, sobre o objeto recém-alocado.
+            unsafe { msg_send![super(alvo), init] }
+        }
+    }
+
+    /// Põe o ícone na barra de menus. `None` fora da thread principal ou se o macOS não der o
+    /// lugar: aí fechar a janela encerra o app, como sem bandeja.
+    pub fn criar(_identidade: &str, dica: &str, inicializacao: Option<Inicializacao>) -> Option<(Bandeja, UnboundedReceiver<DaBandeja>)> {
+        let mtm = MainThreadMarker::new()?;
+        let (remetente, eventos) = mpsc::unbounded();
+        REABERTURA.with(|reabertura| *reabertura.borrow_mut() = Some(remetente.clone()));
+        let ligada = inicializacao.as_ref().map(Inicializacao::ligada);
+        let alvo = Alvo::novo(mtm, Estado { remetente, inicializacao });
+        let alvo_dos_itens: &AnyObject = &alvo;
+
+        let menu = NSMenu::new(mtm);
+        menu.setAutoenablesItems(false);
+        menu.setDelegate(Some(ProtocolObject::from_ref(&*alvo)));
+        for item in itens_do_menu(ligada) {
+            let entrada = match item {
+                Item::Separador => NSMenuItem::separatorItem(mtm),
+                Item::Opcao { id, texto, marcado } => {
+                    // SAFETY: o título e o atalho vazio são textos válidos; a ação é um método do alvo.
+                    let entrada = unsafe {
+                        NSMenuItem::initWithTitle_action_keyEquivalent(
+                            NSMenuItem::alloc(mtm),
+                            &NSString::from_str(texto),
+                            Some(sel!(escolher:)),
+                            &NSString::new(),
+                        )
+                    };
+                    entrada.setTag(id as isize);
+                    entrada.setState(marca(marcado));
+                    // SAFETY: o alvo vive com a bandeja, que guarda o menu e o item.
+                    unsafe { entrada.setTarget(Some(alvo_dos_itens)) };
+                    entrada
+                }
+            };
+            menu.addItem(&entrada);
+        }
+
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        let botao = item.button(mtm)?;
+        let imagem = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(IMAGEM))?;
+        imagem.setSize(NSSize::new(LADO, LADO));
+        imagem.setTemplate(true);
+        botao.setImage(Some(&imagem));
+        botao.setToolTip(Some(&NSString::from_str(dica)));
+        item.setMenu(Some(&menu));
+        Some((Bandeja { item, _menu: menu, _alvo: alvo }, eventos))
+    }
+
+    /// O macOS abriu o app de novo com ele já aberto (o ícone no Dock, o Finder, o Launchpad):
+    /// a janela volta, como pelo "Abrir o awikabot" do menu.
+    pub fn avisar_reabertura() {
+        REABERTURA.with(|reabertura| {
+            if let Some(remetente) = reabertura.borrow().as_ref() {
+                let _ = remetente.unbounded_send(DaBandeja::Abrir);
+            }
+        });
+    }
+
+    /// O macOS já não abre um segundo app do mesmo pacote: a segunda abertura chega ao aberto
+    /// como reabertura. Não há o que pedir.
+    pub fn pedir_a_instancia_aberta(_identidade: &str, _pedido: Option<Pedido>) -> bool {
+        false
+    }
+
+    /// A janela do sistema por trás da janela da GPUI.
+    fn janela_do_sistema(window: &Window) -> Option<Retained<NSWindow>> {
+        let RawWindowHandle::AppKit(alca) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
+        // SAFETY: a vista é a da janela do app, viva enquanto `window` existir.
+        let vista = unsafe { alca.ns_view.cast::<NSView>().as_ref() };
+        vista.window()
+    }
+
+    /// Tira a janela da tela, sem fechá-la: o app continua aberto, no Dock e na barra de menus.
+    pub fn esconder(window: &Window) {
+        if let Some(janela) = janela_do_sistema(window) {
+            janela.orderOut(None);
+        }
+    }
+
+    pub fn mostrar(window: &Window) {
+        if let Some(janela) = janela_do_sistema(window) {
+            janela.makeKeyAndOrderFront(None);
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub use sem_bandeja::{criar, esconder, mostrar, pedir_a_instancia_aberta};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod sem_bandeja {
     use futures::channel::mpsc::UnboundedReceiver;
     use gpui::Window;
@@ -615,8 +813,10 @@ mod testes {
         for ligada in [false, true] {
             let itens = itens_do_menu(Some(ligada));
             assert_eq!(itens.len(), 4);
-            assert_eq!(itens[1], Item::Opcao { id: ID_INICIALIZACAO, texto: "Abrir com o Windows", marcado: ligada });
+            assert_eq!(itens[1], Item::Opcao { id: ID_INICIALIZACAO, texto: crate::inicializacao::NO_MENU, marcado: ligada });
         }
+        let esperado = if cfg!(target_os = "macos") { "Abrir ao entrar no Mac" } else { "Abrir com o Windows" };
+        assert_eq!(crate::inicializacao::NO_MENU, esperado);
     }
 
     #[test]

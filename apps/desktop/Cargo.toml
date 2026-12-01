@@ -21,7 +21,9 @@ ureq = { version = "3.4", default-features = false, features = ["rustls", "platf
 # A GPUI vem do repositório do Zed, fixada num commit: o crate publicado está parado.
 # Os dois crates sobem juntos, e o patch abaixo acompanha o do Zed nesse mesmo commit.
 gpui = { git = "https://github.com/zed-industries/zed", rev = "decbf641b18f1982b3475c037e7c5c554471574f" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "decbf641b18f1982b3475c037e7c5c554471574f" }
+# `font-kit` liga o sistema de texto do macOS: sem ele, a janela desenha sem nenhum texto. No
+# Windows o recurso não muda nada.
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "decbf641b18f1982b3475c037e7c5c554471574f", features = ["font-kit"] }
 
 [patch.crates-io]
 async-task = { git = "https://github.com/smol-rs/async-task.git", rev = "b4486cd71e4e94fbda54ce6302444de14f4d190e" }

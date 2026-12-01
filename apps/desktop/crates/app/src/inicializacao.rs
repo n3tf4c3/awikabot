@@ -1,17 +1,25 @@
-//! "Abrir com o Windows": um valor na chave `Run` do usuário, com o nome da identidade do app,
-//! que abre o executável direto na bandeja. Quem grava e tira é o app, a pedido da pessoa, pelo
-//! menu do ícone; o instalador nunca grava, e o desinstalador tira (`instalador.iss`).
+//! Abrir o app quando a pessoa entra no computador, a pedido dela, pelo menu do ícone.
 //!
-//! Só existe no build de release do Windows: o de desenvolvimento gravaria na inicialização o
-//! executável da pasta de build.
+//! - **Windows**, "Abrir com o Windows": um valor na chave `Run` do usuário, com o nome da
+//!   identidade do app, que abre o executável direto na bandeja. O instalador nunca grava, e o
+//!   desinstalador tira (`instalador.iss`).
+//! - **macOS**, "Abrir ao entrar no Mac": o próprio app como item de login, pelo serviço do
+//!   sistema para isso (`SMAppService`, do macOS 13 em diante). O app abre com a janela, como o
+//!   macOS abre os itens de login. Apagar o app tira o item.
+//!
+//! Só existe no build de release, e no macOS só no app aberto do pacote: o de desenvolvimento
+//! gravaria na inicialização o executável da pasta de build.
 
-// Fora do Windows não há bandeja que chame isto; só os testes.
+// Fora do Windows, a parte do registro só é usada pelos testes.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::path::Path;
 
 /// A opção com que o Windows abre o app na entrada da sessão: sem janela, só o ícone na bandeja.
 pub const OPCAO_NA_BANDEJA: &str = "--na-bandeja";
+
+/// O texto da opção no menu do ícone.
+pub const NO_MENU: &str = if cfg!(target_os = "macos") { "Abrir ao entrar no Mac" } else { "Abrir com o Windows" };
 
 /// A chave do registro, dentro do usuário, onde o Windows procura o que abrir na entrada.
 #[cfg(windows)]
@@ -22,48 +30,75 @@ pub fn comando(executavel: &Path) -> String {
     format!("\"{}\" {OPCAO_NA_BANDEJA}", executavel.display())
 }
 
-/// Onde fica o valor e o que ele deve dizer. Nos testes, a chave é uma criada pelo próprio teste.
+/// Onde fica o pedido de abrir na entrada. No Windows, nos testes, a chave é uma criada pelo
+/// próprio teste.
 #[derive(Debug, Clone)]
 pub struct Inicializacao {
-    chave: String,
-    nome: String,
-    comando: String,
+    como: Como,
+}
+
+#[derive(Debug, Clone)]
+enum Como {
+    /// Um valor no registro do Windows: a chave, o nome do valor e a linha que ele deve ter.
+    Registro { chave: String, nome: String, comando: String },
+    /// O app como item de login do macOS.
+    #[cfg(target_os = "macos")]
+    ItemDeLogin,
 }
 
 impl Inicializacao {
     pub fn nova(chave: &str, nome: &str, executavel: &Path) -> Self {
-        Self { chave: chave.to_owned(), nome: nome.to_owned(), comando: comando(executavel) }
+        Self { como: Como::Registro { chave: chave.to_owned(), nome: nome.to_owned(), comando: comando(executavel) } }
     }
 
-    /// A do app instalado. `None` fora do Windows e no build de desenvolvimento.
+    /// A do app instalado. `None` no build de desenvolvimento, no macOS fora do pacote, e nos
+    /// outros sistemas.
     pub fn do_app(identidade: &str) -> Option<Self> {
+        if cfg!(debug_assertions) {
+            return None;
+        }
         #[cfg(windows)]
         {
-            if cfg!(debug_assertions) {
-                return None;
-            }
             let executavel = std::env::current_exe().ok()?;
             Some(Self::nova(CHAVE_DO_WINDOWS, identidade, &executavel))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let _ = identidade;
+            item_de_login::do_pacote().then_some(Self { como: Como::ItemDeLogin })
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = identidade;
             None
         }
     }
 
-    /// Ligada é o valor existir com a linha deste executável. Um valor com outra linha, deixado
-    /// por uma instalação noutro lugar, não conta: ligar o troca por esta.
+    /// No Windows, ligada é o valor existir com a linha deste executável. Um valor com outra
+    /// linha, deixado por uma instalação noutro lugar, não conta: ligar o troca por esta. No
+    /// macOS, é o item de login estar valendo.
     pub fn ligada(&self) -> bool {
-        registro::ler(&self.chave, &self.nome).is_some_and(|lido| lido == self.comando)
+        match &self.como {
+            Como::Registro { chave, nome, comando } => registro::ler(chave, nome).is_some_and(|lido| lido == *comando),
+            #[cfg(target_os = "macos")]
+            Como::ItemDeLogin => item_de_login::ligado(),
+        }
     }
 
     pub fn ligar(&self) -> std::io::Result<()> {
-        registro::gravar(&self.chave, &self.nome, &self.comando)
+        match &self.como {
+            Como::Registro { chave, nome, comando } => registro::gravar(chave, nome, comando),
+            #[cfg(target_os = "macos")]
+            Como::ItemDeLogin => item_de_login::ligar(),
+        }
     }
 
     pub fn desligar(&self) -> std::io::Result<()> {
-        registro::apagar(&self.chave, &self.nome)
+        match &self.como {
+            Como::Registro { chave, nome, .. } => registro::apagar(chave, nome),
+            #[cfg(target_os = "macos")]
+            Como::ItemDeLogin => item_de_login::desligar(),
+        }
     }
 
     /// Troca o estado e devolve o novo, lido de volta do registro.
@@ -168,6 +203,82 @@ mod registro {
             ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
             outro => Err(erro(outro)),
         }
+    }
+}
+
+/// O app como item de login do macOS, pelo `SMAppService` do framework ServiceManagement, que
+/// não tem crate: as chamadas vão pelo runtime do Objective-C.
+#[cfg(target_os = "macos")]
+mod item_de_login {
+    use std::io;
+
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSBundle;
+
+    #[link(name = "ServiceManagement", kind = "framework")]
+    unsafe extern "C" {}
+
+    /// O identificador do pacote do app (`distribuicao/macos/Info.plist`).
+    const IDENTIFICADOR: &str = "com.awikabot.desktop";
+    /// `SMAppServiceStatusEnabled`: o item vale e abre o app na entrada.
+    const LIGADO: isize = 1;
+    /// `SMAppServiceStatusRequiresApproval`: registrado, à espera de a pessoa permitir nos Ajustes.
+    const A_ESPERA_DA_PESSOA: isize = 2;
+
+    /// O app foi aberto do pacote dele, e não de um executável solto.
+    pub fn do_pacote() -> bool {
+        NSBundle::mainBundle().bundleIdentifier().is_some_and(|identificador| identificador.to_string() == IDENTIFICADOR)
+    }
+
+    fn classe() -> Option<&'static AnyClass> {
+        AnyClass::get(c"SMAppService")
+    }
+
+    /// O serviço do próprio app (`+[SMAppService mainAppService]`), do macOS 13 em diante.
+    fn servico() -> Option<Retained<AnyObject>> {
+        // SAFETY: método de classe sem argumentos, que devolve um objeto.
+        unsafe { msg_send![classe()?, mainAppService] }
+    }
+
+    fn situacao() -> Option<isize> {
+        let servico = servico()?;
+        // SAFETY: `status` não tem argumentos e devolve um NSInteger.
+        Some(unsafe { msg_send![&servico, status] })
+    }
+
+    pub fn ligado() -> bool {
+        situacao() == Some(LIGADO)
+    }
+
+    fn sem_servico() -> io::Error {
+        io::Error::new(io::ErrorKind::Unsupported, "o macOS não tem o serviço de itens de login (pede o 13 ou mais novo)")
+    }
+
+    pub fn ligar() -> io::Result<()> {
+        let servico = servico().ok_or_else(sem_servico)?;
+        // SAFETY: o argumento é o ponteiro opcional para o erro, que não é pedido.
+        let feito: bool = unsafe { msg_send![&servico, registerAndReturnError: std::ptr::null_mut::<*mut AnyObject>()] };
+        if situacao() == Some(A_ESPERA_DA_PESSOA) {
+            // O macOS pede que a pessoa permita o item nos Ajustes do Sistema: eles abrem no lugar.
+            if let Some(classe) = classe() {
+                // SAFETY: método de classe sem argumentos e sem retorno.
+                let _: () = unsafe { msg_send![classe, openSystemSettingsLoginItems] };
+            }
+            return Ok(());
+        }
+        if feito { Ok(()) } else { Err(io::Error::other("o macOS recusou o item de login")) }
+    }
+
+    pub fn desligar() -> io::Result<()> {
+        let servico = servico().ok_or_else(sem_servico)?;
+        if !matches!(situacao(), Some(LIGADO | A_ESPERA_DA_PESSOA)) {
+            return Ok(());
+        }
+        // SAFETY: como em `ligar`.
+        let feito: bool = unsafe { msg_send![&servico, unregisterAndReturnError: std::ptr::null_mut::<*mut AnyObject>()] };
+        if feito { Ok(()) } else { Err(io::Error::other("o macOS não tirou o item de login")) }
     }
 }
 

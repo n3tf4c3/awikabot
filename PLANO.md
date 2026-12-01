@@ -846,9 +846,110 @@ Em 30/11 saiu a versão 0.1.7, de `340f467` (merge do PR 93). Leva a quem já in
 
 Não coberto, desta versão: Home e End, o piscar e o arrasto vistos numa janela; um leitor de tela; o rascunho no disco com a recusa do token pelo servidor, que só tem teste sem tela.
 
+### Passo 5: plano do macOS (2026-11-30)
+
+Com a 0.1.7 publicada no Windows, o titular escolheu o macOS como próxima frente. Hoje o app compila e passa nos testes na CI do macOS, mas ninguém viu a tela, e não há pacote.
+
+**Decisões do titular, em 30/11:**
+
+| Pergunta | Escolha |
+|---|---|
+| Quem abre o app num Mac | Ninguém, por enquanto: só as máquinas macOS da CI do GitHub, que não custam nada num repositório público. A tela é conferida por capturas. |
+| Conta de desenvolvedor da Apple | Ainda não. O pacote sai sem notarização, só para teste: o macOS o bloqueia, e ele só abre com clique direito > Abrir ou pelo Terminal. Não se publica assim. |
+| O que entra nesta rodada | Além do pacote: o ícone na barra de menus, o rascunho guardado cifrado, o atualizador e o "Abrir ao entrar no Mac". |
+| Identificador do pacote | `com.awikabot.desktop`, do domínio que já é do titular. As Chaves, os avisos e a notarização ficam presos a ele. |
+
+**Passos:**
+
+1. **Prova na CI** (`spike/`). Numa máquina macOS do GitHub, com o build de release:
+   - a janela desenha? A GPUI usa Metal, e há relato de máquina da CI sem Metal;
+   - a captura da tela sai, ou o macOS pede a permissão de gravar a tela?
+   - dá para mandar teclas e cliques à janela, ou isso pede a permissão de acessibilidade?
+   - o aviso do sistema sai de um `.app` com assinatura ad hoc?
+   - as Chaves guardam a sessão sem pedir senha?
+
+   Verificar: as capturas guardadas como artefato da CI e olhadas. O resultado decide como a tela é conferida nos passos seguintes. Se a máquina da CI não desenhar, a frente para aqui, e a tela fica à espera de um Mac.
+2. **Pacote**:
+   - `.app` universal (arm64 e x86_64), com o `Info.plist` levando `com.awikabot.desktop` e a versão do workspace;
+   - o ícone `.icns`, saído do mesmo desenho (`scripts/icone.mjs`, montado com o `iconutil`);
+   - as licenças e a assinatura ad hoc;
+   - um `.dmg`.
+
+   O script fica em `apps/desktop/distribuicao/macos`, e um job da CI monta o pacote e o guarda como artefato. Verificar: o pacote abre na máquina da CI, e a versão e o identificador batem no `Info.plist` e no executável.
+3. **Barra de menus**: um ícone com "Abrir o awikabot", "Abrir ao entrar no Mac" e "Sair". Fechar a janela não encerra o app, que continua conectado e avisando dos pedidos. O ícone do Dock traz a janela de volta. Verificar: testes sem tela e a prova na CI.
+4. **Abrir ao entrar no Mac**: pelo `SMAppService`, a partir do macOS 13, desligado por padrão e ligado pelo menu. Verificar: o estado registrado, na CI. Ver o app abrindo numa entrada de sessão de verdade pede um Mac.
+5. **Rascunho cifrado**: uma chave aleatória guardada nas Chaves e o arquivo `rascunhos.bin` em `~/Library/Application Support/com.awikabot.desktop`. A cifra é autenticada, de uma crate do RustCrypto, que entra na lista de licenças e no `cargo deny`. A regra do arquivo é a mesma do Windows (`guarda_de_rascunhos.rs`). Verificar: testes e, na CI, o arquivo ilegível e o rascunho de volta depois de reabrir.
+6. **Atualizador**:
+   - a regra de confiança do macOS: a assinatura conferida pelo sistema contra um requisito com o Team ID e o identificador, e a versão lida no `Info.plist`;
+   - o download, a troca do `.app` e a reabertura;
+   - testes com dublês.
+
+   Fica desligado até existir o Team ID: sem a conta da Apple, não há assinatura a conferir nem release do Mac a oferecer.
+7. **Prova visual do Mac na CI**, no formato que o passo 1 permitir: parear, conversar, o cartão de aprovação, a barra de menus e o rascunho de volta.
+
+**Resultado da prova na CI (30/11).** Duas rodadas, numa máquina macOS 26.7 arm64 do GitHub, com o build de release num `.app` com assinatura ad hoc e o servidor de teste em loopback:
+
+| Pergunta | Resposta |
+|---|---|
+| A janela desenha? | Sim. A máquina tem Metal ("Apple Paravirtual device"). Na primeira rodada a janela veio sem nenhum texto: a GPUI do commit fixado só liga o sistema de texto do macOS com o recurso `font-kit` do `gpui_platform`, e sem ele não há texto nem aviso visível. Com o recurso ligado, na segunda rodada, o texto aparece em todas as telas, com acentos. No Windows o recurso não muda nada. |
+| A captura sai? | Sim, sem pedido de permissão: a máquina já dá acessibilidade e gravação de tela ao processo da CI. |
+| O teclado chega ao app? | Sim, por eventos mandados ao processo do app. O app pareou digitando o endereço, Tab, o código e Enter, e o texto digitado na conversa apareceu no campo. |
+| As Chaves guardam a sessão? | Sim, sem pedir senha, com o mesmo build. Entre builds com assinatura ad hoc diferentes, não foi testado. |
+| O aviso do sistema sai? | Não apareceu, com o Finder na frente e o pedido de aprovação chegando. Fica para o passo 3: pode ser o pedido de permissão de avisos, que ninguém vê na CI, ou a assinatura ad hoc. |
+
+Vistos nas capturas: a tela de pareamento, a conversa, o "Respondendo…", o cartão de aprovação com "Aprovar" e "Negar" e o "aguardando aprovação" na lista de bots. Dois ajustes de Mac apareceram:
+- o nome do computador vem como "Computador", porque o app procura `COMPUTERNAME` e `HOSTNAME`, que um app aberto pelo Finder não tem;
+- o menu do app só tem o nome, sem "Sair" nem atalhos. Entra no passo 3.
+
+Com isso, a prova visual do Mac (passo 7) pode rodar na CI, no mesmo formato da do Windows.
+
+**Resultado do pacote (passo 2, 30/11).** O `apps/desktop/distribuicao/macos/empacotar.sh` monta, na máquina macOS da CI, o `awikabot.app` universal e o `.dmg`, e a prova instala o app do `.dmg` em `/Applications` e o abre de lá.
+
+| Verificação | Resultado |
+|---|---|
+| Pacote | `awikabot-0.1.7-macos-universal.dmg`, 12 MB, com o `.app` e o atalho para Aplicativos. Executável universal (x86_64 e arm64), `com.awikabot.desktop`, versão 0.1.7 no `Info.plist`, assinatura ad hoc com o runtime endurecido. |
+| Caminhos da máquina | Nenhum no executável. Dois apareceram e foram tirados: o dos arquivos objeto, nos símbolos de depuração, que o pacote não leva; e o da pasta de build, guardado pela biblioteca de shaders de Metal da GPUI, que o compilador de Metal grava fora da troca de caminhos do Rust. O pacote compila em `/tmp/awikabot-distribuicao`, igual em qualquer máquina. |
+| Licenças | 424 componentes no macOS. Duas licenças novas, que só entram lá, foram aceitas pelo titular em 30/11: a MPL-2.0 do `option-ext`, que chega pelo `font-kit` do Zed, e a LLVM-exception do `rustix`. A lista do Windows não mudou. |
+| Instalado do `.dmg` | O app abriu de `/Applications`, com o ícone no Dock, pareou pelo teclado, guardou a sessão nas Chaves e mostrou a conversa e o cartão de aprovação. O Gatekeeper recusa o app, como se esperava sem a notarização. |
+| Ícone | Um terceiro gerador, `apps/desktop/distribuicao/macos/gerar-icone.mjs`, grava o `.icns` a partir do mesmo desenho, com o quadrado na grade dos ícones de app do macOS (824 de 1024 pontos). |
+
+**Resultado da barra de menus e do "Abrir ao entrar no Mac" (passos 3 e 4, 01/12).**
+
+O que entrou no app, só no macOS:
+- **Ícone na barra de menus.** Ocupa o lugar da bandeja, com o mesmo menu e o mesmo canal de eventos (`bandeja.rs`). A imagem é a letra do ícone numa tinta só, que o macOS pinta na cor da barra.
+- **Fechar a janela.** Pelo botão ou por Command+W, a janela só sai da tela.
+- **Reabertura.** Abrir o app de novo pelo Dock ou pelo Finder chega pelo `on_reopen` da GPUI e traz a janela.
+- **"Abrir ao entrar no Mac".** Usa o `SMAppService` (`inicializacao.rs`), só no build de release aberto do pacote.
+- **Menu do app.** Ganha "Esconder o awikabot" e "Sair do awikabot", com Command+H e Command+Q.
+- **Nome do computador.** Vem do `SCDynamicStoreCopyComputerName`, o mesmo dos Ajustes do Sistema.
+
+O Windows não muda: o texto do item do menu vem de uma constante por sistema.
+
+| Verificação | Resultado |
+|---|---|
+| clippy e testes no macOS, na CI | Passam: 319 testes e um ignorado, o do cofre de verdade, desligado na CI. |
+| Testes no Windows | Passam: 129 do app, como antes. |
+| Ícone na barra de menus | Aparece ao lado da lupa. No macOS 26 ele não é uma janela do app, e a prova o usa pela acessibilidade: o menu traz "Abrir o awikabot", "Abrir ao entrar no Mac" e "Sair". |
+| Fechar e reabrir | Command+W tira a janela da tela, com o app aberto. O "Abrir o awikabot" do menu e o ícone no Dock a trazem de volta. |
+| "Abrir ao entrar no Mac" | Ligado pelo menu, aparece marcado e fica registrado no macOS como item de login ativo e permitido, mesmo com a assinatura ad hoc. Desligado, a marca sai. Ver o app abrindo numa entrada de sessão de verdade pede um Mac. |
+| Sair | O "Sair" do menu e Command+Q encerram o app. |
+| Nome do computador | O do sistema: na CI, o nome da máquina dela. |
+| Aviso do sistema | O app pede a permissão e entrega o pedido de aviso sem erro, pelo registro do macOS. A máquina da CI não tem a Central de Notificações ligada ("Error connection with NotificationCenter"), e o aviso não aparece na tela. Ver o aviso pede um Mac. |
+
+**Até a conta da Apple, ficam parados:**
+- a assinatura Developer ID e a notarização;
+- o release público do Mac e o atualizador ligado;
+- as Chaves sem pedido de senha a cada versão: com assinatura ad hoc, cada build é outro app para o macOS, que pergunta de novo se ele pode ler a sessão;
+- talvez o aviso do sistema, conforme o passo 1.
+
+**Riscos:**
+- Sem Mac, a única janela é a da CI, e cada volta leva uns dez minutos.
+- A máquina da CI pode não desenhar nem capturar. Nesse caso, a parte visual espera um Mac.
+- Cada rodada da CI precisa de um envio ao GitHub, que pede a autorização do titular.
+
 ### Decisões que são do titular
 
-- **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige.
+- **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
 - **Quando**: depois de a primeira versão estar conferida no celular, ou em paralelo.
 
 ### Riscos
@@ -1394,7 +1495,7 @@ Não coberto:
 
 - Assinatura de cada pessoa ou chave de API no uso contínuo: depende da leitura dos termos acima. A prova usou a assinatura. A leitura de 26/11 (ver "Termos de uso dos motores") deixa a assinatura para quem roda o próprio servidor; para atender outra pessoa e para as equipes, a decisão segue aberta.
 - Túnel: o subdomínio foi escolhido em 26/11, `api.awikabot.com`, e o serviço do túnel está no compose (`docs/tunel.md`). O túnel foi criado no painel e ligado ao servidor do Pi em 26/11 (ver "Servidor no Pi pelo túnel"). Segue em aberto se o endereço ganha uma proteção na frente, além do pareamento.
-- App de desktop: quem confere a versão de Mac, e quando a etapa 6 começa. Ver "Etapa 6: plano do app de desktop".
+- App de desktop: a conta de desenvolvedor da Apple, sem a qual o Mac não tem release nem atualizador, e um Mac para ver a tela de verdade. Até lá, a tela do Mac é conferida só na CI. Ver "Passo 5: plano do macOS".
 - Papéis, motores e decisores: um decisor de fora como terceiro no caminho, a pasta da equipe e a vez da etapa 7 diante do que falta na primeira versão. Ver "Etapa 7: plano dos papéis, dos motores e dos decisores".
 
 ## Referência: OpenMausBot em 2026-11-23

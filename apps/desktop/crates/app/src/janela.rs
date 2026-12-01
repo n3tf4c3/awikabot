@@ -43,7 +43,7 @@ use crate::bandeja::{self, DaBandeja};
 use crate::campo::{CampoDeTexto, Confirmado};
 use crate::tema;
 
-actions!(janela, [ProximoCampo, CampoAnterior, Cancelar, AcionarBotao]);
+actions!(janela, [ProximoCampo, CampoAnterior, Cancelar, AcionarBotao, FecharAJanela]);
 
 const CONTEXTO: &str = "Janela";
 /// O contexto de um botão de cartão de aprovação com o teclado nele: é só aí que Enter e Espaço decidem.
@@ -68,6 +68,10 @@ pub fn registrar_teclas(cx: &mut App) {
         KeyBinding::new("enter", AcionarBotao, Some(CONTEXTO_DA_DECISAO)),
         KeyBinding::new("space", AcionarBotao, Some(CONTEXTO_DA_DECISAO)),
     ]);
+    // No macOS, Command+W fecha a janela, como o botão vermelho dela.
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([KeyBinding::new("cmd-w", FecharAJanela, Some(CONTEXTO))]);
+    }
 }
 
 /// Diz ao sistema quem é o app. Chamado uma vez, na partida, antes de abrir a janela.
@@ -99,6 +103,7 @@ enum Presenca {
 /// janela foi aberta sem aparecer.
 pub fn ligar_bandeja(janela: WindowHandle<Janela>, mut eventos: mpsc::UnboundedReceiver<DaBandeja>, sem_mostrar: bool, cx: &mut App) {
     let _ = janela.update(cx, |janela, window, cx| {
+        janela.com_bandeja = true;
         if sem_mostrar {
             janela.presenca = Presenca::NuncaMostrada;
         }
@@ -254,6 +259,8 @@ pub struct Janela {
     na_frente: bool,
     /// Se a janela está na tela ou só o ícone na bandeja.
     presenca: Presenca,
+    /// O app tem o ícone na bandeja (no macOS, na barra de menus): fechar a janela só a esconde.
+    com_bandeja: bool,
     /// Pedidos de aprovação com aviso do sistema ainda à mostra.
     avisados: HashSet<String>,
     /// O aviso de versão nova. Não existe onde não há pacote para baixar.
@@ -291,7 +298,30 @@ fn mensagem_do_erro(erro: &ErroApi) -> SharedString {
 
 fn nome_padrao_do_aparelho() -> String {
     // O nome que a pessoa vê na lista de aparelhos do servidor; ela pode trocar antes de parear.
+    #[cfg(target_os = "macos")]
+    if let Some(nome) = nome_do_mac() {
+        return nome;
+    }
     std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "Computador".to_owned())
+}
+
+/// O nome do Mac, como está em Ajustes do Sistema > Geral > Sobre. Um app aberto pelo Finder não
+/// tem as variáveis de ambiente de nome do computador.
+#[cfg(target_os = "macos")]
+fn nome_do_mac() -> Option<String> {
+    use objc2::rc::Retained;
+    use objc2_foundation::NSString;
+
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    unsafe extern "C" {
+        /// Devolve uma cópia do nome (um `CFString`, que é o mesmo objeto que um `NSString`), ou nulo.
+        fn SCDynamicStoreCopyComputerName(armazem: *const std::ffi::c_void, codificacao: *mut u32) -> *mut NSString;
+    }
+    // SAFETY: sem armazém e sem pedir a codificação, a função só lê o nome; a cópia que ela
+    // devolve passa a ser de quem chamou, e o `Retained` a libera.
+    let nome = unsafe { Retained::from_raw(SCDynamicStoreCopyComputerName(std::ptr::null(), std::ptr::null_mut())) }?.to_string();
+    let nome: String = nome.trim().chars().take(limites::NOME_DISPOSITIVO).collect();
+    (!nome.is_empty()).then_some(nome)
 }
 
 fn tema_para(window: &Window) -> tema::Tema {
@@ -333,6 +363,7 @@ impl Janela {
             desta_janela: window.window_handle(),
             na_frente: window.is_window_active(),
             presenca: Presenca::NaTela,
+            com_bandeja: false,
             avisados: HashSet::new(),
             atualizacao: atualizacao.map(|configuracao| cx.new(|cx| PainelDeAtualizacao::new(configuracao, cx))),
             guarda,
@@ -1459,6 +1490,16 @@ impl Janela {
     fn cancelar(&mut self, _: &Cancelar, _: &mut Window, cx: &mut Context<Self>) {
         self.fechar_formulario(cx);
     }
+
+    /// Command+W no macOS: o mesmo que o botão de fechar da janela. Com o ícone na barra de menus
+    /// ela só sai da tela; sem ele, fecha, e o app encerra.
+    fn fechar_a_janela(&mut self, _: &FecharAJanela, window: &mut Window, cx: &mut Context<Self>) {
+        if self.com_bandeja {
+            self.ir_para_a_bandeja(window, cx);
+        } else {
+            window.remove_window();
+        }
+    }
 }
 
 /// Os pedidos pendentes da conversa aberta cujos botões estão na tela, na ordem em que aparecem.
@@ -2152,6 +2193,7 @@ impl Render for Janela {
             .on_action(cx.listener(Self::proximo_campo))
             .on_action(cx.listener(Self::campo_anterior))
             .on_action(cx.listener(Self::cancelar))
+            .on_action(cx.listener(Self::fechar_a_janela))
             .size_full()
             .bg(tema::fundo())
             .text_color(tema::texto())

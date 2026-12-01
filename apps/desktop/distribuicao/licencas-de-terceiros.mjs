@@ -25,8 +25,15 @@ const ACEITAS = new Set([
   'CC0-1.0',
   'CDLA-Permissive-2.0',
   'ISC',
+  // Aceita pelo titular em 30/11/2026, para o pacote do macOS: a exceção só dá permissões a mais à
+  // Apache-2.0 (no rustix, que também oferece MIT).
+  'LLVM-exception',
   'MIT',
   'MIT-0',
+  // Aceita pelo titular em 30/11/2026, para o pacote do macOS: o option-ext chega pelo font-kit do
+  // Zed, sem o qual o Mac fica sem texto. A MPL-2.0 vale arquivo por arquivo: só o código dele
+  // continua aberto, e o pacote leva o texto da licença e o endereço do código.
+  'MPL-2.0',
   'Unicode-3.0',
   'Unlicense',
   'Zlib',
