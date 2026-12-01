@@ -2715,9 +2715,9 @@ mod testes {
             plataforma: "windows-x64".into(),
             atual: awikabot_cliente::atualizacao::Versao::deste_app(),
             pasta: pasta.clone(),
-            politica: crate::confianca::Politica::do_app(),
+            politica: crate::confianca::politica_de_ninguem(),
             espera: Duration::ZERO,
-            instalar: Arc::new(|_| Ok(())),
+            instalar: Arc::new(|_, _| Ok(())),
         };
         let servidor = ServidorDeTeste::subir();
         let guardada = parear_pela_api(&servidor, "Computador de teste");

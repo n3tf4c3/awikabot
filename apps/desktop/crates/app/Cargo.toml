@@ -49,6 +49,10 @@ keyring = { version = "3.6", default-features = false, features = ["apple-native
 # A cifra dos rascunhos guardados no disco. A mesma versão que o cliente HTTP já traz pelo TLS:
 # nenhuma biblioteca nova entra no executável.
 ring = "0.17"
+# A conferência do pacote de atualização: a assinatura da imagem de disco e a do app, pelo próprio
+# macOS. As mesmas versões, com os mesmos recursos, que as Chaves, o TLS e a GPUI já trazem.
+security-framework = "3"
+core-foundation = "0.10"
 # O ícone na barra de menus, o "Abrir ao entrar no Mac", esconder e mostrar a janela e o nome do
 # computador. As mesmas versões que a GPUI já traz; só os recursos usados aqui.
 objc2 = "0.6"

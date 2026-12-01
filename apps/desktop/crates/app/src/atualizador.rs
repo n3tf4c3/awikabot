@@ -1,10 +1,15 @@
 //! O painel de atualização do app: avisa que há versão nova, baixa quando a pessoa pede, confere
-//! de quem é o pacote e chama o instalador.
+//! de quem é o pacote e instala.
 //!
 //! Cada passo só acontece a pedido: consultar não baixa, baixar não instala. A consulta é no
 //! máximo uma por dia e pode ser desligada. O pacote só fica "pronto" depois de conferidos o
 //! tamanho, o hash (`awikabot_cliente::atualizacao`), a assinatura e que ele é o pacote da versão
 //! oferecida (`confianca`), e essa última conferência é refeita na hora de instalar.
+//!
+//! No Windows, o pacote é o instalador, e instalar é chamá-lo. No macOS, o pacote é a imagem de
+//! disco: o app sai de dentro dela já no download, e instalar é pô-lo no lugar do app em uso
+//! (`troca_do_app`). Lá, sem a conta de desenvolvedor da Apple, não há regra de confiança, e o
+//! painel não existe.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,10 +26,12 @@ use crate::tema;
 
 /// Como o instalador é chamado: em silêncio, só com a barra de progresso, fechando o app aberto
 /// e reabrindo-o no fim.
+#[cfg(not(target_os = "macos"))]
 const OPCOES_DO_INSTALADOR: [&str; 5] = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/REABRIR=1"];
 const AVISO_DE_ASSINATURA: &str = "O pacote baixado não é o que o app esperava (assinatura, produto ou versão) e foi apagado.";
 
-type Instalador = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
+/// Instala o que ficou pronto, da versão dada. Nos testes, só anota o que recebeu.
+type Instalador = Arc<dyn Fn(&Path, Versao) -> std::io::Result<()> + Send + Sync>;
 
 /// De onde vêm as versões e o que o painel precisa para trabalhar. Nos testes, tudo aponta para
 /// um servidor de mentira e uma pasta temporária.
@@ -42,22 +49,24 @@ pub struct Configuracao {
 }
 
 impl Configuracao {
-    /// A do app de verdade. `None` onde não há pacote para baixar, e em build de desenvolvimento,
-    /// que não se atualiza nem fala com a rede por conta própria.
+    /// A do app de verdade. `None` onde não há pacote para baixar, no macOS enquanto não houver a
+    /// conta da Apple, e em build de desenvolvimento, que não se atualiza nem fala com a rede por
+    /// conta própria.
     pub fn do_app() -> Option<Self> {
         if cfg!(debug_assertions) {
             return None;
         }
         let plataforma = atualizacao::plataforma()?;
-        let pasta = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("awikabot");
+        let politica = Politica::do_app()?;
+        let pasta = crate::protecao_de_dados::pasta_de_dados()?;
         Some(Self {
             origem: Origem::do_github(),
             plataforma: plataforma.to_owned(),
             atual: Versao::deste_app(),
             pasta,
-            politica: Politica::do_app(),
+            instalar: instalador_do_app(&politica),
+            politica,
             espera: Duration::from_secs(5),
-            instalar: Arc::new(chamar_instalador),
         })
     }
 
@@ -70,8 +79,30 @@ impl Configuracao {
     }
 }
 
-fn chamar_instalador(arquivo: &Path) -> std::io::Result<()> {
-    std::process::Command::new(arquivo).args(OPCOES_DO_INSTALADOR).spawn().map(|_| ())
+#[cfg(not(target_os = "macos"))]
+fn instalador_do_app(_politica: &Politica) -> Instalador {
+    Arc::new(|arquivo, _versao| std::process::Command::new(arquivo).args(OPCOES_DO_INSTALADOR).spawn().map(|_| ()))
+}
+
+/// No macOS, o app novo é conferido de novo onde vai ficar, com a mesma regra.
+#[cfg(target_os = "macos")]
+fn instalador_do_app(politica: &Politica) -> Instalador {
+    let politica = politica.clone();
+    Arc::new(move |pronto, versao| crate::troca_do_app::instalar_e_reabrir(pronto, &politica, versao))
+}
+
+/// O que ficou pronto no disco: no Windows, um arquivo; no macOS, a pasta do app.
+fn apagar(pronto: &Path) {
+    let _ = if pronto.is_dir() { std::fs::remove_dir_all(pronto) } else { std::fs::remove_file(pronto) };
+}
+
+/// O texto enquanto a instalação começa.
+fn texto_de_instalando(versao: Versao) -> String {
+    if cfg!(target_os = "macos") {
+        format!("Instalando a versão {versao}…")
+    } else {
+        format!("Abrindo o instalador da versão {versao}…")
+    }
 }
 
 fn agora_s() -> u64 {
@@ -112,16 +143,27 @@ pub struct PainelDeAtualizacao {
     _uso_dos_pacotes: UsoDaPastaDePacotes,
 }
 
-/// Baixa o pacote e confere de quem ele é e que é o da versão oferecida. O que não passa não fica no disco.
+/// Baixa o pacote, confere de quem ele é e que é o da versão oferecida, e devolve o que vai ser
+/// instalado: no Windows, o próprio pacote; no macOS, o app tirado da imagem de disco. O que não
+/// passa não fica no disco.
 fn baixar_e_conferir(configuracao: &Configuracao, oferta: &Oferta, cancelar: &AtomicBool) -> Result<PathBuf, ErroNoDownload> {
-    let arquivo = Atualizador::new(configuracao.origem.clone(), &configuracao.plataforma)
-        .baixar(oferta, &configuracao.pacotes(), cancelar, &mut |_| {})
+    let pacotes = configuracao.pacotes();
+    let baixado = Atualizador::new(configuracao.origem.clone(), &configuracao.plataforma)
+        .baixar(oferta, &pacotes, cancelar, &mut |_| {})
         .map_err(ErroNoDownload::Download)?;
-    if confianca::conferir(&arquivo, &configuracao.politica, oferta.versao).is_err() {
-        let _ = std::fs::remove_file(&arquivo);
-        return Err(ErroNoDownload::Assinatura);
+    match confianca::preparar(&baixado, &pacotes, &configuracao.politica, oferta.versao) {
+        Ok(pronto) => {
+            // No macOS, a imagem já deu o que tinha a dar.
+            if pronto != baixado {
+                let _ = std::fs::remove_file(&baixado);
+            }
+            Ok(pronto)
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&baixado);
+            Err(ErroNoDownload::Assinatura)
+        }
     }
-    Ok(arquivo)
 }
 
 enum ErroNoDownload {
@@ -251,17 +293,19 @@ impl PainelDeAtualizacao {
             let chamado = cx
                 .background_executor()
                 .spawn(async move {
-                    // O arquivo ficou no disco desde o download: tudo é conferido de novo antes de ele rodar.
+                    // O pacote ficou no disco desde o download: tudo é conferido de novo antes de ele ser usado.
                     if confianca::conferir(&arquivo, &configuracao.politica, versao).is_err() {
-                        let _ = std::fs::remove_file(&arquivo);
+                        apagar(&arquivo);
                         return Err(SharedString::from(AVISO_DE_ASSINATURA));
                     }
-                    (configuracao.instalar)(&arquivo).map_err(|erro| format!("Não deu para abrir o instalador: {erro}.").into())
+                    (configuracao.instalar)(&arquivo, versao).map_err(|erro| format!("Não deu para instalar a versão nova: {erro}.").into())
                 })
                 .await;
             painel
                 .update(cx, |painel, cx| match chamado {
-                    // O instalador fecha o app, troca o executável e o reabre; sair daqui é a parte do app.
+                    // No Windows, o instalador fecha o app, troca o executável e o reabre; no macOS,
+                    // o app já está trocado, e o processo da reabertura espera este sair. Sair
+                    // daqui é a parte do app.
                     Ok(()) => cx.quit(),
                     Err(motivo) => {
                         painel.estado = Estado::Falhou { oferta, motivo };
@@ -309,13 +353,9 @@ impl Render for PainelDeAtualizacao {
                             .on_click(cx.listener(|painel, _, _, cx| painel.instalar(cx))),
                     ),
             ),
-            Estado::Instalando { oferta } => Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(linha(format!("Abrindo o instalador da versão {}…", oferta.versao), tema::texto_secundario())),
-            ),
+            Estado::Instalando { oferta } => {
+                Some(div().flex().flex_col().gap_1().child(linha(texto_de_instalando(oferta.versao), tema::texto_secundario())))
+            }
             Estado::Falhou { motivo, .. } => Some(
                 div().flex().flex_col().gap_1().child(linha(motivo.to_string(), tema::estado_de_erro())).child(
                     botao("tentar-atualizacao", "Tentar de novo", false)
@@ -351,8 +391,22 @@ mod testes {
 
     use super::*;
 
+    /// A plataforma deste sistema, com os nomes de pacote que o app de verdade procura.
+    #[cfg(not(target_os = "macos"))]
     const PLATAFORMA: &str = "windows-x64";
-    const PACOTE: &str = "/dono/repositorio/releases/download/desktop-v0.2.0/awikabot-0.2.0-windows-x64.exe";
+    #[cfg(target_os = "macos")]
+    const PLATAFORMA: &str = "macos-universal";
+
+    /// O nome do pacote de uma versão.
+    fn nome_do_pacote(versao: &str) -> String {
+        let extensao = if cfg!(target_os = "macos") { "dmg" } else { "exe" };
+        format!("awikabot-{versao}-{PLATAFORMA}.{extensao}")
+    }
+
+    /// Onde o pacote da versão 0.2.0 é pedido.
+    fn pacote() -> String {
+        format!("/dono/repositorio/releases/download/desktop-v0.2.0/{}", nome_do_pacote("0.2.0"))
+    }
 
     fn caminho(pedido: &PedidoRecebido) -> String {
         pedido.linha.split(' ').nth(1).unwrap_or_default().to_owned()
@@ -366,14 +420,14 @@ mod testes {
     /// Publica uma versão com o pacote dado: o release, o manifesto e o arquivo, com os nomes que o app procura.
     fn publicar_a_versao(versao: &str, pacote: RespostaFalsa, conteudo: &[u8]) -> ServidorFalso {
         let hash: String = Sha256::digest(conteudo).iter().map(|byte| format!("{byte:02x}")).collect();
+        let arquivo = nome_do_pacote(versao);
         let manifesto = format!(
-            r#"{{"versao":"{versao}","plataforma":"{PLATAFORMA}","arquivo":"awikabot-{versao}-{PLATAFORMA}.exe","tamanho":{},"sha256":"{hash}"}}"#,
+            r#"{{"versao":"{versao}","plataforma":"{PLATAFORMA}","arquivo":"{arquivo}","tamanho":{},"sha256":"{hash}"}}"#,
             conteudo.len()
         );
-        let lista = format!(r#"[{{"tag_name":"desktop-v{versao}","assets":[{{"name":"awikabot-desktop-windows-x64.json"}}]}}]"#);
+        let lista = format!(r#"[{{"tag_name":"desktop-v{versao}","assets":[{{"name":"awikabot-desktop-{PLATAFORMA}.json"}}]}}]"#);
         let do_release = format!("/dono/repositorio/releases/download/desktop-v{versao}");
-        let (do_manifesto, do_pacote) =
-            (format!("{do_release}/awikabot-desktop-{PLATAFORMA}.json"), format!("{do_release}/awikabot-{versao}-{PLATAFORMA}.exe"));
+        let (do_manifesto, do_pacote) = (format!("{do_release}/awikabot-desktop-{PLATAFORMA}.json"), format!("{do_release}/{arquivo}"));
         ServidorFalso::subir(move |_, pedido| match caminho(pedido) {
             pedido if pedido == "/repos/dono/repositorio/releases?per_page=30&page=1" => RespostaFalsa::json(200, &lista),
             pedido if pedido == do_manifesto => RespostaFalsa::json(200, &manifesto),
@@ -422,7 +476,7 @@ mod testes {
             pasta: pasta.0.clone(),
             politica,
             espera: Duration::ZERO,
-            instalar: Arc::new(move |arquivo| {
+            instalar: Arc::new(move |arquivo, _versao| {
                 registro.lock().expect("trava").push(arquivo.to_owned());
                 Ok(())
             }),
@@ -431,12 +485,7 @@ mod testes {
     }
 
     fn de_ninguem() -> Politica {
-        Politica {
-            publicador: "Publicador de Teste".into(),
-            emissor_contem: "Autoridade de Teste".into(),
-            conferir_revogacao: false,
-            produto: "Produto de Teste".into(),
-        }
+        confianca::politica_de_ninguem()
     }
 
     fn abrir(configuracao: Configuracao, cx: &mut TestAppContext) -> (Entity<PainelDeAtualizacao>, VisualTestContext) {
@@ -503,7 +552,7 @@ mod testes {
 
         assert!(na_tela(&mut cx, "baixar-atualizacao") && !na_tela(&mut cx, "instalar-atualizacao"));
         assert!(pasta.preferencias().ultima_consulta_s.is_some_and(|quando| quando >= antes));
-        assert!(servidor.pedidos().iter().all(|pedido| caminho(pedido) != PACOTE), "consultar não baixa o pacote");
+        assert!(servidor.pedidos().iter().all(|pedido| caminho(pedido) != pacote()), "consultar não baixa o pacote");
         assert_eq!(pasta.pacotes(), Vec::<String>::new());
         assert!(chamadas.lock().expect("trava").is_empty());
 
@@ -681,7 +730,7 @@ mod testes {
         esperar(&mut cx, &painel, "aviso da versão 0.2.0", disponivel);
         // Outra janela, com a mesma pasta de pacotes, já baixou e conferiu a mesma versão: o pacote
         // dela está pronto, no nome final da versão.
-        let pronto = pasta.0.join("atualizacoes").join("awikabot-0.2.0-windows-x64.exe");
+        let pronto = pasta.0.join("atualizacoes").join(nome_do_pacote("0.2.0"));
         std::fs::create_dir_all(pronto.parent().expect("pasta de pacotes")).expect("criar a pasta de pacotes");
         std::fs::write(&pronto, &conteudo).expect("gravar o pacote pronto");
 
@@ -708,7 +757,9 @@ mod testes {
         let (painel, mut cx) = abrir(configuracao, cx);
         esperar(&mut cx, &painel, "aviso da versão 0.2.0", disponivel);
         clicar(&mut cx, "baixar-atualizacao");
-        esperar(&mut cx, &painel, "o pacote começou a ser pedido", |_| servidor.pedidos().iter().any(|pedido| caminho(pedido) == PACOTE));
+        esperar(&mut cx, &painel, "o pacote começou a ser pedido", |_| {
+            servidor.pedidos().iter().any(|pedido| caminho(pedido) == pacote())
+        });
         clicar(&mut cx, "cancelar-atualizacao");
         esperar(&mut cx, &painel, "de volta ao aviso", disponivel);
         assert_eq!(pasta.pacotes(), Vec::<String>::new());
@@ -846,12 +897,74 @@ mod testes {
         assert_eq!(pasta.pacotes(), vec!["pacote-do-primeiro.exe".to_owned()], "com outra instância aberta, nada é apagado");
     }
 
+    /// No macOS: a imagem de disco publicada, assinada, vira o app pronto, e instalar entrega o app
+    /// conferido. A imagem não fica no disco.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn no_mac_a_imagem_assinada_vira_o_app_pronto_e_instalar_entrega_o_app_conferido(cx: &mut TestAppContext) {
+        use crate::confianca::mac::apoio;
+
+        let _vez = apoio::um_por_vez();
+        let fonte = Pasta::nova();
+        std::fs::create_dir_all(&fonte.0).expect("criar a pasta da imagem");
+        let imagem = apoio::imagem_com_app(&fonte.0, "0.2.0");
+        let conteudo = std::fs::read(&imagem).expect("ler a imagem");
+        let servidor = publicar(RespostaFalsa::bytes(200, &conteudo), &conteudo);
+        let pasta = Pasta::nova();
+        let (configuracao, chamadas) = configurar(&servidor, &pasta, apoio::de_qualquer_um());
+        let (painel, mut cx) = abrir(configuracao, cx);
+        esperar(&mut cx, &painel, "aviso da versão 0.2.0", disponivel);
+
+        clicar(&mut cx, "baixar-atualizacao");
+        esperar(&mut cx, &painel, "app pronto", |painel| matches!(painel.estado, Estado::Pronta { .. }));
+        assert_eq!(pasta.pacotes(), vec!["awikabot-0.2.0.app".to_owned()], "só o app fica; a imagem sai");
+        assert!(chamadas.lock().expect("trava").is_empty(), "baixar não instala");
+
+        clicar(&mut cx, "instalar-atualizacao");
+        esperar(&mut cx, &painel, "a instalação é chamada", |_| !chamadas.lock().expect("trava").is_empty());
+        let pronto = pasta.0.join("atualizacoes").join("awikabot-0.2.0.app");
+        assert_eq!(chamadas.lock().expect("trava").clone(), vec![pronto.clone()]);
+        assert_eq!(confianca::conferir(&pronto, &apoio::de_qualquer_um(), Versao { maior: 0, menor: 2, correcao: 0 }), Ok(()));
+    }
+
+    /// No macOS: o app pronto que outro programa trocou no disco depois do download não é instalado.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn no_mac_o_app_pronto_alterado_no_disco_nao_e_instalado(cx: &mut TestAppContext) {
+        use crate::confianca::mac::apoio;
+
+        let _vez = apoio::um_por_vez();
+        let fonte = Pasta::nova();
+        std::fs::create_dir_all(&fonte.0).expect("criar a pasta da imagem");
+        let imagem = apoio::imagem_com_app(&fonte.0, "0.2.0");
+        let conteudo = std::fs::read(&imagem).expect("ler a imagem");
+        let servidor = publicar(RespostaFalsa::bytes(200, &conteudo), &conteudo);
+        let pasta = Pasta::nova();
+        let (configuracao, chamadas) = configurar(&servidor, &pasta, apoio::de_qualquer_um());
+        let (painel, mut cx) = abrir(configuracao, cx);
+        esperar(&mut cx, &painel, "aviso da versão 0.2.0", disponivel);
+        clicar(&mut cx, "baixar-atualizacao");
+        esperar(&mut cx, &painel, "app pronto", |painel| matches!(painel.estado, Estado::Pronta { .. }));
+
+        // Entre o download e o clique, o Info.plist do app pronto ganha um espaço.
+        let plist = pasta.0.join("atualizacoes/awikabot-0.2.0.app/Contents/Info.plist");
+        let mut texto = std::fs::read_to_string(&plist).expect("ler o Info.plist");
+        texto.push(' ');
+        std::fs::write(&plist, texto).expect("alterar o Info.plist");
+
+        clicar(&mut cx, "instalar-atualizacao");
+        esperar(&mut cx, &painel, "a instalação é recusada", |painel| matches!(painel.estado, Estado::Falhou { .. }));
+        assert!(chamadas.lock().expect("trava").is_empty(), "nada foi instalado");
+        assert_eq!(pasta.pacotes(), Vec::<String>::new(), "o app alterado foi apagado");
+    }
+
     #[test]
     fn o_app_de_desenvolvimento_nao_se_atualiza() {
         // Os testes rodam em build de desenvolvimento: nele o painel nem existe.
         assert!(Configuracao::do_app().is_none());
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn o_instalador_e_chamado_em_silencio_fechando_e_reabrindo_o_app() {
         assert_eq!(OPCOES_DO_INSTALADOR, ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/REABRIR=1"]);

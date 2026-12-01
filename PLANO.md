@@ -95,7 +95,7 @@ Um bot executa comandos, então o servidor equivale a um terminal remoto no Pi.
 4. Concluída em 23/11, no lado do servidor. Robustez no Pi: retomada depois de queda, backup do banco e health check vigiado.
    Verificar: derrubar o contêiner no meio de um turno e conferir o fluxo 5 na volta; restaurar o backup num ambiente descartável.
 5. Revisão de segurança e distribuição por TestFlight e teste interno da Play.
-6. App de desktop para Windows e Mac, em Rust com GPUI. No Windows, as versões 0.1.0 a 0.1.7 foram publicadas entre 24 e 30/11; desde a 0.1.6, fechar a janela deixa o app na bandeja, e desde a 0.1.7 o rascunho de cada conversa fica guardado no disco, cifrado. No Mac, a CI monta um pacote de teste, sem a assinatura da Apple, com a barra de menus, o "Abrir ao entrar no Mac" e o rascunho cifrado; o atualizador ainda não existe lá. Ver "Etapa 6: plano do app de desktop".
+6. App de desktop para Windows e Mac, em Rust com GPUI. No Windows, as versões 0.1.0 a 0.1.7 foram publicadas entre 24 e 30/11; desde a 0.1.6, fechar a janela deixa o app na bandeja, e desde a 0.1.7 o rascunho de cada conversa fica guardado no disco, cifrado. No Mac, a CI monta um pacote de teste, sem a assinatura da Apple, com a barra de menus, o "Abrir ao entrar no Mac" e o rascunho cifrado; o atualizador está escrito, mas desligado até a conta da Apple. Ver "Etapa 6: plano do app de desktop".
    Verificar: os fluxos 1 a 5 percorridos no Windows e num Mac, com o app instalado pelo pacote assinado.
 7. Papéis, motores e decisores: mais de um motor, escolhido em cada bot; equipes em que um bot orquestra e outros executam; e modelos de decisão que respondem a perguntas fechadas. Em 26/11 foram feitos os passos 1 a 4: a prova dos motores, no Docker local; o catálogo e o motor por bot; o Codex como segundo motor, pronto no catálogo depois do runbook no Pi; e o juiz, primeiro decisor, que passou por teste e com os dois motores num contêiner local e que nenhuma tela usa ainda. Em 27/11 o Antigravity entrou como terceiro motor, ainda em prova: faltam a chave de API e o Pi. Não estão feitos a equipe, que depende do aviso push da etapa 3, nem o decisor rápido. Ver "Etapa 7: plano dos papéis, dos motores e dos decisores" e os resultados: "Etapa 7, passo 1: resultado da prova", "Etapa 7, passo 2: resultado do catálogo e do motor por bot", "Etapa 7, passo 3: resultado do segundo motor", "Etapa 7, passo 4: resultado do juiz" e "Etapa 7: resultado do driver do Antigravity".
    Verificar: um pedido feito a uma equipe, no aparelho, com dois motores diferentes, cada ação aprovada pela pessoa e a entrega conferida por um decisor.
@@ -884,7 +884,7 @@ Com a 0.1.7 publicada no Windows, o titular escolheu o macOS como próxima frent
    - o download, a troca do `.app` e a reabertura;
    - testes com dublês.
 
-   Fica desligado até existir o Team ID: sem a conta da Apple, não há assinatura a conferir nem release do Mac a oferecer.
+   Fica desligado até existir o Team ID: sem a conta da Apple, não há assinatura a conferir nem release do Mac a oferecer. O pacote saiu a imagem de disco, assinada, e a versão entrou no próprio requisito (ver o resultado).
 7. **Prova visual do Mac na CI**, no formato que o passo 1 permitir: parear, conversar, o cartão de aprovação, a barra de menus e o rascunho de volta.
 
 **Resultado da prova na CI (30/11).** Duas rodadas, numa máquina macOS 26.7 arm64 do GitHub, com o build de release num `.app` com assinatura ad hoc e o servidor de teste em loopback:
@@ -957,6 +957,28 @@ A regra da cifra não depende do sistema e roda nos testes de qualquer computado
 | Recusa do token pelo servidor | Com os aparelhos revogados no servidor, o app voltou à tela de pareamento, "O servidor não reconhece mais este computador", e apagou o arquivo e a sessão das Chaves. No Windows, esse caminho só tem teste sem tela. |
 
 Não visto: as Chaves pedindo de novo a chave dos rascunhos depois de outro build com assinatura ad hoc, como já acontece com a sessão. Isso pede um Mac.
+
+**Resultado do atualizador (passo 6, 01/12).** O atualizador do Mac está escrito e testado, e fica desligado: sem o time da conta da Apple (`TIME_DA_APPLE`, em `confianca/mac.rs`), a regra não existe e o painel não aparece.
+
+- **Pacote.** A imagem de disco, a mesma que a pessoa baixa (`awikabot-<versão>-macos-universal.dmg`), com o manifesto de sempre. Ela vai assinada: o empacotador passou a assinar também o `.dmg`, por ora com a assinatura ad hoc.
+- **Conferência.** O macOS confere a assinatura da imagem antes de ela ser montada, só para leitura e sem aparecer no Finder. O app de dentro é copiado para a pasta de pacotes e conferido por um requisito só, que o próprio macOS avalia contra o que a assinatura cobre: certificado Developer ID da Apple, o time, o identificador `com.awikabot.desktop` e a versão do `Info.plist`. Um app antigo do mesmo time, assinado de verdade, não passa por versão nova.
+- **Revogação.** A regra do app exige a resposta da Apple sobre a revogação do certificado, como a do Windows.
+- **Instalação.** O app pronto é conferido de novo e copiado para a pasta do app em uso, onde a cópia é conferida mais uma vez. Só então as duas pastas trocam de lugar; se a cópia não entra, o app em uso volta. Um processo à parte espera o app sair, por até 30 segundos, e abre a versão nova.
+- **Bibliotecas.** A `security-framework` e a `core-foundation`, que as Chaves, o TLS e a GPUI já trazem, com os mesmos recursos. Nenhuma biblioteca nem licença nova entra no executável.
+
+Os testes do Mac montam, na hora, apps e imagens com a assinatura ad hoc e uma regra de teste que aceita qualquer assinante. A troca e o comando da reabertura não dependem do sistema e rodam também no Windows.
+
+| Verificação | Resultado |
+|---|---|
+| Testes da regra, no macOS | 8: o app com o identificador e a versão esperados passa; outra versão, outro app, o time de mentira, o `Info.plist` alterado, um arquivo a mais, o app sem assinatura e um atalho no lugar do app não passam. A imagem sem assinatura não chega a ser montada; a de uma versão antiga, a sem o app e um arquivo que nem é imagem são recusados, e nada sobra no disco nem montado. O requisito do time de verdade é aceito pelo macOS. |
+| Painel, no macOS | 2: a imagem publicada vira o app pronto, a imagem sai do disco e instalar entrega o app conferido; o app pronto alterado no disco depois do download não é instalado e é apagado. |
+| Troca e reabertura | 6, no Windows e no macOS. Rodados no Windows contra duas versões com defeito de propósito, a que não confere a cópia e a que deixa a cópia recusada para trás: cada uma reprovou os testes certos. |
+| Texto da regra | 3, em qualquer sistema: o time só entra no formato da Apple, um time configurado fora do formato não desliga o atualizador sem aviso, e o requisito exige Developer ID, o time, o app e a versão. |
+| clippy e testes no macOS, na CI | Passam: 338 testes e um ignorado, o do cofre de verdade. |
+| Testes no Windows | Passam: rustfmt, clippy e os 354 do workspace, 145 deles do app. O comportamento do Windows só mudou no texto do erro de instalação. |
+| Pacote na CI | O `.dmg` saiu assinado e conferido (12 MB). |
+
+Não visto: a troca do app em uso e a reabertura num app instalado, e a regra com um certificado Developer ID de verdade. As duas coisas pedem a conta da Apple.
 
 **Até a conta da Apple, ficam parados:**
 - a assinatura Developer ID e a notarização;
