@@ -503,6 +503,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
+ "ring",
  "sha2",
  "unicode-segmentation",
  "windows-sys 0.61.2",

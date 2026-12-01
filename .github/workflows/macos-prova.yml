@@ -2,10 +2,11 @@ name: Prova do macOS
 
 # Prova descartável do passo 5 da etapa 6 (spike/macos-ci): o app de desktop numa máquina macOS
 # da CI, para saber se a janela desenha, se a captura sai e se o teclado chega ao app. Roda a cada
-# envio da branch desktop-macos, ou à mão. Não é verificação exigida pela main.
+# envio de uma branch do macOS (desktop-macos e desktop-macos-*), ou à mão. Não é verificação
+# exigida pela main.
 on:
   push:
-    branches: [desktop-macos]
+    branches: [desktop-macos, 'desktop-macos-*']
   workflow_dispatch:
 
 permissions:

@@ -46,6 +46,9 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
+# A cifra dos rascunhos guardados no disco. A mesma versão que o cliente HTTP já traz pelo TLS:
+# nenhuma biblioteca nova entra no executável.
+ring = "0.17"
 # O ícone na barra de menus, o "Abrir ao entrar no Mac", esconder e mostrar a janela e o nome do
 # computador. As mesmas versões que a GPUI já traz; só os recursos usados aqui.
 objc2 = "0.6"
@@ -81,5 +84,7 @@ winresource = "0.1"
 [dev-dependencies]
 # O hash do pacote que o servidor de mentira publica nos testes do atualizador.
 sha2 = "0.10"
+# A regra da cifra dos rascunhos do macOS, testada em qualquer sistema.
+ring = "0.17"
 awikabot-cliente = { workspace = true, features = ["teste-suporte"] }
 gpui = { workspace = true, features = ["test-support"] }

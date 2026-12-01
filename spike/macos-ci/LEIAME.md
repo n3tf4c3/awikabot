@@ -10,6 +10,12 @@ Sem Mac, a única tela de macOS a que o projeto tem acesso é a das máquinas do
 4. **Chaves.** As Chaves guardam a sessão de um `.app` com assinatura ad hoc, sem pedir senha?
 5. **Aviso do sistema.** O aviso de pedido de aprovação sai, com o app fora da frente?
 
-Roda pelo workflow `.github/workflows/macos-prova.yml`, a cada envio da branch `desktop-macos`, ou à mão. O relato, as capturas e o log do servidor de teste vão para um artefato da execução.
+Depois do pacote, a prova também confere o app instalado: a barra de menus, o "Abrir ao entrar no Mac" e o rascunho guardado. Do rascunho, ela confere:
 
-O servidor de teste roda na própria máquina, só em loopback, com o motor simulado, como no QA do Windows. Nada da prova toca o servidor de verdade, e o token da sessão nunca é impresso: a prova só pergunta às Chaves se o item existe.
+- o arquivo cifrado depois de o app sair, sem o texto às claras;
+- o texto de volta no campo quando o app abre de novo, copiado do campo pela área de transferência;
+- o arquivo apagado quando o servidor recusa o token.
+
+Roda pelo workflow `.github/workflows/macos-prova.yml`, a cada envio de uma branch do macOS (`desktop-macos` e `desktop-macos-*`), ou à mão. O relato, as capturas e o log do servidor de teste vão para um artefato da execução.
+
+O servidor de teste roda na própria máquina, só em loopback, com o motor simulado, como no QA do Windows. Nada da prova toca o servidor de verdade. O token da sessão e a chave dos rascunhos nunca são impressos: a prova só pergunta às Chaves se cada item existe.

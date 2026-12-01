@@ -95,7 +95,7 @@ Um bot executa comandos, então o servidor equivale a um terminal remoto no Pi.
 4. Concluída em 23/11, no lado do servidor. Robustez no Pi: retomada depois de queda, backup do banco e health check vigiado.
    Verificar: derrubar o contêiner no meio de um turno e conferir o fluxo 5 na volta; restaurar o backup num ambiente descartável.
 5. Revisão de segurança e distribuição por TestFlight e teste interno da Play.
-6. App de desktop para Windows e Mac, em Rust com GPUI. No Windows, as versões 0.1.0 a 0.1.7 foram publicadas entre 24 e 30/11; desde a 0.1.6, fechar a janela deixa o app na bandeja, e desde a 0.1.7 o rascunho de cada conversa fica guardado no disco, cifrado. O Mac ainda não tem pacote. Ver "Etapa 6: plano do app de desktop".
+6. App de desktop para Windows e Mac, em Rust com GPUI. No Windows, as versões 0.1.0 a 0.1.7 foram publicadas entre 24 e 30/11; desde a 0.1.6, fechar a janela deixa o app na bandeja, e desde a 0.1.7 o rascunho de cada conversa fica guardado no disco, cifrado. No Mac, a CI monta um pacote de teste, sem a assinatura da Apple, com a barra de menus, o "Abrir ao entrar no Mac" e o rascunho cifrado; o atualizador ainda não existe lá. Ver "Etapa 6: plano do app de desktop".
    Verificar: os fluxos 1 a 5 percorridos no Windows e num Mac, com o app instalado pelo pacote assinado.
 7. Papéis, motores e decisores: mais de um motor, escolhido em cada bot; equipes em que um bot orquestra e outros executam; e modelos de decisão que respondem a perguntas fechadas. Em 26/11 foram feitos os passos 1 a 4: a prova dos motores, no Docker local; o catálogo e o motor por bot; o Codex como segundo motor, pronto no catálogo depois do runbook no Pi; e o juiz, primeiro decisor, que passou por teste e com os dois motores num contêiner local e que nenhuma tela usa ainda. Em 27/11 o Antigravity entrou como terceiro motor, ainda em prova: faltam a chave de API e o Pi. Não estão feitos a equipe, que depende do aviso push da etapa 3, nem o decisor rápido. Ver "Etapa 7: plano dos papéis, dos motores e dos decisores" e os resultados: "Etapa 7, passo 1: resultado da prova", "Etapa 7, passo 2: resultado do catálogo e do motor por bot", "Etapa 7, passo 3: resultado do segundo motor", "Etapa 7, passo 4: resultado do juiz" e "Etapa 7: resultado do driver do Antigravity".
    Verificar: um pedido feito a uma equipe, no aparelho, com dois motores diferentes, cada ação aprovada pela pessoa e a entrega conferida por um decisor.
@@ -878,7 +878,7 @@ Com a 0.1.7 publicada no Windows, o titular escolheu o macOS como próxima frent
    O script fica em `apps/desktop/distribuicao/macos`, e um job da CI monta o pacote e o guarda como artefato. Verificar: o pacote abre na máquina da CI, e a versão e o identificador batem no `Info.plist` e no executável.
 3. **Barra de menus**: um ícone com "Abrir o awikabot", "Abrir ao entrar no Mac" e "Sair". Fechar a janela não encerra o app, que continua conectado e avisando dos pedidos. O ícone do Dock traz a janela de volta. Verificar: testes sem tela e a prova na CI.
 4. **Abrir ao entrar no Mac**: pelo `SMAppService`, a partir do macOS 13, desligado por padrão e ligado pelo menu. Verificar: o estado registrado, na CI. Ver o app abrindo numa entrada de sessão de verdade pede um Mac.
-5. **Rascunho cifrado**: uma chave aleatória guardada nas Chaves e o arquivo `rascunhos.bin` em `~/Library/Application Support/com.awikabot.desktop`. A cifra é autenticada, de uma crate do RustCrypto, que entra na lista de licenças e no `cargo deny`. A regra do arquivo é a mesma do Windows (`guarda_de_rascunhos.rs`). Verificar: testes e, na CI, o arquivo ilegível e o rascunho de volta depois de reabrir.
+5. **Rascunho cifrado**: uma chave aleatória guardada nas Chaves e o arquivo `rascunhos.bin` em `~/Library/Application Support/com.awikabot.desktop`. A cifra é autenticada. O plano previa uma crate do RustCrypto; saiu a `ring`, que já entra no executável pelo TLS (ver o resultado). A regra do arquivo é a mesma do Windows (`guarda_de_rascunhos.rs`). Verificar: testes e, na CI, o arquivo ilegível e o rascunho de volta depois de reabrir.
 6. **Atualizador**:
    - a regra de confiança do macOS: a assinatura conferida pelo sistema contra um requisito com o Team ID e o identificador, e a versão lida no `Info.plist`;
    - o download, a troca do `.app` e a reabertura;
@@ -935,6 +935,28 @@ O Windows não muda: o texto do item do menu vem de uma constante por sistema.
 | Sair | O "Sair" do menu e Command+Q encerram o app. |
 | Nome do computador | O do sistema: na CI, o nome da máquina dela. |
 | Aviso do sistema | O app pede a permissão e entrega o pedido de aviso sem erro, pelo registro do macOS. A máquina da CI não tem a Central de Notificações ligada ("Error connection with NotificationCenter"), e o aviso não aparece na tela. Ver o aviso pede um Mac. |
+
+**Resultado do rascunho cifrado (passo 5, 01/12).**
+
+No build de release do macOS, os rascunhos vão para `rascunhos.bin` na pasta de suporte do app (`protecao_de_dados.rs`):
+- **Cifra.** AES-256-GCM, com um nonce aleatório a cada gravação e um contexto do app autenticado junto. O arquivo começa por uma marca com a versão do formato.
+- **Chave.** 32 bytes aleatórios, nas Chaves, no serviço do app, ao lado da sessão (item `rascunhos`). Ela nasce na primeira gravação, e a leitura nunca a cria.
+- **Chaves que não respondem.** Nada é cifrado, e nenhuma chave nova toma o lugar da guardada, o que perderia o arquivo. Uma chave nova que não se grava também não cifra nada.
+- **Biblioteca.** A `ring`, que o cliente HTTP já traz pelo TLS. Nenhuma biblioteca nem licença nova entra no executável, e o `cargo deny` não muda.
+- **Regra do arquivo.** A do Windows: preso à sessão que o escreveu, apagado pelo "Desparear" e pela recusa do token.
+
+A regra da cifra não depende do sistema e roda nos testes de qualquer computador. A chave nas Chaves é a única parte só do Mac.
+
+| Verificação | Resultado |
+|---|---|
+| Testes da cifra | 6, no Windows e no macOS: a abertura seguinte decifra o arquivo, e o byte trocado, o arquivo curto, outra chave e outro contexto não decifram. Também cobrem a leitura que não cria chave, as Chaves que não respondem e a chave do tamanho errado. Rodados contra duas versões com defeito de propósito, a que cria chave quando a leitura falha e a que ignora a falha ao gravar a chave: cada uma reprovou o teste certo. |
+| clippy e testes no macOS, na CI | Passam: 325 testes e um ignorado, o do cofre de verdade. |
+| Testes no Windows | Passam: rustfmt, clippy e os 344 do workspace, 135 deles do app. |
+| Arquivo depois de sair do app | 209 bytes, começando pela marca do formato, sem o texto digitado nem o id do bot às claras. A chave está nas Chaves. |
+| Rascunho de volta | Ao abrir o app de novo, o texto digitado voltou ao campo da conversa, conferido copiando o campo pela área de transferência e pela captura. |
+| Recusa do token pelo servidor | Com os aparelhos revogados no servidor, o app voltou à tela de pareamento, "O servidor não reconhece mais este computador", e apagou o arquivo e a sessão das Chaves. No Windows, esse caminho só tem teste sem tela. |
+
+Não visto: as Chaves pedindo de novo a chave dos rascunhos depois de outro build com assinatura ad hoc, como já acontece com a sessão. Isso pede um Mac.
 
 **Até a conta da Apple, ficam parados:**
 - a assinatura Developer ID e a notarização;
