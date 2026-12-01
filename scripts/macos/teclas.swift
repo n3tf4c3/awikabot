@@ -2,7 +2,7 @@
 //   swift teclas.swift <pid> "texto" "<tab>" "outro texto" "<enter>"
 // Com o pid de um processo, as teclas vão para ele; com 0, vão para o sistema, como as do teclado
 // de verdade (é assim que se anda num menu aberto). O texto vai como caracteres; <tab>, <enter>,
-// <baixo>, <esc>, <cmd-a>, <cmd-c>, <cmd-w> e <cmd-q> vão como teclas.
+// <baixo>, <esc>, <espaco>, <cmd-a>, <cmd-c>, <cmd-v>, <cmd-w> e <cmd-q> vão como teclas.
 import CoreGraphics
 import Foundation
 
@@ -44,8 +44,10 @@ for parte in argumentos.dropFirst(2) {
     case "<enter>": tecla(36)
     case "<baixo>": tecla(125)
     case "<esc>": tecla(53)
+    case "<espaco>": tecla(49)
     case "<cmd-a>": tecla(0, .maskCommand)
     case "<cmd-c>": tecla(8, .maskCommand)
+    case "<cmd-v>": tecla(9, .maskCommand)
     case "<cmd-w>": tecla(13, .maskCommand)
     case "<cmd-q>": tecla(12, .maskCommand)
     default: texto(parte)

@@ -1,9 +1,8 @@
 name: Prova do macOS
 
-# Prova descartável do passo 5 da etapa 6 (spike/macos-ci): o app de desktop numa máquina macOS
-# da CI, para saber se a janela desenha, se a captura sai e se o teclado chega ao app. Roda a cada
-# envio de uma branch do macOS (desktop-macos e desktop-macos-*), ou à mão. Não é verificação
-# exigida pela main.
+# A prova visual do app de desktop no macOS (scripts/macos): o pacote instalado numa máquina macOS
+# da CI, percorrido pelo teclado e pelo mouse, com capturas da tela. Roda a cada envio de uma
+# branch do macOS (desktop-macos e desktop-macos-*), ou à mão. Não é verificação exigida pela main.
 on:
   push:
     branches: [desktop-macos, 'desktop-macos-*']
@@ -44,7 +43,7 @@ jobs:
         working-directory: apps/desktop
       # O pacote universal, sem assinatura da Apple, numa pasta fora de target/, que o cache guarda.
       - run: bash apps/desktop/distribuicao/macos/empacotar.sh "$RUNNER_TEMP/pacotes"
-      - run: bash spike/macos-ci/prova.sh "$RUNNER_TEMP/prova-macos" "$(ls -d "$RUNNER_TEMP"/pacotes/*-macos)"
+      - run: bash scripts/macos/prova-visual.sh "$RUNNER_TEMP/prova-macos" "$(ls -d "$RUNNER_TEMP"/pacotes/*-macos)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
