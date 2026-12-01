@@ -37,6 +37,8 @@ esperar_a_liberacao() {
 
 [ "${1:-}" = compose ] || { echo "docker de mentira: só atende a \"compose\"" >&2; exit 125; }
 shift
+# Em que projeto do Compose, e com que arquivo de ambiente, o pedido chegou.
+[ -z "${COMPOSE_PROJECT_NAME:-}" ] || anotar "projeto $COMPOSE_PROJECT_NAME ambiente ${COMPOSE_ENV_FILES:-}"
 sub=${1:-}
 [ $# -eq 0 ] || shift
 
