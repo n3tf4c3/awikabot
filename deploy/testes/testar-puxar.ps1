@@ -10,12 +10,21 @@ $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'puxar-backups.ps1'
 $raiz = Join-Path ([IO.Path]::GetTempPath()) ("awikabot-teste-puxar-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force $raiz | Out-Null
 
-# O ssh de mentira: só atende à listagem do puxar-backups.ps1, a partir da pasta FALSO_REMOTO.
+# O ssh de mentira: atende à listagem e à gravação do batimento do puxar-backups.ps1, a partir da
+# pasta FALSO_REMOTO.
 $falsoSsh = Join-Path $raiz 'ssh-de-mentira.ps1'
 Set-Content -LiteralPath $falsoSsh -Encoding ascii -Value @'
 $comando = $args[$args.Count - 1]
 Add-Content -LiteralPath $env:FALSO_REGISTRO -Value "ssh $comando"
 if ($env:FALSO_SSH -eq 'fora') { exit 255 }
+if ($comando -cmatch "^umask 077 && mkdir -p '([^']+)' && date \+%s > '([^']+)\.parcial' && mv -f '([^']+)\.parcial' '([^']+)'$") {
+    if ($env:FALSO_SSH -eq 'batimento-falha') { exit 1 }
+    if ($Matches[2] -cne $Matches[4] -or $Matches[3] -cne $Matches[4]) { exit 2 }
+    New-Item -ItemType Directory -Force (Join-Path $env:FALSO_REMOTO $Matches[1]) | Out-Null
+    $momento = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    [IO.File]::WriteAllText((Join-Path $env:FALSO_REMOTO $Matches[4]), "$momento`n")
+    exit 0
+}
 if ($comando -notmatch "^cd '([^']+)' && ") { exit 2 }
 $origem = Join-Path $env:FALSO_REMOTO $Matches[1]
 Get-ChildItem -LiteralPath $origem -Directory -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
@@ -80,14 +89,27 @@ function Novo-Dia([string]$pasta, [string]$dia) {
 function Dias([int]$de, [int]$ate) {
     $de..$ate | ForEach-Object { 'awikabot-202601{0:D2}T034500Z' -f $_ }
 }
-function Puxar([int]$manter = 14, [string]$servidor = 'conta@host', [string]$origem = 'backups') {
+function Puxar([int]$manter = 14, [string]$servidor = 'conta@host', [string]$origem = 'backups', [string]$batimento = '') {
     # O erro que o script escreve ao recusar é parte do resultado, não um defeito do teste.
     $ErrorActionPreference = 'Continue'
+    # Um argumento vazio não passa pelo -File do PowerShell 5.1: sem batimento, a opção não vai.
+    $extra = @()
+    if ($batimento -ne '') { $extra = @('-Batimento', $batimento) }
     $saida = & powershell -NoProfile -ExecutionPolicy Bypass -File $script -Servidor $servidor -Chave 'chave-de-mentira' `
-        -Origem $origem -Destino $script:destino -Manter $manter -Ssh $falsoSsh -Scp $falsoScp 2>&1
+        -Origem $origem -Destino $script:destino -Manter $manter -Ssh $falsoSsh -Scp $falsoScp @extra 2>&1
     $script:estado = $LASTEXITCODE
     $script:saida = ($saida | Out-String)
 }
+# O batimento gravado no host: uma linha com um momento (segundos desde 1970) entre os dois dados.
+function Batimento-Entre([string]$arquivo, [long]$de, [long]$ate) {
+    $caminho = Join-Path $script:remoto $arquivo
+    if (-not (Test-Path -LiteralPath $caminho)) { return $false }
+    $linhas = @(Get-Content -LiteralPath $caminho | Where-Object { $_ -ne '' })
+    if ($linhas.Count -ne 1 -or $linhas[0] -cnotmatch '^\d+$') { return $false }
+    $sinal = [long]$linhas[0]
+    return ($sinal -ge $de -and $sinal -le $ate)
+}
+function Agora { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 # Os dias completos de uma instância no destino: os três arquivos, o cifrado conferindo com o .sha256.
 function Dias-Completos([string]$instancia) {
     $pasta = Join-Path $script:destino $instancia
@@ -169,6 +191,39 @@ try {
         @(Get-ChildItem -LiteralPath $script:destino -Directory | Where-Object { $_.Name -cne 'uma' }).Count -eq 0 -and
         -not (Select-String -LiteralPath $env:FALSO_REGISTRO -Pattern 'scp .*(\.\./|;|UMA)' -CaseSensitive -Quiet) -and
         @(Select-String -LiteralPath (Join-Path $script:destino 'puxar.log') -Pattern 'ignorado').Count -eq 3)
+
+    Novo-Host @{ uma = (Dias 1 2) }
+    $comeco = Agora
+    Puxar -batimento 'batimentos/awikabot-copia'
+    $fim = Agora
+    Confere 'com -Batimento e sem falha: grava no host o momento do fim, depois de trazer os dias' (
+        $script:estado -eq 0 -and ((Dias-Completos 'uma') -join ',') -eq ((Dias 1 2) -join ',') -and
+        (Batimento-Entre 'batimentos/awikabot-copia' $comeco $fim) -and
+        (Select-String -LiteralPath (Join-Path $script:destino 'puxar.log') -Pattern 'batimento gravado' -Quiet))
+    New-Item -ItemType Directory -Force (Join-Path $script:remoto 'batimentos') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $script:remoto 'batimentos/awikabot-copia'), "1000`n")
+    Novo-Dia (Join-Path $script:remoto 'backups/uma') (Dias 3 3)
+    $gravacoes = @(Select-String -LiteralPath $env:FALSO_REGISTRO -Pattern '^ssh umask').Count
+    $env:FALSO_SCP = 'corrompe'
+    Puxar -batimento 'batimentos/awikabot-copia'
+    $env:FALSO_SCP = ''
+    Confere 'com -Batimento e um dia que nao entra: sai com erro e nao toca no batimento' (
+        $script:estado -ne 0 -and (Batimento-Entre 'batimentos/awikabot-copia' 1000 1000) -and
+        @(Select-String -LiteralPath $env:FALSO_REGISTRO -Pattern '^ssh umask').Count -eq $gravacoes)
+    $env:FALSO_SSH = 'batimento-falha'
+    Puxar -batimento 'batimentos/awikabot-copia'
+    $env:FALSO_SSH = ''
+    Confere 'o host nao grava o batimento: sai com erro e diz isso no registro, com os dias trazidos' (
+        $script:estado -ne 0 -and ((Dias-Completos 'uma') -join ',') -eq ((Dias 1 3) -join ',') -and
+        (Select-String -LiteralPath (Join-Path $script:destino 'puxar.log') -Pattern 'batimento nao foi gravado' -Quiet))
+
+    Novo-Host @{ uma = (Dias 1 1) }
+    $recusados = @('-x', '../batimento', 'batimentos/../../x', '/etc/batimento', "batimento'; rm -rf ~; echo '", 'batimentos/') | Where-Object {
+        Puxar -batimento $_
+        $script:estado -ne 0
+    }
+    Confere 'batimento fora do formato: recusa antes de falar com o host' (
+        $recusados.Count -eq 6 -and -not (Select-String -LiteralPath $env:FALSO_REGISTRO -Pattern '^(ssh|scp) ' -Quiet))
 
     Novo-Host @{ uma = (Dias 1 1) }
     Puxar -servidor 'conta@host;rm -rf ~'
