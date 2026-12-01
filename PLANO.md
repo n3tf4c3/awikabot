@@ -226,6 +226,9 @@ O servidor passa a aguentar queda, travamento e perda do volume. Nada mudou no c
 - **Queda**: o texto de uma resposta em andamento vai para o banco a cada segundo. Na volta, o turno interrompido aparece como falha com o que já tinha chegado, os pedidos de aprovação pendentes expiram e o bot aceita um turno novo. Numa parada normal, o servidor espera os turnos fecharem.
 - **Saúde vigiada**: `/healthz` passa pelo banco. A conferência da imagem derruba o servidor na terceira falha seguida, e o contêiner o levanta.
 - **Backup**: o comando `backup` copia o banco com o servidor no ar. O `deploy/backup.sh` junta o banco, as pastas dos bots e as conversas do motor num arquivo, sem o login. O `deploy/restaurar.sh` só restaura num volume sem esses dados.
+  - **Desde 01/12, diário e cifrado:** o host roda o `deploy/backup-diario.sh` para cada instância e cifra o arquivo com age. Uma tarefa agendada deste computador traz só os cifrados, conferidos pelo SHA-256 (`deploy/puxar-backups.ps1`), e cada lado guarda 14 dias.
+  - **Visto no Pi:** a primeira rodada, a do ambiente do agendamento e a restauração do arquivo num projeto de ensaio, que subiu saudável com os aparelhos revogados.
+  - **Falta:** conferir decifrando, com a chave privada, que fica fora do host e deste computador. Também falta um aviso quando a rotina falha.
 
 | Verificação | Resultado |
 |---|---|
