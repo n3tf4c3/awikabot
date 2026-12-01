@@ -18,6 +18,9 @@ aqui="$(cd "$(dirname "$0")" && pwd)"
 raiz="$(cd "$aqui/../.." && pwd)"
 pacote_do_servidor="$raiz/apps/server/dist/server.mjs"
 endereco="http://127.0.0.1:8790"
+# O que a prova digita na conversa, e onde o app guarda o rascunho dela.
+digitado="mensagem digitada na prova, com acentuação"
+rascunhos="$HOME/Library/Application Support/com.awikabot.desktop/rascunhos.bin"
 trabalho="$RUNNER_TEMP/awikabot-prova"
 relato="$saida/relato.txt"
 
@@ -42,7 +45,7 @@ pedir() {
 # O app na frente, pelo LaunchServices: sem Apple Events, que pediriam permissão.
 na_frente() { lsappinfo info -only name "$(lsappinfo front)" 2>&1; }
 
-rm -rf "$trabalho"
+rm -rf "$trabalho" "$(dirname "$rascunhos")"
 mkdir -p "$trabalho/servidor"
 
 anota "sistema: macOS $(sw_vers -productVersion), $(uname -m)"
@@ -100,7 +103,7 @@ if [ -n "$pid_do_app" ]; then
   anota "aparelhos ativos no servidor: $(ativos)"
 
   anota "--- digitar na conversa"
-  swift "$aqui/teclas.swift" "$pid_do_app" "mensagem digitada na prova, com acentuação" 2>&1 | tee -a "$relato"
+  swift "$aqui/teclas.swift" "$pid_do_app" "$digitado" 2>&1 | tee -a "$relato"
   sleep 2
   capturar 3-campo.png
 
@@ -166,6 +169,37 @@ if [ -n "$pid_do_app" ]; then
   sleep 3
   anota "app encerrado pelo Sair do menu: $(pgrep -x awikabot > /dev/null && echo nao || echo sim)"
 
+  anota "--- rascunho guardado no disco, cifrado"
+  if [ -f "$rascunhos" ]; then
+    anota "arquivo de rascunhos: sim, $(wc -c < "$rascunhos" | tr -d ' ') bytes"
+    anota "comeca pela marca do formato: $([ "$(head -c 21 "$rascunhos")" = "awikabot-rascunhos-1:" ] && echo sim || echo nao)"
+    anota "texto digitado as claras no arquivo: $(grep -qaF 'mensagem digitada' "$rascunhos" && echo sim || echo nao)"
+    anota "id do bot as claras no arquivo: $(grep -qaF "$bot" "$rascunhos" && echo sim || echo nao)"
+  else
+    anota "arquivo de rascunhos: nao"
+  fi
+  # Sem -w: só confere que o item existe, sem ler a chave.
+  anota "chave dos rascunhos nas Chaves: $(security find-generic-password -s awikabot -a rascunhos > /dev/null 2>&1 && echo sim || echo nao)"
+
+  anota "--- o rascunho de volta ao abrir o app"
+  open "$app"
+  sleep 8
+  pid_do_app="$(pgrep -x awikabot | head -1)"
+  printf '' | pbcopy
+  # O campo da conversa tem o foco: seleciona tudo e copia, como uma pessoa faria.
+  swift "$aqui/teclas.swift" "$pid_do_app" "<cmd-a>" "<cmd-c>" 2>&1 | tee -a "$relato"
+  sleep 1
+  copiado="$(LANG=en_US.UTF-8 pbpaste)"
+  anota "rascunho de volta no campo: $([ "$copiado" = "$digitado" ] && echo sim || echo "nao (${#copiado} caracteres copiados)")"
+  capturar 12-rascunho-de-volta.png
+
+  anota "--- a recusa do token pelo servidor apaga o rascunho"
+  servidor revogar-todos 2>&1 | tail -1 | tee -a "$relato"
+  for _ in $(seq 1 30); do [ -f "$rascunhos" ] || break; sleep 1; done
+  anota "arquivo de rascunhos depois da recusa: $([ -f "$rascunhos" ] && echo ficou || echo apagado)"
+  anota "sessao nas Chaves depois da recusa: $(security find-generic-password -s awikabot -a sessao > /dev/null 2>&1 && echo sim || echo nao)"
+  capturar 13-token-recusado.png
+
   anota "--- Command+Q"
   if ! pgrep -x awikabot > /dev/null; then
     open "$app"
@@ -180,4 +214,6 @@ fi
 
 kill "$pid_do_servidor" 2> /dev/null
 security delete-generic-password -s awikabot -a sessao > /dev/null 2>&1
+security delete-generic-password -s awikabot -a rascunhos > /dev/null 2>&1
+rm -rf "$HOME/Library/Application Support/com.awikabot.desktop"
 anota "--- fim"
