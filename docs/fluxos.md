@@ -26,7 +26,7 @@ O que quem cuida do servidor consegue completar, sem o app.
 
 ## App de desktop
 
-O desktop é mais um cliente dos mesmos fluxos (etapa 6, passos 1 a 3). A janela é testada sem tela, pelo apoio de testes da GPUI, com teclas e cliques nos botões de verdade, contra o servidor de verdade com o motor simulado. O que só a tela mostra é conferido no Windows com `scripts/desktop-prova-visual.ps1`. No macOS, a CI compila e roda os testes, e a prova `spike/macos-ci` instala o pacote numa máquina macOS do GitHub e confere por capturas o pareamento, a conversa, o cartão de aprovação e o ícone na barra de menus. Nenhuma pessoa viu a tela num Mac.
+O desktop é mais um cliente dos mesmos fluxos (etapa 6, passos 1 a 3). A janela é testada sem tela, pelo apoio de testes da GPUI, com teclas e cliques nos botões de verdade, contra o servidor de verdade com o motor simulado. O que só a tela mostra é conferido no Windows com `scripts/desktop-prova-visual.ps1`. No macOS, a CI compila e roda os testes, e a prova `spike/macos-ci` instala o pacote numa máquina macOS do GitHub e confere por capturas o pareamento, a conversa, o cartão de aprovação e o ícone na barra de menus. Ela também confere o rascunho guardado: o arquivo cifrado, o texto de volta ao abrir o app de novo e o arquivo apagado pela recusa do token. Nenhuma pessoa viu a tela num Mac.
 
 | ID | No desktop | Teste |
 |---|---|---|
