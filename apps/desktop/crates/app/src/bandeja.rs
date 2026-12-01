@@ -584,7 +584,7 @@ mod mac {
     use gpui::Window;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+    use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
         NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem,
         NSVariableStatusItemLength, NSView, NSWindow,
@@ -719,7 +719,7 @@ mod mac {
 
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         let botao = item.button(mtm)?;
-        let imagem = NSImage::initWithData(NSImage::alloc(mtm), &NSData::with_bytes(IMAGEM))?;
+        let imagem = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(IMAGEM))?;
         imagem.setSize(NSSize::new(LADO, LADO));
         imagem.setTemplate(true);
         botao.setImage(Some(&imagem));
