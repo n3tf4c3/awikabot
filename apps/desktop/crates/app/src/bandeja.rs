@@ -719,7 +719,7 @@ mod mac {
 
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         let botao = item.button(mtm)?;
-        let imagem = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(IMAGEM))?;
+        let imagem = NSImage::initWithData(NSImage::alloc(mtm), &NSData::with_bytes(IMAGEM))?;
         imagem.setSize(NSSize::new(LADO, LADO));
         imagem.setTemplate(true);
         botao.setImage(Some(&imagem));

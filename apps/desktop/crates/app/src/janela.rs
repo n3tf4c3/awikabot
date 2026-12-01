@@ -309,7 +309,17 @@ fn nome_padrao_do_aparelho() -> String {
 /// tem as variáveis de ambiente de nome do computador.
 #[cfg(target_os = "macos")]
 fn nome_do_mac() -> Option<String> {
-    let nome = objc2_foundation::NSHost::currentHost().localizedName()?.to_string();
+    use objc2::rc::Retained;
+    use objc2_foundation::NSString;
+
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    unsafe extern "C" {
+        /// Devolve uma cópia do nome (um `CFString`, que é o mesmo objeto que um `NSString`), ou nulo.
+        fn SCDynamicStoreCopyComputerName(armazem: *const std::ffi::c_void, codificacao: *mut u32) -> *mut NSString;
+    }
+    // SAFETY: sem armazém e sem pedir a codificação, a função só lê o nome; a cópia que ela
+    // devolve passa a ser de quem chamou, e o `Retained` a libera.
+    let nome = unsafe { Retained::from_raw(SCDynamicStoreCopyComputerName(std::ptr::null(), std::ptr::null_mut())) }?.to_string();
     let nome: String = nome.trim().chars().take(limites::NOME_DISPOSITIVO).collect();
     (!nome.is_empty()).then_some(nome)
 }
