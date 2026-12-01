@@ -1,6 +1,7 @@
 //! App de desktop do awikabot. Uma janela que pareia com o servidor, guarda a sessão no cofre
 //! do sistema, conversa com os bots e mostra os pedidos de aprovação, com aviso do sistema
-//! quando a janela não está na frente. No Windows, fechar a janela deixa o app na bandeja.
+//! quando a janela não está na frente. No Windows, fechar a janela deixa o app na bandeja; no
+//! macOS, com o ícone na barra de menus.
 
 // Em release no Windows, o app não abre um console junto.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -16,6 +17,7 @@ mod edicao;
 mod inicializacao;
 mod instancia;
 mod janela;
+mod menu_do_app;
 mod protecao_de_dados;
 mod tema;
 
@@ -77,10 +79,18 @@ fn main() {
         return;
     }
     instancia::marcar_como_aberto(janela::IDENTIDADE);
-    application().run(move |cx: &mut App| {
+    let aplicativo = application();
+    // No macOS, abrir o app já aberto (pelo Dock, pelo Finder) traz a janela de volta, como o
+    // "Abrir o awikabot" do ícone na barra de menus.
+    aplicativo.on_reopen(|_| {
+        #[cfg(target_os = "macos")]
+        bandeja::avisar_reabertura();
+    });
+    aplicativo.run(move |cx: &mut App| {
         campo::registrar_teclas(cx);
         janela::registrar_teclas(cx);
         janela::identificar_o_app(cx);
+        menu_do_app::registrar(cx);
         // Fechar a última janela encerra o app. Com o ícone na bandeja, fechar só a esconde, e
         // quem encerra é o "Sair" do menu.
         cx.on_window_closed(|cx, _| {

@@ -903,6 +903,16 @@ Vistos nas capturas: a tela de pareamento, a conversa, o "Respondendo…", o car
 
 Com isso, a prova visual do Mac (passo 7) pode rodar na CI, no mesmo formato da do Windows.
 
+**Resultado do pacote (passo 2, 30/11).** O `apps/desktop/distribuicao/macos/empacotar.sh` monta, na máquina macOS da CI, o `awikabot.app` universal e o `.dmg`, e a prova instala o app do `.dmg` em `/Applications` e o abre de lá.
+
+| Verificação | Resultado |
+|---|---|
+| Pacote | `awikabot-0.1.7-macos-universal.dmg`, 12 MB, com o `.app` e o atalho para Aplicativos. Executável universal (x86_64 e arm64), `com.awikabot.desktop`, versão 0.1.7 no `Info.plist`, assinatura ad hoc com o runtime endurecido. |
+| Caminhos da máquina | Nenhum no executável. Dois apareceram e foram tirados: o dos arquivos objeto, nos símbolos de depuração, que o pacote não leva; e o da pasta de build, guardado pela biblioteca de shaders de Metal da GPUI, que o compilador de Metal grava fora da troca de caminhos do Rust. O pacote compila em `/tmp/awikabot-distribuicao`, igual em qualquer máquina. |
+| Licenças | 424 componentes no macOS. Duas licenças novas, que só entram lá, foram aceitas pelo titular em 30/11: a MPL-2.0 do `option-ext`, que chega pelo `font-kit` do Zed, e a LLVM-exception do `rustix`. A lista do Windows não mudou. |
+| Instalado do `.dmg` | O app abriu de `/Applications`, com o ícone no Dock, pareou pelo teclado, guardou a sessão nas Chaves e mostrou a conversa e o cartão de aprovação. O Gatekeeper recusa o app, como se esperava sem a notarização. |
+| Ícone | Um terceiro gerador, `apps/desktop/distribuicao/macos/gerar-icone.mjs`, grava o `.icns` a partir do mesmo desenho, com o quadrado na grade dos ícones de app do macOS (824 de 1024 pontos). |
+
 **Até a conta da Apple, ficam parados:**
 - a assinatura Developer ID e a notarização;
 - o release público do Mac e o atualizador ligado;

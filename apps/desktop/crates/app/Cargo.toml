@@ -46,6 +46,34 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
+# O ícone na barra de menus, o "Abrir ao entrar no Mac", esconder e mostrar a janela e o nome do
+# computador. As mesmas versões que a GPUI já traz; só os recursos usados aqui.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSButton",
+    "NSCell",
+    "NSControl",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSBundle",
+    "NSData",
+    "NSGeometry",
+    "NSHost",
+    "NSObject",
+    "NSString",
+] }
 
 # Grava o ícone e a versão no executável do Windows, a partir do build.rs.
 [build-dependencies]

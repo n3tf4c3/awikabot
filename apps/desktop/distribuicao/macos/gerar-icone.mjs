@@ -1,7 +1,11 @@
-// Gera o ícone do app de desktop no macOS, o `awikabot.icns` versionado ao lado deste script. O
-// desenho está em `scripts/icone.mjs`, o mesmo dos ícones do Windows e do celular.
+// Gera os ícones do app de desktop no macOS, a partir do desenho de `scripts/icone.mjs`, o mesmo
+// dos ícones do Windows e do celular:
 //
-//   node apps/desktop/distribuicao/macos/gerar-icone.mjs            regrava awikabot.icns
+// - `awikabot.icns`, versionado ao lado deste script, o ícone do app;
+// - `apps/desktop/crates/app/recursos/barra-de-menus.png`, o ícone na barra de menus: só a letra,
+//   numa tinta, que o macOS pinta na cor da barra. Vai dentro do executável.
+//
+//   node apps/desktop/distribuicao/macos/gerar-icone.mjs            regrava os dois
 //   node apps/desktop/distribuicao/macos/gerar-icone.mjs amostra.png  grava também a imagem de 1024
 //
 // No macOS o ícone de app não vai até a borda: o quadrado ocupa 824 de 1024 pontos, no meio, e a
@@ -67,6 +71,15 @@ const imagens = IMAGENS.map(([tipo, tamanho]) => {
 });
 writeFileSync(join(pasta, 'awikabot.icns'), icns(imagens));
 console.log(`awikabot.icns gravado, com ${IMAGENS.length} imagens`);
+
+// O ícone na barra de menus tem 18 pontos; a imagem tem o dobro, para as telas de alta
+// densidade. Só a letra, maior que no ícone do app, preta e com transparência: o macOS usa só a
+// transparência e pinta na cor da barra.
+const LADO_NA_BARRA = 36;
+const naBarra = desenhar(LADO_NA_BARRA, { quadro: 'nenhum', escala: 1.35, umaCor: [0, 0, 0] });
+const destinoDaBarra = join(pasta, '..', '..', 'crates', 'app', 'recursos', 'barra-de-menus.png');
+writeFileSync(destinoDaBarra, png(LADO_NA_BARRA, LADO_NA_BARRA, naBarra));
+console.log('barra-de-menus.png gravado');
 if (process.argv[2]) {
   writeFileSync(process.argv[2], porTamanho.get(1024));
   console.log(`amostra gravada em ${process.argv[2]}`);

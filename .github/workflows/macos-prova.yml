@@ -36,6 +36,11 @@ jobs:
             ~/.cargo/git
             apps/desktop/target
           key: desktop-${{ runner.os }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/rust-toolchain.toml') }}
+      # O código do Mac só compila num Mac: o clippy e os testes vêm antes do pacote.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: apps/desktop
+      - run: cargo test --workspace --locked
+        working-directory: apps/desktop
       # O pacote universal, sem assinatura da Apple, numa pasta fora de target/, que o cache guarda.
       - run: bash apps/desktop/distribuicao/macos/empacotar.sh "$RUNNER_TEMP/pacotes"
       - run: bash spike/macos-ci/prova.sh "$RUNNER_TEMP/prova-macos" "$(ls -d "$RUNNER_TEMP"/pacotes/*-macos)"
