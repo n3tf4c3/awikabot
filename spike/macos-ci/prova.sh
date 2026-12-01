@@ -123,10 +123,6 @@ if [ -n "$pid_do_app" ]; then
   capturar 5-de-volta.png
   swift "$aqui/janelas.swift" 2>&1 | tee -a "$relato"
 
-  anota "--- o icone na barra de menus"
-  icone="$(swift "$aqui/janelas.swift" icone 2> /dev/null)"
-  anota "icone na barra de menus: ${icone:-nenhum}"
-
   anota "--- Command+W: a janela sai da tela, e o app continua"
   swift "$aqui/teclas.swift" "$pid_do_app" "<cmd-w>" 2>&1 | tee -a "$relato"
   sleep 2
@@ -134,16 +130,14 @@ if [ -n "$pid_do_app" ]; then
   swift "$aqui/janelas.swift" 2>&1 | tee -a "$relato"
   capturar 6-janela-fechada.png
 
-  if [ -n "$icone" ]; then
-    anota "--- o menu do icone: Abrir o awikabot"
-    swift "$aqui/clicar.swift" $icone 2>&1 | tee -a "$relato"
-    sleep 1
-    capturar 7-menu-do-icone.png
-    swift "$aqui/teclas.swift" 0 "<baixo>" "<enter>" 2>&1 | tee -a "$relato"
-    sleep 2
-    swift "$aqui/janelas.swift" 2>&1 | tee -a "$relato"
-    capturar 8-aberta-pelo-menu.png
-  fi
+  anota "--- o menu do icone na barra de menus"
+  menu() { swift "$aqui/menu.swift" "$pid_do_app" "$@" 2>&1 | tee -a "$relato"; }
+  menu itens
+  capturar 7-menu-do-icone.png
+  menu escolher "Abrir o awikabot"
+  sleep 2
+  swift "$aqui/janelas.swift" 2>&1 | tee -a "$relato"
+  capturar 8-aberta-pelo-menu.png
 
   anota "--- reabrir pelo Dock, com a janela fora da tela"
   swift "$aqui/teclas.swift" "$pid_do_app" "<cmd-w>" 2>&1 | tee -a "$relato"
@@ -153,29 +147,24 @@ if [ -n "$pid_do_app" ]; then
   swift "$aqui/janelas.swift" 2>&1 | tee -a "$relato"
   capturar 9-reaberta-pelo-dock.png
 
-  if [ -n "$icone" ]; then
-    anota "--- Abrir ao entrar no Mac, pelo menu do icone"
-    swift "$aqui/clicar.swift" $icone 2>&1 | tee -a "$relato"
-    sleep 1
-    swift "$aqui/teclas.swift" 0 "<baixo>" "<baixo>" "<enter>" 2>&1 | tee -a "$relato"
-    sleep 4
-    capturar 10-abrir-ao-entrar.png
-    sudo sfltool dumpbtm 2> /dev/null | grep -i -B2 -A6 'com.awikabot.desktop' | head -20 > "$saida/itens-de-login.txt"
-    anota "item de login registrado: $(grep -qi 'com.awikabot.desktop' "$saida/itens-de-login.txt" && echo sim || echo nao)"
-    # E desliga de novo, para o item não ficar na máquina da CI.
-    swift "$aqui/clicar.swift" $icone > /dev/null 2>&1
-    sleep 1
-    capturar 11-menu-com-a-marca.png
-    swift "$aqui/teclas.swift" 0 "<baixo>" "<baixo>" "<enter>" > /dev/null 2>&1
-    sleep 2
+  anota "--- Abrir ao entrar no Mac, pelo menu do icone"
+  menu escolher "Abrir ao entrar no Mac"
+  sleep 4
+  capturar 10-abrir-ao-entrar.png
+  menu itens
+  capturar 11-menu-com-a-marca.png
+  sudo sfltool dumpbtm 2> /dev/null | grep -i -B2 -A6 'com.awikabot.desktop' | head -20 > "$saida/itens-de-login.txt"
+  anota "item de login registrado: $(grep -qi 'com.awikabot.desktop' "$saida/itens-de-login.txt" && echo sim || echo nao)"
+  # E desliga de novo, para o item não ficar na máquina da CI.
+  menu escolher "Abrir ao entrar no Mac"
+  sleep 2
+  menu itens
+  swift "$aqui/teclas.swift" 0 "<esc>" > /dev/null 2>&1
 
-    anota "--- Sair pelo menu do icone"
-    swift "$aqui/clicar.swift" $icone 2>&1 | tee -a "$relato"
-    sleep 1
-    swift "$aqui/teclas.swift" 0 "<baixo>" "<baixo>" "<baixo>" "<enter>" 2>&1 | tee -a "$relato"
-    sleep 3
-    anota "app encerrado pelo Sair do menu: $(pgrep -x awikabot > /dev/null && echo nao || echo sim)"
-  fi
+  anota "--- Sair pelo menu do icone"
+  menu escolher "Sair"
+  sleep 3
+  anota "app encerrado pelo Sair do menu: $(pgrep -x awikabot > /dev/null && echo nao || echo sim)"
 
   anota "--- Command+Q"
   if ! pgrep -x awikabot > /dev/null; then
