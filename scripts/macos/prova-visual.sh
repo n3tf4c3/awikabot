@@ -57,16 +57,21 @@ capturar() {
   if screencapture -x "$saida/$1" 2>>"$relato"; then anota "captura $1: ok"; else anota "captura $1: falhou"; fi
 }
 # O servidor de teste e os comandos dele, com as variáveis só para eles.
-servidor() {
-  env NODE_ENV=test AWIKA_HOST=127.0.0.1 AWIKA_PORTA=8790 AWIKA_PORTA_GANCHO=8791 \
-    AWIKA_DADOS="$trabalho/servidor" AWIKA_MOTOR=simulado AWIKA_AVISO_PUSH=desligado \
-    node "$pacote_do_servidor" "$@"
-}
+variaveis_do_servidor=(NODE_ENV=test AWIKA_HOST=127.0.0.1 AWIKA_PORTA=8790 AWIKA_PORTA_GANCHO=8791
+  "AWIKA_DADOS=$trabalho/servidor" AWIKA_MOTOR=simulado AWIKA_AVISO_PUSH=desligado)
+servidor() { env "${variaveis_do_servidor[@]}" node "$pacote_do_servidor" "$@"; }
+# O env passa a vez ao node: o número do processo é o do servidor, e parar é matá-lo. Numa função
+# em segundo plano, o número seria o de uma cópia do shell, e o servidor continuaria no ar.
 subir_servidor() {
-  servidor >> "$saida/servidor.log" 2>&1 &
+  env "${variaveis_do_servidor[@]}" node "$pacote_do_servidor" >> "$saida/servidor.log" 2>&1 &
   pid_do_servidor=$!
   for _ in $(seq 1 40); do curl -fs "$endereco/healthz" > /dev/null && break; sleep 0.25; done
   anota "saude do servidor: $(curl -s "$endereco/healthz")"
+}
+parar_servidor() {
+  kill "$pid_do_servidor" 2> /dev/null
+  wait "$pid_do_servidor" 2> /dev/null
+  for _ in $(seq 1 20); do curl -fs "$endereco/healthz" > /dev/null || break; sleep 0.25; done
 }
 codigo() { servidor parear | grep -oE '[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}' | head -1; }
 ativos() { servidor dispositivos | grep -c '  ativo  '; }
@@ -267,6 +272,10 @@ if [ -n "$pid_do_app" ]; then
   clicar "${carregar_anteriores[@]}"
   sleep 1.5
   capturar 18-anteriores-carregadas.png
+  # A leitura fica onde estava; acima dela, agora, o começo da conversa.
+  clicar rolar "${meio_da_conversa[@]}" 20
+  sleep 1
+  capturar 18b-comeco-da-conversa.png
   # Com a pessoa lendo lá em cima, chega mais uma resposta: a leitura fica onde estava.
   pedir "/v1/bots/$arquivo/turnos" '{"texto":"mais uma, com a pessoa lendo o começo"}' "$token_de_fora" > /dev/null
   esperar_turno "$arquivo"
@@ -375,8 +384,8 @@ if [ -n "$pid_do_app" ]; then
 
   anota "--- desparear com o servidor fora do ar: a tela diz que o acesso pode continuar"
   anota "aparelhos ativos no servidor antes de desparear: $(ativos)"
-  kill "$pid_do_servidor" 2> /dev/null
-  wait "$pid_do_servidor" 2> /dev/null
+  parar_servidor
+  confere "servidor fora do ar" sim "$(curl -fs "$endereco/healthz" > /dev/null 2>&1 && echo nao || echo sim)"
   clicar "${desparear[@]}"
   sleep 4
   capturar 32-despareado-sem-servidor.png
@@ -384,6 +393,8 @@ if [ -n "$pid_do_app" ]; then
 
   anota "--- o servidor volta, e Tentar de novo termina o despareamento"
   subir_servidor
+  # O servidor não soube do despareamento: o aparelho continua ativo até o "Tentar de novo".
+  confere "aparelhos ativos com o servidor de volta, antes de tentar de novo" 1 "$(ativos)"
   clicar "${tentar_desparear[@]}"
   sleep 2
   capturar 33-despareamento-confirmado.png
@@ -395,7 +406,7 @@ else
   falhas+=("o app nao abriu")
 fi
 
-kill "$pid_do_servidor" 2> /dev/null
+parar_servidor
 security delete-generic-password -s awikabot -a sessao > /dev/null 2>&1
 security delete-generic-password -s awikabot -a rascunhos > /dev/null 2>&1
 rm -rf "$HOME/Library/Application Support/com.awikabot.desktop"
