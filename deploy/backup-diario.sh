@@ -1,7 +1,7 @@
 #!/bin/sh
 # Backup diário do awikabot, cifrado, rodado no host do servidor por um agendamento.
 #
-#   deploy/backup-diario.sh <pasta> <destinatários> <instância>=<arquivo de ambiente>...
+#   deploy/backup-diario.sh [--batimento <arquivo>] <pasta> <destinatários> <instância>=<arquivo de ambiente>...
 #
 # Para cada instância, roda o backup.sh no projeto do Compose `awikabot-<instância>`, com o arquivo
 # de ambiente dela, e cifra o arquivo com age para as chaves públicas do arquivo <destinatários>.
@@ -16,9 +16,20 @@
 #
 # Uma instância que falha não impede as outras, e o código de saída diz se alguma falhou. Duas
 # execuções ao mesmo tempo não acontecem: a segunda vê a marca da primeira e para.
+#
+# Com --batimento, uma execução em que nenhuma instância falhou grava no <arquivo> o momento em que
+# terminou (segundos desde 1970). Quem vigia o host confere a idade dele: sem um batimento novo, a
+# rotina falhou ou nem rodou. Uma execução com falha não toca no arquivo.
 set -eu
 
-[ $# -ge 3 ] || { echo "uso: $0 <pasta> <destinatários> <instância>=<arquivo de ambiente>..." >&2; exit 64; }
+uso="uso: $0 [--batimento <arquivo>] <pasta> <destinatários> <instância>=<arquivo de ambiente>..."
+batimento=
+if [ "${1:-}" = --batimento ]; then
+  [ $# -ge 2 ] && [ -n "$2" ] || { echo "$uso" >&2; exit 64; }
+  batimento=$2
+  shift 2
+fi
+[ $# -ge 3 ] || { echo "$uso" >&2; exit 64; }
 pasta=$1
 destinatarios=$2
 shift 2
@@ -127,3 +138,14 @@ if [ "$falhas" -gt 0 ]; then
   exit 1
 fi
 echo "backup diário: tudo gravado e cifrado"
+
+# O batimento troca de nome só depois de escrito: quem o lê nunca vê um arquivo pela metade.
+if [ -n "$batimento" ]; then
+  provisorio="$batimento.parcial"
+  if ! { mkdir -p "$(dirname -- "$batimento")" && date +%s >"$provisorio" && mv -f "$provisorio" "$batimento"; }; then
+    echo "backup diário: não deu para gravar o batimento em $batimento" >&2
+    exit 1
+  fi
+  provisorio=
+  echo "backup diário: batimento gravado em $batimento"
+fi

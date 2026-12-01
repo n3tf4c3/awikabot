@@ -83,6 +83,7 @@ O padrão é o da skill `bootstrap-monorepo`. Aqui fica só o que desvia dele, c
 - **Destino do backup**: decidido em 01/12.
   - **Frequência e destino:** todo dia, o host cifra o backup de cada instância com age e guarda 14 dias (`deploy/backup-diario.sh`). Uma tarefa deste computador traz só os cifrados para uma pasta sincronizada com a nuvem, também com 14 dias (`deploy/puxar-backups.ps1`).
   - **Chaves:** as mesmas dos outros backups do titular, e a privada fica fora do host e deste computador.
-  - **Falta:** quem confere a restauração de tempos em tempos, decifrando, e um aviso quando a rotina falha.
+  - **Aviso:** cada rotina, a cada execução sem falha, grava no host um arquivo com o momento em que terminou, e o monitor que já vigia os outros serviços do host avisa quando um deles passa do prazo. Um batimento, e não um aviso mandado pela própria rotina, porque cobre também a rotina que nem rodou: o agendamento perdido, o host reiniciado, este computador desligado.
+  - **Falta:** quem confere a restauração de tempos em tempos, decifrando.
 - **Monitor de fora**: algo fora do Pi que avise quando o servidor some. Depende do túnel.
 - **Túnel** para o acesso de fora: o domínio `awikabot.com` está registrado na Cloudflare, e o serviço do túnel está no compose (`docs/tunel.md`). O endereço escolhido em 26/11 é `api.awikabot.com`. O túnel foi criado no painel e, em 26/11, ligado ao servidor do Pi: um celular pareou e conversou com um bot por esse endereço. Não há proteção na frente do endereço além do pareamento e do token de cada aparelho (`docs/tunel.md`).

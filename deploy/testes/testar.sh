@@ -359,7 +359,16 @@ printf 'AWIKA_TAG=teste\n' >"$raiz/outra.env"
 
 diario() {
   estado=0
-  sh "$scripts/backup-diario.sh" "$backups" "${destinatarios:-$raiz/destinatarios.txt}" "$@" </dev/null >"$raiz/saida" 2>&1 || estado=$?
+  set -- "$backups" "${destinatarios:-$raiz/destinatarios.txt}" "$@"
+  [ -z "${batimento:-}" ] || set -- --batimento "$batimento" "$@"
+  sh "$scripts/backup-diario.sh" "$@" </dev/null >"$raiz/saida" 2>&1 || estado=$?
+}
+# O batimento tem uma linha só, com um momento (segundos desde 1970) entre os dois dados.
+batimento_entre() {
+  [ "$(wc -l <"$batimento")" -eq 1 ] || return 1
+  sinal=$(cat "$batimento")
+  case $sinal in '' | *[!0-9]*) return 1 ;; esac
+  [ "$sinal" -ge "$1" ] && [ "$sinal" -le "$2" ]
 }
 # O dia mais novo da pasta de uma instância está completo: o tar e o cifrado, cada um com o
 # .sha256 que confere; o cifrado com o cabeçalho do age, as duas chaves e o tar dentro.
@@ -386,6 +395,34 @@ conferir "sem defeito, duas instâncias: sai com 0, e cada uma tem o dia complet
   "$(todas "$(se [ "$estado" -eq 0 ])" "$(se dia_completo_em "$backups/uma")" "$(se dia_completo_em "$backups/outra")" "$(se sem_sobra_em "$backups")")"
 conferir "sem defeito: cada instância vai ao projeto do Compose dela, com o arquivo de ambiente dela" \
   "$(todas "$(se grep -qxF "projeto awikabot-uma ambiente $raiz/uma.env" "$FALSO_REGISTRO")" "$(se grep -qxF "projeto awikabot-outra ambiente $raiz/outra.env" "$FALSO_REGISTRO")")"
+
+novo_volume
+backups="$raiz/backups-batimento"
+batimento="$raiz/batimentos/awikabot-backup"
+comeco=$(date +%s)
+diario "uma=$raiz/uma.env" "outra=$raiz/outra.env"
+fim=$(date +%s)
+conferir "com --batimento e sem falha: grava no arquivo o momento do fim, sem deixar o provisório" \
+  "$(todas "$(se [ "$estado" -eq 0 ])" "$(se dia_completo_em "$backups/outra")" "$(se batimento_entre "$comeco" "$fim")" "$(se [ ! -e "$batimento.parcial" ])")"
+echo 1000 >"$batimento"
+FALSO_FALHA=copia-do-banco
+export FALSO_FALHA
+diario "uma=$raiz/uma.env"
+unset FALSO_FALHA
+conferir "com --batimento e uma instância com falha: sai com erro e não toca no batimento" \
+  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se batimento_entre 1000 1000)" "$(se [ ! -e "$batimento.parcial" ])")"
+diario "outra=$raiz/nao-existe.env" "uma=$raiz/uma.env"
+conferir "com --batimento, uma instância falha e a outra não: o batimento continua o de antes" \
+  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se batimento_entre 1000 1000)")"
+echo "um arquivo comum" >"$raiz/arquivo-comum"
+batimento="$raiz/arquivo-comum/awikabot-backup"
+diario "uma=$raiz/uma.env"
+conferir "batimento que não dá para gravar: sai com erro, mas o backup do dia fica completo" \
+  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se grep -qF 'não deu para gravar o batimento' "$raiz/saida")" "$(se dia_completo_em "$backups/uma")")"
+batimento=
+estado=0
+sh "$scripts/backup-diario.sh" --batimento </dev/null >"$raiz/saida" 2>&1 || estado=$?
+conferir "--batimento sem o arquivo: mostra o uso e não faz nada" "$(se [ "$estado" -eq 64 ])"
 
 for defeito in falha cabecalho menos-chaves; do
   novo_volume

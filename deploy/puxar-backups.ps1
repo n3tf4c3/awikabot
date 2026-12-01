@@ -1,7 +1,7 @@
 # Traz para este computador os backups cifrados que o deploy/backup-diario.sh grava no host do
 # servidor, e confere cada um pelo SHA-256 antes de ele ganhar o nome final.
 #
-#   powershell -ExecutionPolicy Bypass -File deploy/puxar-backups.ps1 -Servidor <conta@host> -Chave <chave SSH> -Origem <pasta no host> -Destino <pasta local>
+#   powershell -ExecutionPolicy Bypass -File deploy/puxar-backups.ps1 -Servidor <conta@host> -Chave <chave SSH> -Origem <pasta no host> -Destino <pasta local> [-Batimento <arquivo no host>]
 #
 # Para cada instância (cada pasta de <Origem> no host), traz os dias que faltam entre os MANTER
 # (14) mais recentes: o .tar.age, o .tar.age.sha256 e o .tar.sha256, que confere o tar depois de
@@ -12,11 +12,16 @@
 # O endereço do host, a conta e a chave não ficam no repositório: vêm dos argumentos, que a tarefa
 # agendada guarda. O que o host responde só vira nome de arquivo se tiver o formato do nome de um
 # backup. O registro de cada execução vai para <Destino>\puxar.log.
+#
+# Com -Batimento, uma execução sem falha grava no host, nesse arquivo (relativo à pasta da conta), o
+# momento em que terminou, pelo relógio do host. Quem vigia o host confere a idade dele: sem um
+# batimento novo, a cópia falhou ou este computador ficou desligado.
 param(
     [Parameter(Mandatory = $true)][string]$Servidor,
     [Parameter(Mandatory = $true)][string]$Chave,
     [Parameter(Mandatory = $true)][string]$Origem,
     [Parameter(Mandatory = $true)][string]$Destino,
+    [string]$Batimento = '',
     [int]$Manter = 14,
     # Os programas do SSH. Os testes trocam por versões de mentira.
     [string]$Ssh = "$env:SystemRoot\System32\OpenSSH\ssh.exe",
@@ -27,6 +32,10 @@ $ErrorActionPreference = 'Stop'
 # O host e a pasta entram na linha de comando do host: só com caracteres que não mudam nada lá.
 if ($Servidor -notmatch '^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$') { throw "servidor fora do formato conta@host: $Servidor" }
 if ($Origem -notmatch '^[A-Za-z0-9._/-]+$' -or $Origem -match '(^|/)\.\.(/|$)') { throw "pasta de origem fora do formato: $Origem" }
+# O batimento também: relativo à pasta da conta, sem começar por "-", que o mv leria como opção.
+if ($Batimento -ne '' -and ($Batimento -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$' -or $Batimento -match '(^|/)\.\.(/|$)' -or $Batimento.EndsWith('/'))) {
+    throw "arquivo de batimento fora do formato: $Batimento"
+}
 if ($Manter -lt 1) { throw 'manter precisa ser pelo menos 1' }
 
 $opcoes = @('-i', $Chave, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=20')
@@ -122,4 +131,16 @@ try {
     exit 1
 }
 if ($falhas -gt 0) { exit 1 }
+
+# O batimento troca de nome só depois de escrito: quem o lê no host nunca vê um arquivo pela metade.
+if ($Batimento -ne '') {
+    $pastaDoBatimento = '.'
+    if ($Batimento.Contains('/')) { $pastaDoBatimento = $Batimento.Substring(0, $Batimento.LastIndexOf('/')) }
+    & $Ssh @opcoes $Servidor "umask 077 && mkdir -p '$pastaDoBatimento' && date +%s > '$Batimento.parcial' && mv -f '$Batimento.parcial' '$Batimento'"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Registro "ERRO o batimento nao foi gravado no host (codigo $LASTEXITCODE)"
+        exit 1
+    }
+    Write-Registro "batimento gravado no host: $Batimento"
+}
 exit 0
