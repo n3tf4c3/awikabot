@@ -86,7 +86,7 @@ try {
         $texto = "$linha".Trim()
         if ($texto -eq '') { continue }
         # Com diferença entre maiúsculas e minúsculas: aqui, onde o sistema de arquivos não a faz,
-        # PAULO e paulo seriam a mesma pasta.
+        # UMA e uma seriam a mesma pasta.
         if ($texto -cnotmatch '^([a-z0-9-]+)/(awikabot-\d{8}T\d{6}Z)\.tar\.age$') {
             Write-Registro "ignorado, fora do formato: $texto"
             continue

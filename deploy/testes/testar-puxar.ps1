@@ -24,8 +24,8 @@ Get-ChildItem -LiteralPath $origem -Directory -ErrorAction SilentlyContinue | So
 }
 if ($env:FALSO_SSH -eq 'lixo') {
     '../../fora/awikabot-20260101T000000Z.tar.age'
-    'paulo/awikabot-20260101T000000Z.tar.age;rm -rf ~'
-    'PAULO/awikabot-20260101T000000Z.tar.age'
+    'uma/awikabot-20260101T000000Z.tar.age;rm -rf ~'
+    'UMA/awikabot-20260101T000000Z.tar.age'
 }
 exit 0
 '@
@@ -105,11 +105,11 @@ function Sem-Sobra {
 try {
     Write-Output '== puxar-backups.ps1'
 
-    Novo-Host @{ paulo = (Dias 1 3); haroldo = (Dias 2 3) }
+    Novo-Host @{ uma = (Dias 1 3); outra = (Dias 2 3) }
     Puxar
     Confere 'sem defeito: sai com 0 e traz cada dia de cada instancia, completo e conferido' (
-        $script:estado -eq 0 -and ((Dias-Completos 'paulo') -join ',') -eq ((Dias 1 3) -join ',') -and
-        ((Dias-Completos 'haroldo') -join ',') -eq ((Dias 2 3) -join ',') -and (Sem-Sobra))
+        $script:estado -eq 0 -and ((Dias-Completos 'uma') -join ',') -eq ((Dias 1 3) -join ',') -and
+        ((Dias-Completos 'outra') -join ',') -eq ((Dias 2 3) -join ',') -and (Sem-Sobra))
     Confere 'sem defeito: o tar em texto puro nao e pedido ao host' (-not (Select-String -LiteralPath $env:FALSO_REGISTRO -Pattern '\.tar"?$' -Quiet))
     Confere 'sem defeito: o registro fica no destino, com uma linha por dia trazido' (
         @(Select-String -LiteralPath (Join-Path $script:destino 'puxar.log') -Pattern ' ok ').Count -eq 5)
@@ -121,56 +121,56 @@ try {
         $script:saida -match 'nada novo')
 
     # Dezesseis dias no host: vêm os quatorze mais recentes. Aqui já havia dois dias de antes, que saem.
-    Novo-Host @{ paulo = (Dias 3 18) }
-    $velha = Join-Path $script:destino 'paulo'
+    Novo-Host @{ uma = (Dias 3 18) }
+    $velha = Join-Path $script:destino 'uma'
     New-Item -ItemType Directory -Force $velha | Out-Null
     foreach ($dia in (Dias 1 2)) { Novo-Dia $velha $dia }
     Puxar
     Confere 'ficam os 14 dias mais recentes: os mais antigos do host nao vem, e os antigos daqui saem com tudo' (
-        $script:estado -eq 0 -and ((Dias-Completos 'paulo') -join ',') -eq ((Dias 5 18) -join ',') -and
+        $script:estado -eq 0 -and ((Dias-Completos 'uma') -join ',') -eq ((Dias 5 18) -join ',') -and
         @(Get-ChildItem -LiteralPath $velha -File | Where-Object { $_.Name -match '2026010[1-4]T' }).Count -eq 0)
 
-    Novo-Host @{ paulo = (Dias 1 2) }
+    Novo-Host @{ uma = (Dias 1 2) }
     $env:FALSO_SCP = 'corrompe'
     Puxar
     $env:FALSO_SCP = ''
     Confere 'o cifrado chega diferente: sai com erro e o dia nao entra, nem fica sobra' (
-        $script:estado -ne 0 -and (Dias-Completos 'paulo').Count -eq 0 -and
-        @(Get-ChildItem -LiteralPath (Join-Path $script:destino 'paulo') -File).Count -eq 0 -and (Sem-Sobra) -and
+        $script:estado -ne 0 -and (Dias-Completos 'uma').Count -eq 0 -and
+        @(Get-ChildItem -LiteralPath (Join-Path $script:destino 'uma') -File).Count -eq 0 -and (Sem-Sobra) -and
         $script:saida -match 'chegou diferente')
 
-    Novo-Host @{ paulo = (Dias 1 1) }
+    Novo-Host @{ uma = (Dias 1 1) }
     $env:FALSO_SCP = 'falha'
     Puxar
     $env:FALSO_SCP = ''
     Confere 'a copia falha: sai com erro, nada entra e nao fica sobra' (
-        $script:estado -ne 0 -and @(Get-ChildItem -LiteralPath (Join-Path $script:destino 'paulo') -File).Count -eq 0 -and (Sem-Sobra))
+        $script:estado -ne 0 -and @(Get-ChildItem -LiteralPath (Join-Path $script:destino 'uma') -File).Count -eq 0 -and (Sem-Sobra))
 
-    Novo-Host @{ paulo = (Dias 1 1) }
-    [IO.File]::WriteAllText((Join-Path $script:remoto "backups/paulo/$(Dias 1 1).tar.age.sha256"), "$('b' * 64)  outro-arquivo.tar.age`n")
+    Novo-Host @{ uma = (Dias 1 1) }
+    [IO.File]::WriteAllText((Join-Path $script:remoto "backups/uma/$(Dias 1 1).tar.age.sha256"), "$('b' * 64)  outro-arquivo.tar.age`n")
     Puxar
     Confere 'o .sha256 do cifrado fala de outro arquivo: sai com erro e o dia nao entra' (
-        $script:estado -ne 0 -and (Dias-Completos 'paulo').Count -eq 0 -and $script:saida -match 'formato esperado')
+        $script:estado -ne 0 -and (Dias-Completos 'uma').Count -eq 0 -and $script:saida -match 'formato esperado')
 
-    Novo-Host @{ paulo = (Dias 1 1) }
+    Novo-Host @{ uma = (Dias 1 1) }
     $env:FALSO_SSH = 'fora'
     Puxar
     $env:FALSO_SSH = ''
     Confere 'o host nao responde: sai com erro e diz isso no registro' (
         $script:estado -ne 0 -and (Select-String -LiteralPath (Join-Path $script:destino 'puxar.log') -Pattern 'nao respondeu' -Quiet))
 
-    Novo-Host @{ paulo = (Dias 1 1) }
+    Novo-Host @{ uma = (Dias 1 1) }
     $env:FALSO_SSH = 'lixo'
     Puxar
     $env:FALSO_SSH = ''
     Confere 'linhas fora do formato na listagem: sao ignoradas, e nada e pedido nem gravado fora do destino' (
-        $script:estado -eq 0 -and ((Dias-Completos 'paulo') -join ',') -eq (Dias 1 1) -and
+        $script:estado -eq 0 -and ((Dias-Completos 'uma') -join ',') -eq (Dias 1 1) -and
         -not (Test-Path -LiteralPath (Join-Path $raiz 'fora')) -and
-        @(Get-ChildItem -LiteralPath $script:destino -Directory | Where-Object { $_.Name -cne 'paulo' }).Count -eq 0 -and
-        -not (Select-String -LiteralPath $env:FALSO_REGISTRO -Pattern 'scp .*(\.\./|;|PAULO)' -CaseSensitive -Quiet) -and
+        @(Get-ChildItem -LiteralPath $script:destino -Directory | Where-Object { $_.Name -cne 'uma' }).Count -eq 0 -and
+        -not (Select-String -LiteralPath $env:FALSO_REGISTRO -Pattern 'scp .*(\.\./|;|UMA)' -CaseSensitive -Quiet) -and
         @(Select-String -LiteralPath (Join-Path $script:destino 'puxar.log') -Pattern 'ignorado').Count -eq 3)
 
-    Novo-Host @{ paulo = (Dias 1 1) }
+    Novo-Host @{ uma = (Dias 1 1) }
     Puxar -servidor 'conta@host;rm -rf ~'
     $semServidor = $script:estado -ne 0
     Puxar -origem "backups'; rm -rf ~; echo '"

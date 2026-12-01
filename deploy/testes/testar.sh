@@ -354,8 +354,8 @@ echo "== backup-diario.sh"
 cp "$aqui/age-de-mentira.sh" "$raiz/bin/age"
 chmod +x "$raiz/bin/age"
 printf '# chaves públicas de mentira\nage1primeirachavedementira\nage1segundachavedementira\n' >"$raiz/destinatarios.txt"
-printf 'AWIKA_TAG=teste\n' >"$raiz/paulo.env"
-printf 'AWIKA_TAG=teste\n' >"$raiz/haroldo.env"
+printf 'AWIKA_TAG=teste\n' >"$raiz/uma.env"
+printf 'AWIKA_TAG=teste\n' >"$raiz/outra.env"
 
 diario() {
   estado=0
@@ -381,72 +381,72 @@ sem_cifrado_em() {
 
 novo_volume
 backups="$raiz/backups-1"
-diario "paulo=$raiz/paulo.env" "haroldo=$raiz/haroldo.env"
+diario "uma=$raiz/uma.env" "outra=$raiz/outra.env"
 conferir "sem defeito, duas instâncias: sai com 0, e cada uma tem o dia completo, cifrado e conferido" \
-  "$(todas "$(se [ "$estado" -eq 0 ])" "$(se dia_completo_em "$backups/paulo")" "$(se dia_completo_em "$backups/haroldo")" "$(se sem_sobra_em "$backups")")"
+  "$(todas "$(se [ "$estado" -eq 0 ])" "$(se dia_completo_em "$backups/uma")" "$(se dia_completo_em "$backups/outra")" "$(se sem_sobra_em "$backups")")"
 conferir "sem defeito: cada instância vai ao projeto do Compose dela, com o arquivo de ambiente dela" \
-  "$(todas "$(se grep -qxF "projeto awikabot-paulo ambiente $raiz/paulo.env" "$FALSO_REGISTRO")" "$(se grep -qxF "projeto awikabot-haroldo ambiente $raiz/haroldo.env" "$FALSO_REGISTRO")")"
+  "$(todas "$(se grep -qxF "projeto awikabot-uma ambiente $raiz/uma.env" "$FALSO_REGISTRO")" "$(se grep -qxF "projeto awikabot-outra ambiente $raiz/outra.env" "$FALSO_REGISTRO")")"
 
 for defeito in falha cabecalho menos-chaves; do
   novo_volume
   backups="$raiz/backups-$defeito"
   FALSO_AGE=$defeito
   export FALSO_AGE
-  diario "paulo=$raiz/paulo.env"
+  diario "uma=$raiz/uma.env"
   unset FALSO_AGE
   conferir "age com defeito ($defeito): sai com erro, guarda o tar conferido e não deixa cifrado nem sobra" \
-    "$(todas "$(se [ "$estado" -ne 0 ])" "$(se sem_cifrado_em "$backups/paulo")" "$(se um_backup_bom_em "$backups/paulo")" "$(se sem_sobra_em "$backups")")"
+    "$(todas "$(se [ "$estado" -ne 0 ])" "$(se sem_cifrado_em "$backups/uma")" "$(se um_backup_bom_em "$backups/uma")" "$(se sem_sobra_em "$backups")")"
 done
 
 novo_volume
 backups="$raiz/backups-backup-falha"
 FALSO_FALHA=copia-do-banco
 export FALSO_FALHA
-diario "paulo=$raiz/paulo.env"
+diario "uma=$raiz/uma.env"
 unset FALSO_FALHA
 conferir "o backup.sh falha: sai com erro e não cifra nada" \
-  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se vazio "$backups/paulo")" "$(se grep -qF 'nada foi cifrado' "$raiz/saida")" "$(se sem_sobra_em "$backups")")"
+  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se vazio "$backups/uma")" "$(se grep -qF 'nada foi cifrado' "$raiz/saida")" "$(se sem_sobra_em "$backups")")"
 
 novo_volume
 backups="$raiz/backups-uma-falha"
-diario "haroldo=$raiz/nao-existe.env" "../fora=$raiz/paulo.env" "paulo=$raiz/paulo.env"
+diario "outra=$raiz/nao-existe.env" "../fora=$raiz/uma.env" "uma=$raiz/uma.env"
 conferir "instância sem arquivo de ambiente ou com nome inválido: as outras seguem, e a saída diz que houve falha" \
-  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se dia_completo_em "$backups/paulo")" "$(se [ ! -e "$backups/haroldo" ])" "$(se [ ! -e "$raiz/fora" ])" "$(se grep -qF '2 instância(s) com falha' "$raiz/saida")")"
+  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se dia_completo_em "$backups/uma")" "$(se [ ! -e "$backups/outra" ])" "$(se [ ! -e "$raiz/fora" ])" "$(se grep -qF '2 instância(s) com falha' "$raiz/saida")")"
 
 # Quinze dias guardados de antes: com o de hoje são dezesseis, e os dois mais antigos saem inteiros.
 novo_volume
 backups="$raiz/backups-rodar"
-mkdir -p "$backups/paulo"
+mkdir -p "$backups/uma"
 for dia in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15; do
   for sufixo in tar tar.sha256 tar.age tar.age.sha256; do
-    echo "dia $dia" >"$backups/paulo/awikabot-202501${dia}T000000Z.$sufixo"
+    echo "dia $dia" >"$backups/uma/awikabot-202501${dia}T000000Z.$sufixo"
   done
 done
-diario "paulo=$raiz/paulo.env"
+diario "uma=$raiz/uma.env"
 conferir "ficam os 14 dias mais recentes, e os mais antigos saem com tudo o que tinham" \
-  "$(todas "$(se [ "$estado" -eq 0 ])" "$(se [ "$(ls "$backups/paulo" | grep -c '\.tar$')" -eq 14 ])" "$(se [ "$(ls "$backups/paulo" | grep -c '\.tar\.age$')" -eq 14 ])" \
-    "$(se [ -z "$(ls "$backups/paulo" | grep -e '20250101' -e '20250102')" ])" "$(se [ -e "$backups/paulo/awikabot-20250103T000000Z.tar.age" ])" "$(se dia_completo_em "$backups/paulo")")"
+  "$(todas "$(se [ "$estado" -eq 0 ])" "$(se [ "$(ls "$backups/uma" | grep -c '\.tar$')" -eq 14 ])" "$(se [ "$(ls "$backups/uma" | grep -c '\.tar\.age$')" -eq 14 ])" \
+    "$(se [ -z "$(ls "$backups/uma" | grep -e '20250101' -e '20250102')" ])" "$(se [ -e "$backups/uma/awikabot-20250103T000000Z.tar.age" ])" "$(se dia_completo_em "$backups/uma")")"
 
 novo_volume
 backups="$raiz/backups-marca"
 mkdir -p "$backups/.rodando"
 echo $$ >"$backups/.rodando/pid"
-diario "paulo=$raiz/paulo.env"
+diario "uma=$raiz/uma.env"
 conferir "outra execução rodando: para sem fazer backup e sem tirar a marca dela" \
-  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se grep -qF 'outro backup diário está rodando' "$raiz/saida")" "$(se [ ! -e "$backups/paulo" ])" "$(se [ -e "$backups/.rodando/pid" ])")"
+  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se grep -qF 'outro backup diário está rodando' "$raiz/saida")" "$(se [ ! -e "$backups/uma" ])" "$(se [ -e "$backups/.rodando/pid" ])")"
 sh -c 'exit 0' &
 morto=$!
 wait "$morto" || true
 echo "$morto" >"$backups/.rodando/pid"
-diario "paulo=$raiz/paulo.env"
+diario "uma=$raiz/uma.env"
 conferir "marca de uma execução que morreu: é tomada, o backup sai e a marca vai embora no fim" \
-  "$(todas "$(se [ "$estado" -eq 0 ])" "$(se dia_completo_em "$backups/paulo")" "$(se sem_sobra_em "$backups")")"
+  "$(todas "$(se [ "$estado" -eq 0 ])" "$(se dia_completo_em "$backups/uma")" "$(se sem_sobra_em "$backups")")"
 
 novo_volume
 backups="$raiz/backups-sem-chaves"
 printf '# nenhuma chave aqui\n' >"$raiz/sem-chaves.txt"
 destinatarios="$raiz/sem-chaves.txt"
-diario "paulo=$raiz/paulo.env"
+diario "uma=$raiz/uma.env"
 unset destinatarios
 conferir "arquivo de chaves públicas sem chave do age: para antes de fazer qualquer backup" \
   "$(todas "$(se [ "$estado" -ne 0 ])" "$(se [ ! -e "$backups" ])" "$(se nao grep -q '^exec' "$FALSO_REGISTRO")")"
