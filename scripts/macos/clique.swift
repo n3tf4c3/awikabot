@@ -2,9 +2,11 @@
 //   swift clique.swift <pid> <x> <y> [<x> <y>...]   clica em cada ponto
 //   swift clique.swift <pid> rolar <x> <y> <n>     gira a roda n vezes sobre o ponto; positivo sobe
 // Os pontos contam da quina de cima, à esquerda, da área de dentro da janela, sem a barra do
-// título: são as coordenadas da prova visual do Windows. A janela abre com 980 por 680 pontos de
-// conteúdo, e a barra é o que passa disso na altura. O mouse é o do sistema: o app tem de estar na
-// frente, com a janela à vista.
+// título: são as coordenadas da prova visual do Windows. Um y negativo conta do pé da área de
+// dentro, para o que fica preso embaixo, como o campo de mensagem. A janela abre com 980 por 680
+// pontos de conteúdo, e a barra é o que passa disso na altura. O mouse é o do sistema: o app tem
+// de estar na frente, com a janela à vista. Um ponto fora da janela não é clicado: cairia no Dock
+// ou noutro app.
 import CoreGraphics
 import Foundation
 
@@ -30,13 +32,24 @@ guard let limites = janelaDoApp() else {
     print("clique: a janela do app nao esta na tela")
     exit(1)
 }
+// Numa tela baixa demais, o macOS encolhe a janela, e a barra fica sem medida: conta como a do
+// macOS 26.
 var barra = limites.height - 680
 if barra < 0 || barra > 100 {
-    print("clique: a janela nao esta no tamanho de abertura (\(Int(limites.width)) x \(Int(limites.height))); a barra do titulo conta como 28")
-    barra = 28
+    print("clique: a janela nao esta no tamanho de abertura (\(Int(limites.width)) x \(Int(limites.height))); a barra do titulo conta como 32")
+    barra = 32
 }
+let conteudo = CGRect(x: limites.minX, y: limites.minY + barra, width: limites.width, height: limites.height - barra)
 func naTela(_ x: Double, _ y: Double) -> CGPoint {
-    CGPoint(x: limites.minX + x, y: limites.minY + barra + y)
+    CGPoint(x: conteudo.minX + x, y: y < 0 ? conteudo.maxY + y : conteudo.minY + y)
+}
+var algumFora = false
+/// O ponto cai dentro da área da janela? Fora dela, nada é mandado.
+func dentro(_ ponto: CGPoint, _ x: Double, _ y: Double) -> Bool {
+    if conteudo.contains(ponto) { return true }
+    print("clique: (\(Int(x)), \(Int(y))) cai fora da janela (\(Int(conteudo.width)) x \(Int(conteudo.height)) de area), e nao foi mandado")
+    algumFora = true
+    return false
 }
 
 let fonte = CGEventSource(stateID: .hidSystemState)
@@ -55,6 +68,7 @@ if argumentos[2] == "rolar" {
         exit(2)
     }
     let ponto = naTela(x, y)
+    guard dentro(ponto, x, y) else { exit(1) }
     mouse(.mouseMoved, ponto)
     usleep(150_000)
     for _ in 0..<abs(vezes) {
@@ -73,6 +87,7 @@ if argumentos[2] == "rolar" {
         }
         resto.removeFirst(2)
         let ponto = naTela(x, y)
+        guard dentro(ponto, x, y) else { continue }
         mouse(.mouseMoved, ponto)
         usleep(100_000)
         mouse(.leftMouseDown, ponto)
@@ -81,4 +96,5 @@ if argumentos[2] == "rolar" {
         usleep(300_000)
         print("clique em (\(Int(x)), \(Int(y))) da janela: (\(Int(ponto.x)), \(Int(ponto.y))) da tela, barra do titulo de \(Int(barra))")
     }
+    if algumFora { exit(1) }
 }

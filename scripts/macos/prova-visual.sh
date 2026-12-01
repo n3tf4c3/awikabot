@@ -29,16 +29,17 @@ relato="$saida/relato.txt"
 falhas=()
 
 # Onde ficam os botões, contados na área de dentro da janela, que abre com 980 por 680 pontos: as
-# mesmas coordenadas da prova visual do Windows.
+# mesmas coordenadas da prova visual do Windows. O y negativo conta do pé da área: o que fica preso
+# embaixo continua no lugar se a janela abrir mais baixa.
 novo_bot=(190 27)          # no alto da lateral
 primeiro_bot=(120 70)      # as linhas da lista de bots
 terceiro_bot=(120 138)
-campo=(560 653)            # o campo de mensagem
+campo=(560 -27)            # o campo de mensagem
 meio_da_conversa=(610 350)
 carregar_anteriores=(610 88) # no alto da conversa, rolada até o começo
-descer=(884 594)           # no canto de baixo da conversa, acima do campo
-parar=(938 653)            # à direita do campo, no lugar do "Enviar"
-desparear=(119 653)        # no pé da lateral
+descer=(884 -86)           # no canto de baixo da conversa, acima do campo
+parar=(938 -27)            # à direita do campo, no lugar do "Enviar"
+desparear=(119 -27)        # no pé da lateral
 tentar_desparear=(356 274) # abaixo do aviso do despareamento sem servidor
 
 anota() { echo "$*" | tee -a "$relato"; }
@@ -97,14 +98,30 @@ abrir_app() {
   pid_do_app="$(pgrep -x awikabot | head -1)"
 }
 na_chaves() { security find-generic-password -s awikabot -a "$1" > /dev/null 2>&1 && echo sim || echo nao; }
-# A aparência do sistema, lida pelo app quando ele abre.
+# A aparência do sistema, que o app segue. Gravar a preferência não basta: quem troca é o System
+# Events. O pedido tem prazo, para uma permissão negada não segurar a prova.
 aparencia() {
-  if [ "$1" = escura ]; then defaults write -g AppleInterfaceStyle Dark; else defaults delete -g AppleInterfaceStyle 2> /dev/null; fi
-  anota "aparencia do sistema: $1"
+  local escura=false
+  [ "$1" = escura ] && escura=true
+  osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $escura" \
+    > /dev/null 2>> "$relato" &
+  local pedido=$!
+  for _ in $(seq 1 40); do kill -0 "$pedido" 2> /dev/null || break; sleep 0.25; done
+  if kill -0 "$pedido" 2> /dev/null; then
+    kill "$pedido" 2> /dev/null
+    anota "aparencia: o System Events nao respondeu em 10 segundos"
+  fi
+  anota "aparencia do sistema pedida: $1; agora: $(defaults read -g AppleInterfaceStyle 2> /dev/null || echo clara)"
 }
 
 rm -rf "$trabalho" "$(dirname "$rascunhos")"
 mkdir -p "$trabalho/servidor" "$ferramentas"
+# Na tela de 1024 por 768 da CI, o Dock encolhe a janela do app e fica sob os cliques do pé dela.
+# Durante a prova ele se esconde e não volta quando o mouse chega ao pé da tela.
+defaults write com.apple.dock autohide -bool true
+defaults write com.apple.dock autohide-delay -float 1000
+killall Dock 2> /dev/null
+sleep 2
 
 anota "sistema: macOS $(sw_vers -productVersion), $(uname -m)"
 anota "--- desenho e permissoes"
@@ -382,7 +399,9 @@ kill "$pid_do_servidor" 2> /dev/null
 security delete-generic-password -s awikabot -a sessao > /dev/null 2>&1
 security delete-generic-password -s awikabot -a rascunhos > /dev/null 2>&1
 rm -rf "$HOME/Library/Application Support/com.awikabot.desktop"
-defaults delete -g AppleInterfaceStyle 2> /dev/null
+defaults delete com.apple.dock autohide-delay 2> /dev/null
+defaults write com.apple.dock autohide -bool false
+killall Dock 2> /dev/null
 anota "--- fim"
 if [ "${#falhas[@]}" -gt 0 ]; then
   anota "conferencias que falharam: ${#falhas[@]}"
