@@ -913,6 +913,29 @@ Com isso, a prova visual do Mac (passo 7) pode rodar na CI, no mesmo formato da 
 | Instalado do `.dmg` | O app abriu de `/Applications`, com o ícone no Dock, pareou pelo teclado, guardou a sessão nas Chaves e mostrou a conversa e o cartão de aprovação. O Gatekeeper recusa o app, como se esperava sem a notarização. |
 | Ícone | Um terceiro gerador, `apps/desktop/distribuicao/macos/gerar-icone.mjs`, grava o `.icns` a partir do mesmo desenho, com o quadrado na grade dos ícones de app do macOS (824 de 1024 pontos). |
 
+**Resultado da barra de menus e do "Abrir ao entrar no Mac" (passos 3 e 4, 01/12).**
+
+O que entrou no app, só no macOS:
+- **Ícone na barra de menus.** Ocupa o lugar da bandeja, com o mesmo menu e o mesmo canal de eventos (`bandeja.rs`). A imagem é a letra do ícone numa tinta só, que o macOS pinta na cor da barra.
+- **Fechar a janela.** Pelo botão ou por Command+W, a janela só sai da tela.
+- **Reabertura.** Abrir o app de novo pelo Dock ou pelo Finder chega pelo `on_reopen` da GPUI e traz a janela.
+- **"Abrir ao entrar no Mac".** Usa o `SMAppService` (`inicializacao.rs`), só no build de release aberto do pacote.
+- **Menu do app.** Ganha "Esconder o awikabot" e "Sair do awikabot", com Command+H e Command+Q.
+- **Nome do computador.** Vem do `SCDynamicStoreCopyComputerName`, o mesmo dos Ajustes do Sistema.
+
+O Windows não muda: o texto do item do menu vem de uma constante por sistema.
+
+| Verificação | Resultado |
+|---|---|
+| clippy e testes no macOS, na CI | Passam: 319 testes e um ignorado, o do cofre de verdade, desligado na CI. |
+| Testes no Windows | Passam: 129 do app, como antes. |
+| Ícone na barra de menus | Aparece ao lado da lupa. No macOS 26 ele não é uma janela do app, e a prova o usa pela acessibilidade: o menu traz "Abrir o awikabot", "Abrir ao entrar no Mac" e "Sair". |
+| Fechar e reabrir | Command+W tira a janela da tela, com o app aberto. O "Abrir o awikabot" do menu e o ícone no Dock a trazem de volta. |
+| "Abrir ao entrar no Mac" | Ligado pelo menu, aparece marcado e fica registrado no macOS como item de login ativo e permitido, mesmo com a assinatura ad hoc. Desligado, a marca sai. Ver o app abrindo numa entrada de sessão de verdade pede um Mac. |
+| Sair | O "Sair" do menu e Command+Q encerram o app. |
+| Nome do computador | O do sistema: na CI, o nome da máquina dela. |
+| Aviso do sistema | O app pede a permissão e entrega o pedido de aviso sem erro, pelo registro do macOS. A máquina da CI não tem a Central de Notificações ligada ("Error connection with NotificationCenter"), e o aviso não aparece na tela. Ver o aviso pede um Mac. |
+
 **Até a conta da Apple, ficam parados:**
 - a assinatura Developer ID e a notarização;
 - o release público do Mac e o atualizador ligado;
