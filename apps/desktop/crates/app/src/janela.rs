@@ -1,5 +1,5 @@
-//! A janela do app: a tela de pareamento e a de conversa, com os cartões de aprovação e o
-//! formulário de bot.
+//! A janela do app: a tela de pareamento e a de conversa, com os cartões de aprovação, o
+//! formulário de bot e a tela "Motores", do acesso de cada motor.
 //!
 //! Todo pedido ao servidor roda em segundo plano e volta para cá com a credencial que o fez. O
 //! resultado só é usado se essa credencial ainda for a da sessão atual, e só a recusa do token
@@ -17,9 +17,9 @@ use awikabot_cliente::catalogo::{
     texto_ao_escolher_outro, trocar_motor,
 };
 use awikabot_cliente::contrato::{
-    Aprovacao, AprovacaoEstado, Bot, Catalogo, CorDeBot, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, ListaAprovacoes, ListaBots,
-    ListaMensagens, Mensagem, MensagemEstado, MensagemPapel, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno,
-    VERSAO_PROTOCOLO, limites,
+    AcessoDoMotor, Aprovacao, AprovacaoEstado, Bot, Catalogo, CorDeBot, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, ListaAcessos,
+    ListaAprovacoes, ListaBots, ListaMensagens, Mensagem, MensagemEstado, MensagemPapel, ModoDeAcesso, PedidoPareamento, PedidoTurno,
+    RespostaPareamento, RespostaTurno, VERSAO_PROTOCOLO, limites,
 };
 use awikabot_cliente::conversa::{Conversa, Efeito, TurnosTerminados};
 use awikabot_cliente::cor_do_bot::{ORDEM, cor_do_bot, nome_da_cor, nome_no_contrato, posicao};
@@ -29,6 +29,7 @@ use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
 use awikabot_cliente::formulario_bot::{CamposBot, ErrosBot, campos_do_bot, edicao_do_bot, validar_bot};
 use awikabot_cliente::guarda_de_rascunhos::{Dona, GuardaDeRascunhos};
 use awikabot_cliente::lista_de_bots::ListaDeBots;
+use awikabot_cliente::motores::{self, Lista, Motores, Operacao, rotulo_da_assinatura, rotulo_do_modo};
 use awikabot_cliente::rascunho::{Envio, Rascunhos};
 use awikabot_cliente::recarga::{Carga, Recarga};
 use awikabot_cliente::sessao::{self, Cofre, Sessao};
@@ -54,6 +55,9 @@ const CONTEXTO_DA_DECISAO: &str = "DecisaoDoCartao";
 /// O código tem doze caracteres; a folga é para os hifens e espaços que a pessoa digitar.
 const LIMITE_DO_CODIGO: usize = 40;
 const LIMITE_DO_ENDERECO: usize = 300;
+/// O campo da chave de API aceita mais que o contrato: a chave colada com espaços em volta não pode
+/// perder o fim no campo. Quem diz que ela passou do limite é a validação, antes do pedido.
+const LIMITE_DO_CAMPO_DA_CHAVE: usize = 2 * limites::CHAVE_DE_API;
 
 /// Como o sistema identifica o app: no Windows, é o nome sob o qual os avisos aparecem. O build
 /// de desenvolvimento tem identidade própria, para não se misturar com o app instalado.
@@ -184,6 +188,37 @@ struct Formulario {
     _assinaturas: Vec<Subscription>,
 }
 
+/// O campo da chave de API de um motor, na tela "Motores".
+struct CampoDaChave {
+    motor: String,
+    campo: Entity<CampoDeTexto>,
+    _assinatura: Subscription,
+}
+
+/// A tela "Motores", aberta no lugar da conversa: o acesso de cada motor, a assinatura ou uma chave
+/// de API. A chave digitada fica só no campo dela, que é mascarado, e sai dele quando o servidor a
+/// guarda: não vai para rascunho, disco nem preferência.
+struct TelaDeMotores {
+    /// Qual abertura da tela é esta: a resposta de um pedido de uma abertura anterior não mexe nela.
+    abertura: u64,
+    estado: Motores,
+    /// Um campo por motor, na ordem da lista.
+    chaves: Vec<CampoDaChave>,
+}
+
+impl TelaDeMotores {
+    fn campo_da_chave(&self, motor: &str) -> Option<&Entity<CampoDeTexto>> {
+        self.chaves.iter().find(|chave| chave.motor == motor).map(|chave| &chave.campo)
+    }
+}
+
+/// De onde saiu um pedido da tela "Motores": a sessão, a abertura da tela e o motor.
+struct PedidoDeMotor {
+    credencial: Credencial,
+    abertura: u64,
+    motor: String,
+}
+
 /// O foco dos dois botões de um cartão de aprovação pendente. Nasce com o cartão e some com ele:
 /// o teclado que está num botão nunca passa sozinho para o botão de outro pedido.
 struct FocoDoCartao {
@@ -225,6 +260,10 @@ struct SessaoAberta {
     /// O pedido de parar a resposta já saiu e ainda não voltou.
     parando: bool,
     formulario: Option<Formulario>,
+    /// A tela "Motores", quando aberta. Nunca junto com o formulário.
+    motores: Option<TelaDeMotores>,
+    /// Quantas vezes a tela "Motores" foi aberta nesta sessão.
+    aberturas_dos_motores: u64,
     /// O catálogo de motores, buscado ao abrir o formulário. `None` enquanto não chega, ou quando o
     /// servidor é anterior a ele: o formulário segue com o "Auto", o "Outro" e o motor padrão.
     catalogo: Option<Catalogo>,
@@ -546,6 +585,8 @@ impl Janela {
             foco_dos_cartoes: HashMap::new(),
             parando: false,
             formulario: None,
+            motores: None,
+            aberturas_dos_motores: 0,
             catalogo: None,
             compositor,
             conexao: None,
@@ -719,11 +760,13 @@ impl Janela {
         }
     }
 
-    /// O clique num bot da lista: troca de conversa e fecha o formulário, se estava aberto.
+    /// O clique num bot da lista: troca de conversa e fecha o formulário ou a tela "Motores", se
+    /// estavam abertos.
     fn escolher_na_lista(&mut self, credencial: &Credencial, bot_id: String, cx: &mut Context<Self>) {
         if self.sessao_de(credencial).is_some_and(|sessao| sessao.formulario.is_some()) {
             self.fechar_formulario(cx);
         }
+        self.fechar_motores(cx);
         self.selecionar(credencial, bot_id, cx);
     }
 
@@ -1158,6 +1201,8 @@ impl Janela {
         let Some(aprovacao_id) = resposta.tag.strip_prefix(ETIQUETA_DE_APROVACAO) else { return };
         self.trazer_para_a_frente(window, cx);
         self.avisados.remove(aprovacao_id);
+        // O aviso leva ao cartão do pedido, que fica na conversa.
+        self.fechar_motores(cx);
         let Tela::Sessao(sessao) = &self.tela else { return };
         let Some(bot_id) = sessao.aprovacoes.obter(aprovacao_id).map(|aprovacao| aprovacao.bot_id.clone()) else { return };
         let credencial = sessao.credencial.clone();
@@ -1191,6 +1236,8 @@ impl Janela {
         self.foco_pendente = Some(nome.focus_handle(cx));
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         let credencial = sessao.credencial.clone();
+        // O formulário toma o lugar da tela "Motores", se ela estava aberta.
+        sessao.motores = None;
         sessao.formulario = Some(Formulario {
             bot,
             nome,
@@ -1383,6 +1430,193 @@ impl Janela {
         }
     }
 
+    // --- Motores -------------------------------------------------------------------
+
+    /// Abre a tela "Motores" no lugar da conversa, ou do formulário, e busca o acesso de cada motor.
+    fn abrir_motores(&mut self, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        if sessao.motores.is_some() {
+            return;
+        }
+        sessao.formulario = None;
+        sessao.aberturas_dos_motores += 1;
+        sessao.motores = Some(TelaDeMotores { abertura: sessao.aberturas_dos_motores, estado: Motores::default(), chaves: Vec::new() });
+        let credencial = sessao.credencial.clone();
+        // O teclado sai do campo de mensagem, que deixa a tela; vai para o campo da primeira chave
+        // quando a lista chegar.
+        self.foco_pendente = Some(self.foco.clone());
+        self.buscar_acessos(&credencial, cx);
+        cx.notify();
+    }
+
+    fn fechar_motores(&mut self, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        if sessao.motores.take().is_some() {
+            self.foco_pendente = Some(sessao.compositor.focus_handle(cx));
+            cx.notify();
+        }
+    }
+
+    /// A tela "Motores" da sessão `credencial`, se ela ainda for a desta abertura.
+    fn tela_de_motores(&mut self, credencial: &Credencial, abertura: u64) -> Option<&mut TelaDeMotores> {
+        self.sessao_de(credencial)?.motores.as_mut().filter(|tela| tela.abertura == abertura)
+    }
+
+    /// Busca o acesso de cada motor. Uma busca pedida antes da resposta de um pedido da tela é
+    /// mais velha que ela: não desfaz o que a resposta trouxe, e é refeita.
+    fn buscar_acessos(&mut self, credencial: &Credencial, cx: &mut Context<Self>) {
+        let Some(tela) = self.sessao_de(credencial).and_then(|sessao| sessao.motores.as_mut()) else { return };
+        let (abertura, revisao) = (tela.abertura, tela.estado.buscar());
+        let (do_pedido, da_resposta) = (credencial.clone(), credencial.clone());
+        self.em_segundo_plano(
+            cx,
+            move |api| api.listar_acessos(&do_pedido),
+            move |janela, resposta, cx| janela.ao_buscar_acessos(&da_resposta, abertura, revisao, resposta, cx),
+        );
+    }
+
+    fn ao_buscar_acessos(
+        &mut self,
+        credencial: &Credencial,
+        abertura: u64,
+        revisao: u64,
+        resposta: Result<ListaAcessos, ErroApi>,
+        cx: &mut Context<Self>,
+    ) {
+        // A recusa do token segue o caminho de todos os pedidos: desfaz o pareamento.
+        if resposta == Err(ErroApi::NaoAutenticado) {
+            self.conferir::<ListaAcessos>(credencial, Err(ErroApi::NaoAutenticado), cx);
+            return;
+        }
+        let Some(tela) = self.tela_de_motores(credencial, abertura) else { return };
+        let de_novo = tela.estado.aplicar_busca(resposta.map(|lista| lista.acessos), revisao);
+        // Um campo de chave para cada motor da lista; o de um motor que continua fica com o que tinha.
+        let mut antes = std::mem::take(&mut tela.chaves);
+        let ordem: Vec<String> = tela.estado.acessos().iter().map(|acesso| acesso.motor.clone()).collect();
+        for motor in ordem {
+            let chave = match antes.iter().position(|chave| chave.motor == motor) {
+                Some(posicao) => antes.swap_remove(posicao),
+                None => {
+                    let campo = cx.new(|cx| CampoDeTexto::mascarado("Cole aqui a chave de API", LIMITE_DO_CAMPO_DA_CHAVE, cx));
+                    let do_campo = motor.clone();
+                    // Enter no campo guarda a chave, como o botão.
+                    let assinatura =
+                        cx.subscribe(&campo, move |janela: &mut Self, _, _: &Confirmado, cx| janela.guardar_chave(&do_campo, cx));
+                    CampoDaChave { motor, campo, _assinatura: assinatura }
+                }
+            };
+            tela.chaves.push(chave);
+        }
+        cx.notify();
+        if de_novo {
+            self.buscar_acessos(credencial, cx);
+        }
+    }
+
+    /// "Tentar de novo", quando a busca da lista falhou.
+    fn buscar_acessos_de_novo(&mut self, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &self.tela else { return };
+        let credencial = sessao.credencial.clone();
+        self.buscar_acessos(&credencial, cx);
+        cx.notify();
+    }
+
+    /// "Assinatura" ou "Chave de API".
+    fn escolher_acesso(&mut self, motor: &str, modo: ModoDeAcesso, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        let Some(tela) = &mut sessao.motores else { return };
+        if !tela.estado.pedir_escolha(motor, modo) {
+            return;
+        }
+        let origem = PedidoDeMotor { credencial: sessao.credencial.clone(), abertura: tela.abertura, motor: motor.to_owned() };
+        self.mandar_pedido_de_motor(
+            origem,
+            Operacao::Escolher(modo),
+            None,
+            move |api, credencial, motor| api.escolher_acesso(credencial, motor, modo),
+            cx,
+        );
+    }
+
+    /// "Guardar chave", ou Enter no campo da chave. A chave sai do campo só quando o servidor a guarda.
+    fn guardar_chave(&mut self, motor: &str, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        let Some(tela) = &mut sessao.motores else { return };
+        let Some(campo) = tela.campo_da_chave(motor) else { return };
+        let digitado = campo.read(cx).texto().to_owned();
+        let Some(chave) = tela.estado.pedir_guardar(motor, &digitado) else {
+            // Fora do formato: o motivo aparece no motor, e nada sai do app.
+            cx.notify();
+            return;
+        };
+        let origem = PedidoDeMotor { credencial: sessao.credencial.clone(), abertura: tela.abertura, motor: motor.to_owned() };
+        self.mandar_pedido_de_motor(
+            origem,
+            Operacao::GuardarChave,
+            Some(digitado),
+            move |api, credencial, motor| api.guardar_chave(credencial, motor, &chave),
+            cx,
+        );
+    }
+
+    fn apagar_chave(&mut self, motor: &str, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        let Some(tela) = &mut sessao.motores else { return };
+        if !tela.estado.pedir_apagar(motor) {
+            return;
+        }
+        let origem = PedidoDeMotor { credencial: sessao.credencial.clone(), abertura: tela.abertura, motor: motor.to_owned() };
+        self.mandar_pedido_de_motor(origem, Operacao::ApagarChave, None, |api, credencial, motor| api.apagar_chave(credencial, motor), cx);
+    }
+
+    /// Manda o pedido de um motor, já marcado como em curso na tela, e leva a resposta à abertura da
+    /// tela que o fez. `enviado` é o texto do campo da chave quando ela saiu.
+    fn mandar_pedido_de_motor(
+        &mut self,
+        origem: PedidoDeMotor,
+        operacao: Operacao,
+        enviado: Option<String>,
+        pedido: impl FnOnce(&Api, &Credencial, &str) -> Result<AcessoDoMotor, ErroApi> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
+        let (credencial, motor) = (origem.credencial.clone(), origem.motor.clone());
+        self.em_segundo_plano(
+            cx,
+            move |api| pedido(&api, &credencial, &motor),
+            move |janela, resposta, cx| janela.ao_mudar_acesso(&origem, operacao, resposta, enviado.as_deref(), cx),
+        );
+    }
+
+    /// A resposta de um pedido da tela "Motores".
+    fn ao_mudar_acesso(
+        &mut self,
+        origem: &PedidoDeMotor,
+        operacao: Operacao,
+        resposta: Result<AcessoDoMotor, ErroApi>,
+        enviado: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let PedidoDeMotor { credencial, abertura, motor } = origem;
+        if resposta == Err(ErroApi::NaoAutenticado) {
+            self.conferir::<AcessoDoMotor>(credencial, Err(ErroApi::NaoAutenticado), cx);
+            return;
+        }
+        let Some(tela) = self.tela_de_motores(credencial, *abertura) else { return };
+        let depois = tela.estado.ao_responder(motor, operacao, resposta);
+        if depois.limpar_o_campo
+            && let Some(campo) = tela.campo_da_chave(motor).cloned()
+            // Sai do campo a chave que foi guardada; o que a pessoa digitou depois de pedir fica.
+            && Some(campo.read(cx).texto()) == enviado
+        {
+            campo.update(cx, |campo, cx| campo.definir("", cx));
+        }
+        cx.notify();
+        if depois.buscar_a_lista {
+            self.buscar_acessos(credencial, cx);
+        }
+    }
+
     // --- Fluxo de eventos ---------------------------------------------------------
 
     fn do_fluxo(&mut self, credencial: &Credencial, recebido: DoFluxo, cx: &mut Context<Self>) {
@@ -1441,9 +1675,10 @@ impl Janela {
     fn campos_em_ordem(&self, cx: &App) -> Vec<FocusHandle> {
         let campos: Vec<&Entity<CampoDeTexto>> = match &self.tela {
             Tela::Pareamento(tela) => vec![&tela.servidor, &tela.codigo, &tela.nome],
-            Tela::Sessao(sessao) => match &sessao.formulario {
-                Some(formulario) => vec![&formulario.nome, &formulario.modelo, &formulario.instrucoes],
-                None => vec![&sessao.compositor],
+            Tela::Sessao(sessao) => match (&sessao.motores, &sessao.formulario) {
+                (Some(motores), _) => motores.chaves.iter().map(|chave| &chave.campo).collect(),
+                (None, Some(formulario)) => vec![&formulario.nome, &formulario.modelo, &formulario.instrucoes],
+                (None, None) => vec![&sessao.compositor],
             },
         };
         campos.into_iter().map(|campo| campo.focus_handle(cx)).collect()
@@ -1511,8 +1746,13 @@ impl Janela {
         self.andar_entre_campos(false, window, cx);
     }
 
+    /// Esc fecha o que está no lugar da conversa: a tela "Motores" ou o formulário.
     fn cancelar(&mut self, _: &Cancelar, _: &mut Window, cx: &mut Context<Self>) {
-        self.fechar_formulario(cx);
+        if matches!(&self.tela, Tela::Sessao(sessao) if sessao.motores.is_some()) {
+            self.fechar_motores(cx);
+        } else {
+            self.fechar_formulario(cx);
+        }
     }
 
     /// Command+W no macOS: o mesmo que o botão de fechar da janela. Com o ícone na barra de menus
@@ -1541,9 +1781,10 @@ impl Janela {
 }
 
 /// Os pedidos pendentes da conversa aberta cujos botões estão na tela, na ordem em que aparecem.
-/// Com o formulário aberto, ou com a decisão a caminho do servidor, o cartão não tem botões.
+/// Com o formulário ou a tela "Motores" no lugar da conversa, ou com a decisão a caminho do
+/// servidor, o cartão não tem botões.
 fn cartoes_com_botoes(sessao: &SessaoAberta) -> Vec<String> {
-    if sessao.formulario.is_some() {
+    if sessao.formulario.is_some() || sessao.motores.is_some() {
         return Vec::new();
     }
     let Some(bot) = sessao.selecionado.as_ref().and_then(|id| sessao.bots.iter().find(|bot| &bot.id == id)) else { return Vec::new() };
@@ -1901,6 +2142,13 @@ impl Janela {
                             .gap_2()
                             .child(texto_pequeno(estado, cor).min_w_0().truncate())
                             .child(self.botao_de_alternar_a_barra(cx)),
+                    )
+                    // Acima do "Desparear", que fica no pé da lateral, onde as provas visuais clicam.
+                    .child(
+                        botao("motores", "Motores", false)
+                            .debug_selector(|| "motores".into())
+                            .when(sessao.motores.is_some(), |botao| botao.bg(tema::selecionado()).text_color(tema::texto_forte()))
+                            .on_click(cx.listener(|janela, _, _, cx| janela.abrir_motores(cx))),
                     )
                     .child(
                         botao("desparear", "Desparear", false)
@@ -2484,6 +2732,152 @@ impl Janela {
                 ),
             )
     }
+
+    /// O cartão de um motor na tela "Motores": a assinatura no servidor, a escolha do acesso e a
+    /// chave de API. Os nomes de teste levam o id do motor, como `acesso-codex-chave`.
+    fn desenhar_motor(&self, tela: &TelaDeMotores, acesso: &AcessoDoMotor, indice: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let motor = acesso.motor.clone();
+        let em_curso = tela.estado.em_curso(&motor);
+        let seletor = |nome: &str| {
+            let seletor = format!("{nome}-{motor}");
+            move || seletor
+        };
+        let escolha = [(ModoDeAcesso::Assinatura, "acesso-assinatura", "assinatura"), (ModoDeAcesso::Chave, "acesso-chave", "chave")].map(
+            |(modo, id, sufixo)| {
+                let (do_seletor, do_clique) = (motor.clone(), motor.clone());
+                botao((id, indice), rotulo_do_modo(modo), acesso.modo == modo)
+                    .debug_selector(move || format!("acesso-{do_seletor}-{sufixo}"))
+                    .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_acesso(&do_clique, modo, cx)))
+            },
+        );
+        let guardar = {
+            let motor = motor.clone();
+            let rotulo = if em_curso == Some(Operacao::GuardarChave) { Operacao::GuardarChave.rotulo_em_curso() } else { "Guardar chave" };
+            botao(("guardar-chave", indice), rotulo, true)
+                .debug_selector(seletor("guardar-chave"))
+                .on_click(cx.listener(move |janela, _, _, cx| janela.guardar_chave(&motor, cx)))
+        };
+        let apagar = acesso.chave_guardada.then(|| {
+            let motor = motor.clone();
+            let rotulo = if em_curso == Some(Operacao::ApagarChave) { Operacao::ApagarChave.rotulo_em_curso() } else { "Apagar chave" };
+            botao(("apagar-chave", indice), rotulo, false)
+                .debug_selector(seletor("apagar-chave"))
+                .on_click(cx.listener(move |janela, _, _, cx| janela.apagar_chave(&motor, cx)))
+        });
+        // O desfecho do último pedido, ou o que está a caminho do servidor.
+        let situacao = match (em_curso, tela.estado.aviso(&motor)) {
+            (Some(operacao), _) => Some(texto_pequeno(operacao.rotulo_em_curso(), tema::texto_secundario())),
+            (None, Some(aviso)) => {
+                Some(texto_pequeno(aviso.texto.clone(), if aviso.erro { tema::estado_de_erro() } else { tema::estado_ok() }))
+            }
+            (None, None) => None,
+        };
+        let guardada = if acesso.chave_guardada {
+            "Há uma chave guardada no servidor. Uma nova toma o lugar dela."
+        } else {
+            "Nenhuma chave guardada."
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .bg(tema::elevado())
+            .border_1()
+            .border_color(tema::divisoria())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child(acesso.nome.clone()))
+                    .when(!acesso.pronto, |linha| {
+                        linha.child(texto_pequeno("em prova", tema::estado_de_aviso()).debug_selector(seletor("em-prova")))
+                    }),
+            )
+            .child(
+                texto_pequeno(format!("Assinatura no servidor: {}", rotulo_da_assinatura(acesso.assinatura)), tema::texto_secundario())
+                    .debug_selector(seletor("assinatura")),
+            )
+            .child(rotulo_do_campo("Acesso"))
+            .child(div().flex().items_center().gap_2().children(escolha))
+            .when(motores::troca_as_conversas(&motor), |cartao| {
+                cartao.child(
+                    texto_pequeno(motores::aviso_de_conversa_nova(&acesso.nome), tema::estado_de_aviso())
+                        .debug_selector(seletor("aviso-de-conversa-nova")),
+                )
+            })
+            .child(rotulo_do_campo("Chave de API"))
+            .children(tela.campo_da_chave(&motor).map(|campo| div().debug_selector(seletor("chave")).child(campo.clone())))
+            .child(texto_pequeno(guardada, tema::texto_apagado()))
+            .child(div().flex().items_center().gap_2().child(guardar).children(apagar))
+            .children(situacao.map(|situacao| situacao.debug_selector(seletor("aviso"))))
+    }
+
+    /// A tela "Motores", no lugar da conversa.
+    fn desenhar_motores(&self, tela: &TelaDeMotores, cx: &mut Context<Self>) -> gpui::Div {
+        let conteudo = match tela.estado.lista() {
+            Lista::Carregando => div().text_color(tema::texto_secundario()).child("Buscando os motores…"),
+            Lista::ServidorAnterior => div()
+                .text_color(tema::estado_de_aviso())
+                .debug_selector(|| "motores-servidor-anterior".into())
+                .child(motores::SERVIDOR_ANTERIOR),
+            Lista::Falhou(motivo) => div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_2()
+                .child(div().text_color(tema::estado_de_erro()).debug_selector(|| "motores-sem-lista".into()).child(motivo.clone()))
+                .child(
+                    botao("motores-buscar-de-novo", "Tentar de novo", false)
+                        .debug_selector(|| "motores-buscar-de-novo".into())
+                        .on_click(cx.listener(|janela, _, _, cx| janela.buscar_acessos_de_novo(cx))),
+                ),
+            Lista::Pronta(acessos) => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children(tela.estado.aviso_da_tela().map(|aviso| div().text_color(tema::estado_de_aviso()).child(aviso.to_owned())))
+                .children(acessos.iter().enumerate().map(|(indice, acesso)| self.desenhar_motor(tela, acesso, indice, cx))),
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .p_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(tema::divisoria())
+                    .child(div().flex_1().text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child("Motores"))
+                    .child(
+                        botao("fechar-motores", "Fechar", false)
+                            .debug_selector(|| "fechar-motores".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.fechar_motores(cx))),
+                    ),
+            )
+            .child(
+                div().id("tela-de-motores").flex_1().min_h_0().overflow_y_scroll().p_4().child(
+                    div()
+                        .w_full()
+                        .max_w(px(560.))
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(div().text_color(tema::texto_secundario()).child(
+                            "O acesso de cada motor vale para todos os bots dele. A chave de API fica guardada no servidor: depois de guardada, ela não volta ao app.",
+                        ))
+                        .child(conteudo),
+                ),
+            )
+    }
 }
 
 impl Focusable for Janela {
@@ -2526,9 +2920,10 @@ impl Render for Janela {
         let conteudo = match &self.tela {
             Tela::Pareamento(tela) => self.desenhar_pareamento(tela, cx),
             Tela::Sessao(sessao) => {
-                let central = match &sessao.formulario {
-                    Some(formulario) => self.desenhar_formulario(formulario, sessao.catalogo.as_ref(), cx),
-                    None => self.desenhar_conversa(sessao, descendo, cx),
+                let central = match (&sessao.motores, &sessao.formulario) {
+                    (Some(motores), _) => self.desenhar_motores(motores, cx),
+                    (None, Some(formulario)) => self.desenhar_formulario(formulario, sessao.catalogo.as_ref(), cx),
+                    (None, None) => self.desenhar_conversa(sessao, descendo, cx),
                 };
                 div().size_full().flex().child(self.desenhar_lateral(sessao, cx)).child(central)
             }
@@ -2559,11 +2954,11 @@ mod testes {
     use std::sync::atomic::AtomicUsize;
     use std::time::{Duration, Instant};
 
-    use awikabot_cliente::contrato::{BotEdicao, BotEntrada};
+    use awikabot_cliente::contrato::{AcessoDoMotorAssinatura, BotEdicao, BotEntrada};
     use awikabot_cliente::despareamento::Revogacao;
     use awikabot_cliente::servidor_de_teste::{RespostaFalsa, ServidorDeTeste, ServidorFalso};
     use awikabot_cliente::sessao::CofreEmMemoria;
-    use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point};
+    use gpui::{ClipboardItem, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point};
 
     use super::*;
     use crate::campo;
@@ -3720,6 +4115,321 @@ mod testes {
         esperar(&mut cx, &janela, "pedido aprovado", |janela| estados_dos_pedidos(janela) == [AprovacaoEstado::Aprovada]);
         assert_eq!(cx.dismissed_system_notifications().iter().map(ToString::to_string).collect::<Vec<_>>(), vec![etiqueta]);
         assert_eq!(cx.delivered_system_notifications(), Vec::new());
+    }
+
+    // --- Motores -------------------------------------------------------------------
+
+    const CHAVE_DE_TESTE: &str = "sk-ant-api03-chave-de-teste-0123456789";
+
+    fn tela_de_motores(janela: &Janela) -> Option<&TelaDeMotores> {
+        aberta(janela)?.motores.as_ref()
+    }
+
+    fn acesso_na_tela<'a>(janela: &'a Janela, motor: &str) -> Option<&'a AcessoDoMotor> {
+        tela_de_motores(janela)?.estado.acesso(motor)
+    }
+
+    fn aviso_do_motor(janela: &Janela, motor: &str) -> Option<String> {
+        tela_de_motores(janela)?.estado.aviso(motor).map(|aviso| aviso.texto.clone())
+    }
+
+    fn motores_carregados(janela: &Janela) -> bool {
+        tela_de_motores(janela).is_some_and(|tela| !tela.estado.acessos().is_empty())
+    }
+
+    fn texto_da_chave(janela: &Entity<Janela>, motor: &str, cx: &mut VisualTestContext) -> String {
+        cx.run_until_parked();
+        janela.read_with(cx, |janela, cx| {
+            let campo = tela_de_motores(janela).and_then(|tela| tela.campo_da_chave(motor)).expect("o campo da chave está na tela");
+            campo.read(cx).texto().to_owned()
+        })
+    }
+
+    #[gpui::test]
+    fn na_tela_de_motores_a_chave_e_guardada_escolhida_e_apagada_pelos_botoes_e_pelo_teclado(cx: &mut TestAppContext) {
+        let (_servidor, guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+        let do_claude = || {
+            let lista = Api::new().listar_acessos(&guardada.credencial()).expect("acessos no servidor");
+            lista.acessos.into_iter().find(|acesso| acesso.motor == "claude-code").expect("o Claude Code está na lista")
+        };
+        // Um rascunho para o bot: a chave não pode ir parar nele.
+        cx.simulate_input("rascunho do bot");
+
+        clicar(&mut cx, "motores");
+        esperar(&mut cx, &janela, "a lista dos motores", motores_carregados);
+        assert!(!na_tela(&mut cx, "enviar"), "a tela toma o lugar da conversa");
+        for seletor in [
+            "acesso-claude-code-assinatura",
+            "acesso-claude-code-chave",
+            "chave-claude-code",
+            "guardar-chave-claude-code",
+            "assinatura-claude-code",
+            "chave-codex",
+            "aviso-de-conversa-nova-codex",
+            "em-prova-antigravity",
+        ] {
+            assert!(na_tela(&mut cx, seletor), "falta na tela: {seletor}");
+        }
+        for seletor in ["apagar-chave-claude-code", "aviso-de-conversa-nova-claude-code", "em-prova-claude-code"] {
+            assert!(!na_tela(&mut cx, seletor), "sobra na tela: {seletor}");
+        }
+        janela.read_with(&cx, |janela, _| {
+            let antigravity = acesso_na_tela(janela, "antigravity").expect("o Antigravity está na lista");
+            assert_eq!(antigravity.assinatura, AcessoDoMotorAssinatura::Desconhecida);
+        });
+
+        // "Chave de API" sem chave guardada: o servidor recusa, e a tela diz o que fazer.
+        clicar(&mut cx, "acesso-claude-code-chave");
+        esperar(&mut cx, &janela, "o aviso de que falta a chave", |janela| {
+            aviso_do_motor(janela, "claude-code").as_deref() == Some("Guarde uma chave de API deste motor antes de escolher esse acesso.")
+        });
+        assert_eq!(do_claude().modo, ModoDeAcesso::Assinatura);
+
+        // O teclado foi para o campo da chave do primeiro motor. Uma chave fora do formato não sai do app.
+        cx.simulate_input("curta");
+        assert_eq!(texto_da_chave(&janela, "claude-code", &mut cx), "curta");
+        clicar(&mut cx, "guardar-chave-claude-code");
+        janela.read_with(&cx, |janela, _| {
+            let aviso = aviso_do_motor(janela, "claude-code").unwrap_or_default();
+            assert!(aviso.starts_with("A chave de API tem de 8 a 512 caracteres"), "{aviso}");
+            assert_eq!(tela_de_motores(janela).and_then(|tela| tela.estado.em_curso("claude-code")), None, "nenhum pedido saiu");
+        });
+        assert!(!do_claude().chave_guardada);
+
+        // A chave de verdade, colada com o fim de linha; Enter guarda.
+        let principal = campo::tecla_principal();
+        cx.simulate_keystrokes(&format!("{principal}-a backspace"));
+        cx.write_to_clipboard(ClipboardItem::new_string(format!("  {CHAVE_DE_TESTE}\n")));
+        cx.simulate_keystrokes(&format!("{principal}-v enter"));
+        esperar(&mut cx, &janela, "a chave guardada", |janela| {
+            acesso_na_tela(janela, "claude-code").is_some_and(|acesso| acesso.chave_guardada)
+        });
+        let no_servidor = do_claude();
+        assert_eq!((no_servidor.modo, no_servidor.chave_guardada), (ModoDeAcesso::Assinatura, true));
+        assert_eq!(texto_da_chave(&janela, "claude-code", &mut cx), "", "a chave sai do campo depois de guardada");
+        janela.read_with(&cx, |janela, _| {
+            assert_eq!(
+                aviso_do_motor(janela, "claude-code").as_deref(),
+                Some("Chave guardada. Para o motor usá-la, escolha \"Chave de API\".")
+            );
+        });
+        assert!(na_tela(&mut cx, "apagar-chave-claude-code"));
+        // Desfazer no campo não a traz de volta.
+        cx.simulate_keystrokes(&format!("{principal}-z"));
+        assert_eq!(texto_da_chave(&janela, "claude-code", &mut cx), "");
+
+        // A chave não foi para o rascunho nem para o campo de mensagem, e o servidor não a devolve.
+        janela.read_with(&cx, |janela, cx| {
+            let sessao = aberta(janela).expect("sessão");
+            assert_eq!(sessao.compositor.read(cx).texto(), "rascunho do bot");
+            let rascunhos: Vec<(String, String)> =
+                sessao.rascunhos.com_texto().map(|(bot_id, texto)| (bot_id.to_owned(), texto.to_owned())).collect();
+            assert_eq!(rascunhos, [(bot.id.clone(), "rascunho do bot".to_owned())]);
+        });
+        assert!(!format!("{:?}", Api::new().listar_acessos(&guardada.credencial())).contains(CHAVE_DE_TESTE));
+
+        // Tab passa ao campo do motor seguinte.
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("do codex");
+        assert_eq!(texto_da_chave(&janela, "codex", &mut cx), "do codex");
+        assert_eq!(texto_da_chave(&janela, "claude-code", &mut cx), "");
+
+        // Agora a chave vale como acesso.
+        clicar(&mut cx, "acesso-claude-code-chave");
+        esperar(&mut cx, &janela, "o Claude Code na chave", |janela| {
+            acesso_na_tela(janela, "claude-code").is_some_and(|acesso| acesso.modo == ModoDeAcesso::Chave)
+        });
+        assert_eq!(do_claude().modo, ModoDeAcesso::Chave);
+
+        // Apagar a chave em uso volta o motor à assinatura.
+        clicar(&mut cx, "apagar-chave-claude-code");
+        esperar(&mut cx, &janela, "a chave apagada", |janela| {
+            acesso_na_tela(janela, "claude-code").is_some_and(|acesso| !acesso.chave_guardada)
+        });
+        let no_servidor = do_claude();
+        assert_eq!((no_servidor.modo, no_servidor.chave_guardada), (ModoDeAcesso::Assinatura, false));
+        janela.read_with(&cx, |janela, _| {
+            assert_eq!(aviso_do_motor(janela, "claude-code").as_deref(), Some("Chave apagada. O Claude Code voltou a usar a assinatura."));
+        });
+        assert!(!na_tela(&mut cx, "apagar-chave-claude-code"));
+
+        // Esc fecha a tela: a conversa volta, com o rascunho no campo e o teclado nele.
+        cx.simulate_keystrokes("escape");
+        janela.read_with(&cx, |janela, _| assert!(tela_de_motores(janela).is_none()));
+        assert!(na_tela(&mut cx, "enviar"));
+        cx.simulate_input(" e mais");
+        assert_eq!(texto_do_campo(&janela, &mut cx), "rascunho do bot e mais");
+    }
+
+    #[gpui::test]
+    fn a_tela_de_motores_o_formulario_e_a_conversa_se_revezam_no_mesmo_lugar(cx: &mut TestAppContext) {
+        let (_servidor, _guardada, _bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+        let no_lugar = |janela: &Janela| {
+            let sessao = aberta(janela).expect("sessão");
+            (sessao.motores.is_some(), sessao.formulario.is_some())
+        };
+
+        clicar(&mut cx, "motores");
+        esperar(&mut cx, &janela, "a lista dos motores", motores_carregados);
+        // O formulário toma o lugar da tela, e a tela, o do formulário.
+        clicar(&mut cx, "novo-bot");
+        janela.read_with(&cx, |janela, _| assert_eq!(no_lugar(janela), (false, true)));
+        clicar(&mut cx, "motores");
+        janela.read_with(&cx, |janela, _| assert_eq!(no_lugar(janela), (true, false)));
+        // O botão "Fechar" volta à conversa, e o clique num bot da lista também.
+        clicar(&mut cx, "fechar-motores");
+        janela.read_with(&cx, |janela, _| assert_eq!(no_lugar(janela), (false, false)));
+        assert!(na_tela(&mut cx, "enviar"));
+        clicar(&mut cx, "motores");
+        clicar(&mut cx, "bot-0");
+        janela.read_with(&cx, |janela, _| assert_eq!(no_lugar(janela), (false, false)));
+        assert!(na_tela(&mut cx, "enviar"));
+    }
+
+    /// Um servidor com um bot e o fluxo de eventos aberto, em que as rotas dos motores respondem o que
+    /// `motores` disser, pelo método e pelo caminho do pedido.
+    fn servidor_com_motores(motores: impl Fn(&str, &str) -> RespostaFalsa + Send + Sync + 'static) -> ServidorFalso {
+        ServidorFalso::subir(move |_, recebido| {
+            let mut partes = recebido.linha.split(' ');
+            let (metodo, caminho) = (partes.next().unwrap_or_default(), partes.next().unwrap_or_default());
+            if caminho.starts_with("/v1/eventos") {
+                RespostaFalsa::fluxo("id: p-1\nevent: ping\ndata: \n\n").segurando(Duration::from_secs(30))
+            } else if caminho.starts_with("/v1/motores") {
+                motores(metodo, caminho)
+            } else if caminho == "/v1/aprovacoes" {
+                RespostaFalsa::json(200, r#"{"aprovacoes":[]}"#)
+            } else if caminho.contains("/mensagens") {
+                RespostaFalsa::json(200, r#"{"mensagens":[],"temMais":false}"#)
+            } else if caminho == "/v1/bots" {
+                RespostaFalsa::json(
+                    200,
+                    r#"{"bots":[{"id":"botbotbotbotbot1","nome":"Scout","instrucoes":"","modelo":null,"motor":"claude-code","esforco":null,"criadoEm":1,"atualizadoEm":1,"turnoAtivo":false}]}"#,
+                )
+            } else {
+                RespostaFalsa::json(404, r#"{"erro":"nao_encontrado"}"#)
+            }
+        })
+    }
+
+    const ACESSOS_DE_MENTIRA: &str = r#"{"acessos":[
+        {"motor":"claude-code","nome":"Claude Code","pronto":true,"modo":"assinatura","chaveGuardada":false,"assinatura":"ausente"},
+        {"motor":"codex","nome":"Codex","pronto":true,"modo":"assinatura","chaveGuardada":true,"assinatura":"conectada"},
+        {"motor":"antigravity","nome":"Antigravity","pronto":false,"modo":"assinatura","chaveGuardada":false,"assinatura":"desconhecida"}
+    ]}"#;
+
+    /// Abre a janela numa sessão do servidor falso, com o bot na tela.
+    fn abrir_no_falso(falso: &ServidorFalso, cx: &mut TestAppContext) -> (Entity<Janela>, VisualTestContext) {
+        cx.executor().allow_parking();
+        let guardada = Sessao { servidor: falso.base.clone(), ..sessao_sem_servidor() };
+        let (janela, mut cx) = abrir(&cofre_com(&guardada), cx);
+        esperar(&mut cx, &janela, "sessão conectada, com o bot selecionado", pronta_com_bot);
+        (janela, cx)
+    }
+
+    #[gpui::test]
+    fn servidor_anterior_a_escolha_do_acesso_pede_para_atualizar_o_servidor(cx: &mut TestAppContext) {
+        let falso = servidor_com_motores(|_, _| RespostaFalsa::json(404, r#"{"erro":"nao_encontrado"}"#));
+        let (janela, mut cx) = abrir_no_falso(&falso, cx);
+        clicar(&mut cx, "motores");
+        esperar(&mut cx, &janela, "a tela diz que o servidor é anterior", |janela| {
+            tela_de_motores(janela).is_some_and(|tela| tela.estado.lista() == &Lista::ServidorAnterior)
+        });
+        assert!(na_tela(&mut cx, "motores-servidor-anterior"));
+        assert!(!na_tela(&mut cx, "motores-buscar-de-novo"), "buscar de novo não muda nada: é o servidor que precisa ser atualizado");
+        // O 404 do servidor não é recusa do token: a sessão continua.
+        janela.read_with(&cx, |janela, _| assert!(aberta(janela).is_some_and(|sessao| sessao.aviso.is_none())));
+    }
+
+    #[gpui::test]
+    fn sem_resposta_do_servidor_a_tela_de_motores_diz_o_motivo(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (janela, mut cx) = abrir(&cofre_com(&sessao_sem_servidor()), cx);
+        clicar(&mut cx, "motores");
+        let sem_rede = Lista::Falhou("Sem resposta do servidor. Confira a rede e tente de novo.".into());
+        esperar(&mut cx, &janela, "a falha da busca na tela", |janela| {
+            tela_de_motores(janela).is_some_and(|tela| tela.estado.lista() == &sem_rede)
+        });
+        assert!(na_tela(&mut cx, "motores-sem-lista") && na_tela(&mut cx, "motores-buscar-de-novo"));
+        // Servidor fora do ar não desfaz o pareamento.
+        janela.read_with(&cx, |janela, _| assert!(aberta(janela).is_some()));
+    }
+
+    #[gpui::test]
+    fn as_recusas_do_servidor_aparecem_no_motor_e_a_chave_fica_no_campo(cx: &mut TestAppContext) {
+        let buscas = Arc::new(AtomicUsize::new(0));
+        let contadas = buscas.clone();
+        let falso = servidor_com_motores(move |metodo, caminho| match (metodo, caminho) {
+            // A primeira busca cai no caminho; a seguinte traz a lista.
+            ("GET", "/v1/motores/acessos") if contadas.fetch_add(1, Ordering::SeqCst) == 0 => RespostaFalsa::html(502),
+            ("GET", "/v1/motores/acessos") => RespostaFalsa::json(200, ACESSOS_DE_MENTIRA),
+            ("PUT", "/v1/motores/codex/acesso") => RespostaFalsa::json(409, r#"{"erro":"motor_em_uso"}"#),
+            ("PUT", "/v1/motores/claude-code/chave") => RespostaFalsa::json(500, r#"{"erro":"chave_nao_guardada"}"#),
+            ("PUT", "/v1/motores/antigravity/chave") => RespostaFalsa::json(400, r#"{"erro":"dados_invalidos"}"#),
+            _ => RespostaFalsa::json(404, r#"{"erro":"nao_encontrado"}"#),
+        });
+        let (janela, mut cx) = abrir_no_falso(&falso, cx);
+
+        clicar(&mut cx, "motores");
+        esperar(&mut cx, &janela, "a busca que caiu", |janela| {
+            tela_de_motores(janela).is_some_and(|tela| matches!(tela.estado.lista(), Lista::Falhou(_)))
+        });
+        janela.read_with(&cx, |janela, _| {
+            let lista = tela_de_motores(janela).map(|tela| tela.estado.lista().clone());
+            assert_eq!(lista, Some(Lista::Falhou("Algo no caminho até o servidor respondeu 502. Tente de novo.".into())));
+        });
+        clicar(&mut cx, "motores-buscar-de-novo");
+        esperar(&mut cx, &janela, "a lista dos motores", motores_carregados);
+        assert_eq!(buscas.load(Ordering::SeqCst), 2);
+        // O que o servidor diz de cada um: o login da assinatura e a chave guardada do Codex.
+        assert!(na_tela(&mut cx, "apagar-chave-codex") && !na_tela(&mut cx, "apagar-chave-claude-code"));
+        janela.read_with(&cx, |janela, _| {
+            let assinaturas: Vec<_> = tela_de_motores(janela)
+                .expect("tela")
+                .estado
+                .acessos()
+                .iter()
+                .map(|acesso| rotulo_da_assinatura(acesso.assinatura))
+                .collect();
+            assert_eq!(assinaturas, ["sem login no servidor", "conectada", "o servidor não sabe conferir"]);
+        });
+
+        // O Codex com um bot respondendo não troca de acesso.
+        clicar(&mut cx, "acesso-codex-chave");
+        esperar(&mut cx, &janela, "o aviso do motor em uso", |janela| {
+            aviso_do_motor(janela, "codex").as_deref()
+                == Some("Um bot do Codex está respondendo. Espere a resposta terminar e tente de novo.")
+        });
+        janela.read_with(&cx, |janela, _| {
+            assert_eq!(acesso_na_tela(janela, "codex").map(|acesso| acesso.modo), Some(ModoDeAcesso::Assinatura))
+        });
+
+        // A chave que o servidor não conseguiu guardar fica no campo, para tentar de novo.
+        cx.simulate_input(CHAVE_DE_TESTE);
+        clicar(&mut cx, "guardar-chave-claude-code");
+        esperar(&mut cx, &janela, "o aviso da chave não guardada", |janela| {
+            aviso_do_motor(janela, "claude-code").as_deref()
+                == Some("O servidor não conseguiu guardar a chave. Tente de novo; se continuar, confira o servidor.")
+        });
+        assert_eq!(texto_da_chave(&janela, "claude-code", &mut cx), CHAVE_DE_TESTE);
+
+        // O formato que só o servidor recusou: o campo do Antigravity, pelo clique, e Enter.
+        clicar(&mut cx, "chave-antigravity");
+        cx.simulate_input("AIzaSy-chave-de-teste");
+        cx.simulate_keystrokes("enter");
+        esperar(&mut cx, &janela, "o aviso dos dados inválidos", |janela| {
+            aviso_do_motor(janela, "antigravity").as_deref()
+                == Some("O servidor não aceitou a chave: ela tem de ter de 8 a 512 caracteres, sem espaços nem acentos.")
+        });
+        assert_eq!(texto_da_chave(&janela, "antigravity", &mut cx), "AIzaSy-chave-de-teste");
+        assert_eq!(texto_da_chave(&janela, "claude-code", &mut cx), CHAVE_DE_TESTE, "cada motor tem o próprio campo");
+
+        // A chave foi só no corpo dos pedidos: nem no endereço, nem num cabeçalho.
+        let pedidos = falso.pedidos();
+        assert!(pedidos.iter().any(|pedido| pedido.linha.starts_with("PUT /v1/motores/claude-code/chave ")));
+        for pedido in &pedidos {
+            assert!(!pedido.linha.contains("chave-de-teste"), "{}", pedido.linha);
+            assert!(pedido.cabecalhos.iter().all(|(_, valor)| !valor.contains("chave-de-teste")));
+        }
     }
 
     // --- Parar um turno -----------------------------------------------------------

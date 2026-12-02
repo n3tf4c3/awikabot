@@ -26,7 +26,7 @@ spike/          provas descartáveis; não é código do produto
 - **Uma única versão de React**: declarada no `catalog` do `pnpm-workspace.yaml`, com `react-dom` preso em `overrides`. Conferir com `pnpm why react -r` a cada upgrade do Expo SDK.
 - **ESLint 9**: o `eslint-config-expo` 58 não roda no 10.
 - **Dependências do app**: instalar com `pnpm exec expo install <pacote> --pnpm`, de dentro de `apps/mobile`, para pegar a versão do SDK.
-- **Motores dos bots**: os binários do Claude Code, do Codex e do Antigravity, sem modificação, cada um em versão fixada no `Dockerfile`. Cada bot roda no motor gravado nele (`despacharPorMotor`, em `motor.ts`). Cada pessoa entra com a própria conta pelo fluxo da própria CLI; o awikabot nunca recebe, guarda nem repassa esse login. Trocar a versão de um motor: `docs/motores.md`.
+- **Motores dos bots**: os binários do Claude Code, do Codex e do Antigravity, sem modificação, cada um em versão fixada no `Dockerfile`. Cada bot roda no motor gravado nele (`despacharPorMotor`, em `motor.ts`). O login da assinatura é feito no servidor pela CLI do motor e nunca sai de lá; a chave de API, se escolhida, entra pelo app (`docs/motores.md`).
 - **Chamada do motor** (`apps/server/src/motor-claude-code.ts`): o texto da pessoa vai pela entrada padrão, ou no corpo de uma mensagem no Codex e no Antigravity, nunca na linha de comando. Toda opção vai na forma `--nome=valor`: nunca passar valor vindo do app como argumento solto. O Claude Code sempre roda com `--setting-sources=user`. A parada e o processo de cada motor estão em `docs/motores.md`.
 - **Banco**: `node:sqlite`, síncrono, num arquivo em `AWIKA_DADOS`. Migrações em `apps/server/src/banco.ts`, numeradas pela posição na lista; nunca editar uma já publicada. Banco de esquema mais novo que o servidor, ou a que falta tabela ou índice, não sobe (`docs/servidor.md`).
 - **Motor simulado** (`AWIKA_MOTOR=simulado`): só para teste e para o `pnpm verificar`. Em produção ele derruba a partida.
@@ -108,6 +108,7 @@ Regra nova de uma área entra no doc da área, não aqui. Aqui só entra o que v
 
 - **Ambiente validado na partida**: só `apps/server/src/env.ts` interpreta variáveis de ambiente; o `main.ts` entrega `process.env` a ele e mais ninguém o lê. Configuração inválida derruba o processo antes de atender pedidos, e a mensagem cita só o nome da variável, nunca o valor.
 - **O motor não herda o ambiente do servidor**: `ambienteDoMotor`, em `env.ts`, passa só uma lista de nomes e os prefixos do motor do turno. Segredo novo no ambiente do servidor não chega aos bots sem entrar nessa lista, com teste em `env.test.ts` (`docs/motores.md`).
+- **Acesso de cada motor: assinatura ou chave de API**: rotas em `/v1/motores`, guarda em `<AWIKA_DADOS>/acessos` fora do banco e do backup (`acessos.ts`). Nenhuma resposta, erro ou log devolve a chave; no desktop ela entra num campo mascarado sem rascunho nem cópia (`docs/motores.md`).
 - **Loopback por padrão**: o servidor ouve em `127.0.0.1` se nada for dito. Só a imagem abre para a rede do contêiner, e o compose publica a porta só em loopback. Acesso de fora entra por túnel.
 - **Porta do gancho só em loopback** (`AWIKA_PORTA_GANCHO`): nunca publicar no compose nem passar pelo túnel.
 - **O túnel só alcança a porta da API**: uma rota só, para `server:8790`, e o token em `deploy/.env`, fora do Git (`docs/tunel.md`, `docs/servidor.md`).
@@ -140,7 +141,7 @@ Regra nova de uma área entra no doc da área, não aqui. Aqui só entra o que v
 
 - **Gravações que só valem juntas entram numa transação**: `emTransacao`, em `banco.ts`. O pareamento gasta o código e grava o aparelho numa gravação só, e o token só sai depois dela (`docs/servidor.md`).
 - **Queda não apaga o que já chegou**: o texto de uma resposta em andamento vai para o banco no máximo um segundo depois de chegar (`marcarGravacao`, em `apps/server/src/turnos.ts`). Na partida, todo turno que ficou pela metade vira `falhou` e todo pedido de aprovação pendente expira; nada volta a rodar sozinho (`docs/servidor.md`).
-- **Backup nunca escreve por cima e nunca leva o login**: o comando `backup` recusa um destino que já existe. O `deploy/backup.sh` junta o banco, as pastas dos bots e as conversas dos motores (`claude/projects` e `codex/sessions`); `claude/.credentials.json` e `codex/auth.json` ficam de fora.
+- **Backup nunca escreve por cima e nunca leva o login**: o comando `backup` recusa um destino que já existe. O `deploy/backup.sh` junta o banco, as pastas dos bots e as conversas dos motores (`claude/projects` e `codex/sessions`); `claude/.credentials.json`, `codex/auth.json` e a pasta `acessos/`, com as chaves de API, ficam de fora.
 - **Restaurar revoga todos os aparelhos**: o `restaurar.sh` roda `revogar-todos` sobre o banco extraído, antes de ele ir para o lugar. Quem restaura um banco à mão roda o `revogar-todos` antes de subir o servidor (`docs/backup-e-restauracao.md`).
 - **Do backup diário, só o cifrado sai do host**: a chave privada não mora no host nem neste computador, e o endereço do host, a conta, a chave SSH e os nomes das instâncias ficam fora do repositório (`docs/backup-e-restauracao.md`).
 

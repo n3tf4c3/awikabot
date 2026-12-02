@@ -12,14 +12,16 @@ use std::time::{Duration, Instant};
 use awikabot_cliente::api::{Api, Credencial, ErroApi};
 use awikabot_cliente::aprovacoes::{Aprovacoes, Situacao, situacao_do_bot};
 use awikabot_cliente::catalogo::{Opcao, modelo_marcado, motores_para_criar, opcoes_de_esforco, opcoes_de_modelo};
+use awikabot_cliente::chave_do_motor::validar_chave;
 use awikabot_cliente::contrato::{
-    Aprovacao, AprovacaoEstado, Bot, BotEdicao, BotEntrada, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, MOTOR_PADRAO, Mensagem,
-    MensagemEstado, MensagemPapel, MotorDoCatalogoFamilia, MotorDoCatalogoPapeis, PedidoPareamento, PedidoTurno, SaudeStatus,
-    VERSAO_PROTOCOLO, limites,
+    AcessoDoMotorAssinatura, Aprovacao, AprovacaoEstado, Bot, BotEdicao, BotEntrada, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento,
+    MOTOR_PADRAO, Mensagem, MensagemEstado, MensagemPapel, ModoDeAcesso, MotorDoCatalogoFamilia, MotorDoCatalogoPapeis, PedidoPareamento,
+    PedidoTurno, SaudeStatus, VERSAO_PROTOCOLO, limites,
 };
 use awikabot_cliente::conversa::Conversa;
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
 use awikabot_cliente::formulario_bot::{CamposBot, campos_do_bot, edicao_do_bot, validar_bot};
+use awikabot_cliente::motores::{Depois, Motores, Operacao};
 use awikabot_cliente::servidor_de_teste::ServidorDeTeste;
 
 /// Espera o próximo sinal que satisfaz a condição, descartando os outros.
@@ -391,6 +393,86 @@ fn catalogo_e_motor_do_bot_contra_o_servidor() {
     assert_eq!((no_padrao.esforco.as_deref(), no_padrao.motor.as_str()), (None, MOTOR_PADRAO));
     let invalido = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: Some(Some("turbo".into())), cor: None };
     assert_eq!(api.editar_bot(credencial, &bot.id, &invalido), Err(recusa(400, "dados_invalidos")));
+}
+
+#[test]
+fn acesso_dos_motores_contra_o_servidor() {
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    // O que a tela "Motores" guarda.
+    let mut tela = Motores::default();
+
+    // A lista: os motores de agente, na ordem do catálogo, todos pela assinatura até alguém escolher.
+    let revisao = tela.buscar();
+    assert!(!tela.aplicar_busca(api.listar_acessos(credencial).map(|lista| lista.acessos), revisao));
+    let resumo: Vec<_> =
+        tela.acessos().iter().map(|acesso| (acesso.motor.as_str(), acesso.pronto, acesso.modo, acesso.chave_guardada)).collect();
+    assert_eq!(
+        resumo,
+        [
+            (MOTOR_PADRAO, true, ModoDeAcesso::Assinatura, false),
+            ("codex", true, ModoDeAcesso::Assinatura, false),
+            ("antigravity", false, ModoDeAcesso::Assinatura, false),
+        ]
+    );
+    // O Antigravity não tem login que o servidor saiba conferir. O do Claude Code depende da conta de
+    // quem roda o teste, e só a forma é conferida, pelo contrato.
+    assert_eq!(tela.acesso("antigravity").map(|acesso| acesso.assinatura), Some(AcessoDoMotorAssinatura::Desconhecida));
+    assert_eq!(api.listar_acessos(&aparelho.token_errado()), Err(ErroApi::NaoAutenticado));
+
+    // Sem chave guardada, a chave não vale como acesso.
+    assert!(tela.pedir_escolha(MOTOR_PADRAO, ModoDeAcesso::Chave));
+    let resposta = api.escolher_acesso(credencial, MOTOR_PADRAO, ModoDeAcesso::Chave);
+    assert_eq!(resposta, Err(recusa(409, "sem_chave")));
+    assert!(tela.ao_responder(MOTOR_PADRAO, Operacao::Escolher(ModoDeAcesso::Chave), resposta).buscar_a_lista);
+
+    // Guardar: a chave vai aparada, o modo não muda, e a resposta só diz que há uma chave guardada.
+    let chave = tela.pedir_guardar(MOTOR_PADRAO, "  sk-ant-api03-chave-de-teste-0123456789\n").expect("chave no formato");
+    let guardada = api.guardar_chave(credencial, MOTOR_PADRAO, &chave).expect("guardar a chave");
+    assert_eq!((guardada.modo, guardada.chave_guardada), (ModoDeAcesso::Assinatura, true));
+    let depois = tela.ao_responder(MOTOR_PADRAO, Operacao::GuardarChave, Ok(guardada.clone()));
+    assert_eq!(depois, Depois { limpar_o_campo: true, buscar_a_lista: false });
+    assert_eq!(tela.acesso(MOTOR_PADRAO), Some(&guardada));
+
+    // Escolher a chave: agora vale.
+    assert!(tela.pedir_escolha(MOTOR_PADRAO, ModoDeAcesso::Chave));
+    let escolhida = api.escolher_acesso(credencial, MOTOR_PADRAO, ModoDeAcesso::Chave).expect("escolher a chave");
+    assert_eq!((escolhida.modo, escolhida.chave_guardada), (ModoDeAcesso::Chave, true));
+    tela.ao_responder(MOTOR_PADRAO, Operacao::Escolher(ModoDeAcesso::Chave), Ok(escolhida));
+
+    // Nenhuma resposta traz a chave: nem a lista, nem a resposta de guardar.
+    let lista = api.listar_acessos(credencial).expect("lista com a chave guardada");
+    for texto in [serde_json::to_string(&lista).expect("json"), serde_json::to_string(&guardada).expect("json")] {
+        assert!(!texto.contains("chave-de-teste"), "a chave voltou numa resposta");
+    }
+    let revisao = tela.buscar();
+    assert!(!tela.aplicar_busca(Ok(lista.acessos), revisao));
+    assert_eq!(tela.acesso(MOTOR_PADRAO).map(|acesso| (acesso.modo, acesso.chave_guardada)), Some((ModoDeAcesso::Chave, true)));
+    // Os outros motores não mudaram.
+    assert_eq!(tela.acesso("codex").map(|acesso| (acesso.modo, acesso.chave_guardada)), Some((ModoDeAcesso::Assinatura, false)));
+
+    // Recusas: o formato que só o servidor confere, o motor que não existe, e o que nem sai do cliente.
+    assert_eq!(api.guardar_chave(credencial, MOTOR_PADRAO, "curta"), Err(recusa(400, "dados_invalidos")));
+    assert_eq!(api.guardar_chave(credencial, MOTOR_PADRAO, "com espaço no meio"), Err(recusa(400, "dados_invalidos")));
+    assert!(validar_chave("curta").is_err() && validar_chave("com espaço no meio").is_err(), "a tela recusa o mesmo antes de pedir");
+    assert_eq!(api.escolher_acesso(credencial, "nao-existe", ModoDeAcesso::Assinatura), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.apagar_chave(credencial, "nao-existe"), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.apagar_chave(credencial, "../dispositivo"), Err(ErroApi::IdInvalido));
+    assert_eq!(api.guardar_chave(&aparelho.token_errado(), MOTOR_PADRAO, &chave), Err(ErroApi::NaoAutenticado));
+
+    // Apagar a chave em uso volta o motor à assinatura.
+    assert!(tela.pedir_apagar(MOTOR_PADRAO));
+    let apagada = api.apagar_chave(credencial, MOTOR_PADRAO).expect("apagar a chave");
+    assert_eq!((apagada.modo, apagada.chave_guardada), (ModoDeAcesso::Assinatura, false));
+    tela.ao_responder(MOTOR_PADRAO, Operacao::ApagarChave, Ok(apagada.clone()));
+    assert_eq!(
+        tela.aviso(MOTOR_PADRAO).map(|aviso| aviso.texto.as_str()),
+        Some("Chave apagada. O Claude Code voltou a usar a assinatura.")
+    );
+    assert_eq!(api.listar_acessos(credencial).expect("lista").acessos[0], apagada);
+    // Sem a chave, escolher a assinatura de novo é aceito e não muda nada.
+    assert_eq!(api.escolher_acesso(credencial, MOTOR_PADRAO, ModoDeAcesso::Assinatura), Ok(apagada));
 }
 
 #[test]

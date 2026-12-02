@@ -8,9 +8,14 @@ use ureq::tls::{RootCerts, TlsConfig};
 use ureq::{Agent, Body, http};
 
 use crate::contrato::{
-    Aprovacao, Bot, BotEdicao, BotEntrada, Catalogo, DecisaoAprovacao, Erro, ListaAprovacoes, ListaBots, ListaMensagens, PedidoPareamento,
-    PedidoTurno, RespostaPareamento, RespostaTurno, Saude,
+    AcessoDoMotor, Aprovacao, Bot, BotEdicao, BotEntrada, Catalogo, ChaveDoMotor, DecisaoAprovacao, Erro, EscolhaDeAcesso, ListaAcessos,
+    ListaAprovacoes, ListaBots, ListaMensagens, ModoDeAcesso, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno, Saude,
 };
+use crate::formulario_bot::motor_valido;
+
+/// Quanto o pedido que guarda a chave de um motor pode levar. Para o Codex, o servidor roda o
+/// `codex login` antes de responder, e dá a ele até 30 segundos.
+const PRAZO_DE_GUARDAR_A_CHAVE: Duration = Duration::from_secs(45);
 
 /// Código que o servidor manda quando recusa o token do aparelho.
 const NAO_AUTENTICADO: &str = "nao_autenticado";
@@ -250,6 +255,52 @@ impl Api {
         }
         self.enviar(&credencial.servidor, Some(&credencial.token), &format!("/v1/aprovacoes/{aprovacao_id}"), decisao)
     }
+
+    // --- Acesso dos motores -----------------------------------------------------------------
+    //
+    // Nenhuma resposta destas rotas traz a chave: todas levam só o acesso, com `chave_guardada`.
+
+    /// `GET /v1/motores/acessos`: o acesso de cada motor de agente, na ordem do catálogo. Um
+    /// servidor anterior à rota responde 404 `nao_encontrado`.
+    pub fn listar_acessos(&self, credencial: &Credencial) -> Result<ListaAcessos, ErroApi> {
+        self.obter(credencial, "/v1/motores/acessos")
+    }
+
+    /// `PUT /v1/motores/:id/acesso`: a assinatura ou a chave, para todos os bots do motor. Sem chave
+    /// guardada, a chave é recusada com 409 `sem_chave`; no Codex, com um bot dele respondendo, 409
+    /// `motor_em_uso`.
+    pub fn escolher_acesso(&self, credencial: &Credencial, motor: &str, modo: ModoDeAcesso) -> Result<AcessoDoMotor, ErroApi> {
+        let url = url_do_motor(credencial, motor, "acesso")?;
+        ler(self
+            .agente
+            .put(url)
+            .header("accept", "application/json")
+            .header("authorization", portador(credencial))
+            .send_json(EscolhaDeAcesso { modo }))
+    }
+
+    /// `PUT /v1/motores/:id/chave`: guarda a chave, ou troca a guardada. O modo não muda. A chave vai
+    /// só no corpo do pedido, nunca no endereço nem num cabeçalho.
+    pub fn guardar_chave(&self, credencial: &Credencial, motor: &str, chave: &str) -> Result<AcessoDoMotor, ErroApi> {
+        let url = url_do_motor(credencial, motor, "chave")?;
+        let corpo = ChaveDoMotor { chave: chave.to_owned() };
+        let pedido = self.agente.put(url).config().timeout_global(Some(PRAZO_DE_GUARDAR_A_CHAVE)).build();
+        ler(pedido.header("accept", "application/json").header("authorization", portador(credencial)).send_json(corpo))
+    }
+
+    /// `DELETE /v1/motores/:id/chave`: se a chave estava em uso, o motor volta à assinatura.
+    pub fn apagar_chave(&self, credencial: &Credencial, motor: &str) -> Result<AcessoDoMotor, ErroApi> {
+        let url = url_do_motor(credencial, motor, "chave")?;
+        ler(self.agente.delete(url).header("accept", "application/json").header("authorization", portador(credencial)).call())
+    }
+}
+
+/// O endereço de uma rota de um motor. Só um id com a forma dos do catálogo entra no caminho.
+fn url_do_motor(credencial: &Credencial, motor: &str, rota: &str) -> Result<String, ErroApi> {
+    if !motor_valido(motor) {
+        return Err(ErroApi::IdInvalido);
+    }
+    Ok(format!("{}/v1/motores/{motor}/{rota}", credencial.servidor))
 }
 
 #[cfg(test)]
@@ -308,6 +359,18 @@ mod testes {
         let credencial = Credencial { servidor: morto, token: "t".repeat(43) };
         let resposta = Api::com_prazo(Duration::from_secs(5)).listar_bots(&credencial);
         assert!(matches!(resposta, Err(ErroApi::Rede(_))), "{resposta:?}");
+    }
+
+    #[test]
+    fn so_ids_de_motor_do_catalogo_entram_no_caminho() {
+        let credencial = Credencial { servidor: "https://bots.exemplo.com".into(), token: "t".repeat(43) };
+        assert_eq!(url_do_motor(&credencial, "claude-code", "chave"), Ok("https://bots.exemplo.com/v1/motores/claude-code/chave".into()));
+        for ruim in ["", "Codex", "../dispositivo", "codex/acesso", "codex?x=1", "-codex", &"m".repeat(41)] {
+            assert_eq!(url_do_motor(&credencial, ruim, "acesso"), Err(ErroApi::IdInvalido), "{ruim}");
+        }
+        // Recusado antes de sair: nem a chave chega a ir.
+        let api = Api::com_prazo(Duration::from_millis(1));
+        assert_eq!(api.guardar_chave(&credencial, "../dispositivo", "sk-ant-12345678"), Err(ErroApi::IdInvalido));
     }
 
     #[test]

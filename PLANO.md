@@ -1190,6 +1190,7 @@ Tudo entra de modo que os clientes já publicados continuem valendo; o desktop 0
    Verificar: o runbook de motor real, F0 a F4, percorrido com ele no Pi.
    Feito em 26/11: o runbook passou com o Codex num contêiner local e depois no Pi, e o Codex ficou pronto no catálogo. Ver "Etapa 7, passo 3: resultado do segundo motor".
    Em 27/11 o Antigravity entrou como terceiro motor, ainda em prova: o runbook passou com ele num contêiner local, com o login da assinatura do titular; faltam a chave de API e o Pi. Ver "Etapa 7: resultado do driver do Antigravity".
+   Em 02/12, a pedido do titular, o acesso de cada motor passou a ser escolhido no app de desktop, na tela "Motores": a assinatura, com o login da CLI no servidor, ou uma chave de API guardada pelo app. O servidor guarda a chave fora do banco e do backup e só a entrega ao processo do motor; o Codex com chave roda noutra pasta, e trocar o acesso dele começa conversa nova nos bots dele. Com isso, a chave do Gemini, que falta ao Antigravity, entra pelo app. O celular ainda não tem a tela, e nenhum turno com motor real rodou pela chave.
 4. **Juiz**: a interface de decisor no servidor e o primeiro decisor, um turno sem ferramentas.
    Verificar: por teste, a resposta fora das opções, a ilegível e a atrasada sobem um degrau; nenhuma vira aprovação.
    Feito em 26/11: passou por teste e com os dois motores de verdade num contêiner local. Ver "Etapa 7, passo 4: resultado do juiz".

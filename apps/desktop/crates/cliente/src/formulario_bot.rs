@@ -88,7 +88,8 @@ fn espaco_do_javascript(caractere: char) -> bool {
     )
 }
 
-fn aparar(texto: &str) -> &str {
+/// Tira das pontas o que o `trim()` do JavaScript tira, como os esquemas do contrato fazem.
+pub(crate) fn aparar(texto: &str) -> &str {
     texto.trim_matches(espaco_do_javascript)
 }
 
@@ -118,7 +119,7 @@ fn identificador_valido(texto: &str, maximo: usize) -> bool {
 }
 
 /// Até 40 caracteres, como o esquema `IdMotor` do contrato.
-fn motor_valido(motor: &str) -> bool {
+pub(crate) fn motor_valido(motor: &str) -> bool {
     identificador_valido(motor, 40)
 }
 

@@ -11,6 +11,11 @@
 //! Na área de texto, Home e End vão ao começo e ao fim da linha que se vê na tela. A posição em
 //! que o campo quebrou uma linha é ao mesmo tempo o fim de uma e o começo da seguinte, e o cursor
 //! lembra em qual das duas está (`depois_da_quebra`).
+//!
+//! O campo mascarado, de uma linha, é o de um segredo, como a chave de API de um motor: desenha um
+//! `MASCARA` por caractere, não copia nem recorta, e não entrega o texto a quem o pede pelo sistema.
+//! Andar e apagar por palavra vão até a ponta do texto, para o cursor não contar onde cada palavra
+//! acaba. O texto em si continua em `edicao.rs`, como o de qualquer campo.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -27,6 +32,25 @@ use crate::tema;
 
 /// De quanto em quanto tempo o rolar do arrasto anda, com o mouse parado fora do campo.
 const PASSO_DO_ARRASTO: Duration = Duration::from_millis(50);
+
+/// O que o campo mascarado desenha no lugar de cada caractere do texto.
+const MASCARA: char = '•';
+
+/// O texto como o campo mascarado o desenha: um `MASCARA` por caractere.
+fn mascarar(texto: &str) -> String {
+    texto.chars().map(|_| MASCARA).collect()
+}
+
+/// Onde fica, no texto mascarado, uma posição do texto: depois de tantas máscaras quantos forem os
+/// caracteres antes dela.
+fn posicao_na_mascara(texto: &str, posicao: usize) -> usize {
+    texto.char_indices().take_while(|(indice, _)| *indice < posicao).count() * MASCARA.len_utf8()
+}
+
+/// A posição do texto que corresponde a uma posição do texto mascarado. Além do fim, o fim.
+fn posicao_no_texto(texto: &str, na_mascara: usize) -> usize {
+    texto.char_indices().nth(na_mascara / MASCARA.len_utf8()).map_or(texto.len(), |(indice, _)| indice)
+}
 
 /// De quanto em quanto tempo o cursor acende e apaga. No Windows, o que a pessoa escolheu no
 /// sistema; `None` é não piscar, como quem desligou o piscar nas opções de acessibilidade.
@@ -256,6 +280,8 @@ pub struct CampoDeTexto {
     linhas: (usize, usize),
     /// Na área de texto: Enter confirma (e Shift+Enter quebra a linha), ou Enter quebra a linha.
     enter_confirma: bool,
+    /// O texto é um segredo: aparece mascarado e não sai do campo por cópia.
+    mascarado: bool,
     desenho: Option<Desenho>,
     /// Quanto do texto ficou para fora, à esquerda (campo de uma linha) ou acima (área).
     rolagem: Point<Pixels>,
@@ -285,6 +311,12 @@ impl CampoDeTexto {
         Self::montar(dica.into(), Edicao::new(limite, false), (1, 1), true, cx)
     }
 
+    /// Campo de uma linha para um segredo: mostra um `MASCARA` por caractere e não copia nem
+    /// recorta. Enter confirma.
+    pub fn mascarado(dica: impl Into<SharedString>, limite: usize, cx: &mut Context<Self>) -> Self {
+        Self { mascarado: true, ..Self::new(dica, limite, cx) }
+    }
+
     /// Área de texto que cresce de `minimas` a `maximas` linhas e rola depois disso.
     pub fn area(
         dica: impl Into<SharedString>,
@@ -305,6 +337,7 @@ impl CampoDeTexto {
             em_composicao: None,
             linhas,
             enter_confirma,
+            mascarado: false,
             desenho: None,
             rolagem: point(px(0.), px(0.)),
             revelar_cursor: true,
@@ -333,6 +366,22 @@ impl CampoDeTexto {
 
     fn de_uma_linha(&self) -> bool {
         self.linhas.1 == 1
+    }
+
+    /// Onde uma posição do texto está no texto desenhado: no campo mascarado, as máscaras têm outro
+    /// tamanho que os caracteres que escondem.
+    fn na_tela(&self, posicao: usize) -> usize {
+        if self.mascarado { posicao_na_mascara(self.edicao.texto(), posicao) } else { posicao }
+    }
+
+    /// A posição do texto que corresponde a uma posição do texto desenhado.
+    fn no_texto(&self, na_tela: usize) -> usize {
+        if self.mascarado { posicao_no_texto(self.edicao.texto(), na_tela) } else { na_tela }
+    }
+
+    /// Onde o cursor aparece, a partir do canto do texto desenhado.
+    fn ponto_do_cursor(&self, desenho: &Desenho) -> Point<Pixels> {
+        desenho.ponto_de(self.na_tela(self.edicao.cursor()), self.depois_da_quebra)
     }
 
     /// Depois de qualquer mudança no texto ou no cursor.
@@ -369,6 +418,12 @@ impl CampoDeTexto {
     }
 
     fn ao_mover(&mut self, movimento: Movimento, selecionando: bool, cx: &mut Context<Self>) {
+        // No campo mascarado, a palavra seguinte é a ponta do texto: o cursor não conta onde cada uma acaba.
+        let movimento = match movimento {
+            Movimento::PalavraEsquerda if self.mascarado => Movimento::Inicio,
+            Movimento::PalavraDireita if self.mascarado => Movimento::Fim,
+            outro => outro,
+        };
         self.edicao.mover(movimento, selecionando);
         self.mudou(cx);
     }
@@ -398,7 +453,7 @@ impl CampoDeTexto {
             return;
         }
         let Some(desenho) = &self.desenho else { return };
-        let atual = desenho.ponto_de(self.edicao.cursor(), self.depois_da_quebra);
+        let atual = self.ponto_do_cursor(desenho);
         let coluna = *self.coluna.get_or_insert(atual.x);
         let altura_da_linha = desenho.altura_da_linha;
         let (alvo, depois_da_quebra) = if para_baixo {
@@ -417,7 +472,14 @@ impl CampoDeTexto {
     }
 
     fn apagar(&mut self, para_tras: bool, por_palavra: bool, cx: &mut Context<Self>) {
-        if por_palavra {
+        if por_palavra && self.mascarado {
+            // Até a ponta do texto, pelo mesmo motivo de andar por palavra: a seleção, se houver, e
+            // senão tudo o que está antes (ou depois) do cursor.
+            if !self.edicao.tem_selecao() {
+                self.edicao.mover(if para_tras { Movimento::Inicio } else { Movimento::Fim }, true);
+            }
+            self.edicao.apagar(para_tras);
+        } else if por_palavra {
             self.edicao.apagar_palavra(para_tras);
         } else {
             self.edicao.apagar(para_tras);
@@ -431,13 +493,21 @@ impl CampoDeTexto {
         self.mudou(cx);
     }
 
+    /// O segredo do campo mascarado não vai para a área de transferência, onde outro programa o leria.
     fn copiar(&mut self, _: &Copiar, _: &mut Window, cx: &mut Context<Self>) {
+        if self.mascarado {
+            return;
+        }
         if let Some(copiado) = self.edicao.copiar() {
             cx.write_to_clipboard(ClipboardItem::new_string(copiado));
         }
     }
 
+    /// No campo mascarado, recortar não faz nada: nem copia, nem apaga.
     fn recortar(&mut self, _: &Recortar, _: &mut Window, cx: &mut Context<Self>) {
+        if self.mascarado {
+            return;
+        }
         if let Some(recortado) = self.edicao.recortar() {
             cx.write_to_clipboard(ClipboardItem::new_string(recortado));
             self.mudou(cx);
@@ -486,7 +556,10 @@ impl CampoDeTexto {
     /// A posição do texto sob um ponto da janela, e se ela é o começo de uma linha quebrada.
     fn posicao_no_ponto(&self, ponto: Point<Pixels>) -> (usize, bool) {
         match &self.desenho {
-            Some(desenho) => desenho.posicao_em(ponto - desenho.area.origin + self.rolagem),
+            Some(desenho) => {
+                let (na_tela, depois_da_quebra) = desenho.posicao_em(ponto - desenho.area.origin + self.rolagem);
+                (self.no_texto(na_tela), depois_da_quebra)
+            }
             None => (self.edicao.texto().len(), false),
         }
     }
@@ -496,7 +569,8 @@ impl CampoDeTexto {
         let um_clique = evento.click_count <= 1;
         match evento.click_count {
             0 | 1 => self.edicao.mover_para(posicao, evento.modifiers.shift),
-            2 => self.edicao.selecionar_palavra(posicao),
+            // No campo mascarado não há palavra à vista: o clique duplo pega tudo.
+            2 if !self.mascarado => self.edicao.selecionar_palavra(posicao),
             _ => self.edicao.selecionar_tudo(),
         }
         self.arrastando = um_clique;
@@ -610,11 +684,18 @@ impl CampoDeTexto {
         let altura_da_linha = window.line_height();
         let tamanho = estilo.font_size.to_pixels(window.rem_size());
         let vazio = self.edicao.texto().is_empty();
-        let (mostrado, cor): (SharedString, Hsla) =
-            if vazio { (self.dica.clone(), tema::texto_apagado().into()) } else { (self.edicao.texto().to_owned().into(), estilo.color) };
+        let (mostrado, cor): (SharedString, Hsla) = if vazio {
+            (self.dica.clone(), tema::texto_apagado().into())
+        } else if self.mascarado {
+            (mascarar(self.edicao.texto()).into(), estilo.color)
+        } else {
+            (self.edicao.texto().to_owned().into(), estilo.color)
+        };
         let base =
             TextRun { len: mostrado.len(), font: estilo.font(), color: cor, background_color: None, underline: None, strikethrough: None };
-        let trechos = if vazio { vec![base] } else { trechos(&base, self.edicao.selecao(), self.em_composicao.clone()) };
+        let na_tela = |faixa: Range<usize>| self.na_tela(faixa.start)..self.na_tela(faixa.end);
+        let trechos =
+            if vazio { vec![base] } else { trechos(&base, na_tela(self.edicao.selecao()), self.em_composicao.clone().map(na_tela)) };
         let quebra = (!self.de_uma_linha()).then_some(area.size.width);
         let mostrado_de_novo = mostrado.clone();
         // Um texto que não pôde ser preparado não derruba a janela: o campo fica em branco neste quadro.
@@ -642,7 +723,7 @@ impl CampoDeTexto {
         let folga = px(2.);
         if self.revelar_cursor {
             self.revelar_cursor = false;
-            let cursor = desenho.ponto_de(self.edicao.cursor(), self.depois_da_quebra);
+            let cursor = self.ponto_do_cursor(desenho);
             if self.de_uma_linha() {
                 self.rolagem.x = menor(self.rolagem.x, cursor.x);
                 self.rolagem.x = maior(self.rolagem.x, cursor.x + folga - visivel.width);
@@ -699,7 +780,13 @@ impl EntityInputHandler for CampoDeTexto {
     ) -> Option<String> {
         let faixa = self.edicao.faixa_de_utf16(&faixa_utf16);
         faixa_real.replace(self.edicao.faixa_para_utf16(&faixa));
-        Some(self.edicao.texto()[faixa].to_owned())
+        let texto = &self.edicao.texto()[faixa];
+        if self.mascarado {
+            // O sistema recebe as máscaras, com o mesmo tamanho em UTF-16 do trecho: as faixas que ele
+            // pede depois continuam as mesmas, e o segredo não sai do campo.
+            return Some(texto.chars().flat_map(|letra| std::iter::repeat_n(MASCARA, letra.len_utf16())).collect());
+        }
+        Some(texto.to_owned())
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
@@ -750,7 +837,7 @@ impl EntityInputHandler for CampoDeTexto {
         let desenho = self.desenho.as_ref()?;
         let faixa = self.edicao.faixa_de_utf16(&faixa_utf16);
         let canto = area.origin - self.rolagem;
-        let (inicio, fim) = (desenho.ponto_de(faixa.start, false), desenho.ponto_de(faixa.end, false));
+        let (inicio, fim) = (desenho.ponto_de(self.na_tela(faixa.start), false), desenho.ponto_de(self.na_tela(faixa.end), false));
         Some(Bounds::from_corners(canto + inicio, canto + point(fim.x, fim.y + desenho.altura_da_linha)))
     }
 
@@ -927,7 +1014,7 @@ impl Element for TextoDoCampo {
         let desenho = self.campo.read(cx).compor(area, window);
         self.campo.update(cx, |campo, _| campo.acertar_rolagem(&desenho));
         let campo = self.campo.read(cx);
-        let onde = area.origin - campo.rolagem + desenho.ponto_de(campo.edicao.cursor(), campo.depois_da_quebra);
+        let onde = area.origin - campo.rolagem + campo.ponto_do_cursor(&desenho);
         let cursor = fill(Bounds::new(onde, size(px(1.5), desenho.altura_da_linha)), tema::destaque());
         TextoPronto { desenho: Some(desenho), cursor }
     }
@@ -1326,6 +1413,113 @@ mod testes {
             cx.executor().advance_clock(Duration::from_millis(600));
             assert!(aceso(&campo, &mut cx));
         }
+    }
+
+    // --- Campo mascarado -----------------------------------------------------------------------
+
+    #[test]
+    fn a_mascara_tem_um_ponto_por_caractere_e_as_posicoes_vao_e_voltam() {
+        assert_eq!(mascarar(""), "");
+        assert_eq!(mascarar("sk-1"), "••••");
+        // Um caractere de qualquer tamanho vira uma máscara só.
+        let texto = "aé😀b";
+        assert_eq!(mascarar(texto), "••••");
+        let posicoes: Vec<usize> = texto.char_indices().map(|(indice, _)| indice).chain([texto.len()]).collect();
+        assert_eq!(posicoes, [0, 1, 3, 7, 8]);
+        for (quantos_antes, posicao) in posicoes.iter().enumerate() {
+            let na_mascara = posicao_na_mascara(texto, *posicao);
+            assert_eq!(na_mascara, quantos_antes * MASCARA.len_utf8());
+            assert_eq!(posicao_no_texto(texto, na_mascara), *posicao);
+        }
+        // Além do fim da máscara, o fim do texto.
+        assert_eq!(posicao_no_texto(texto, 400), texto.len());
+    }
+
+    #[gpui::test]
+    fn o_campo_mascarado_desenha_mascaras_e_nao_deixa_o_texto_sair(cx: &mut TestAppContext) {
+        let (campo, mut cx) = abrir(cx, |cx| CampoDeTexto::mascarado("Cole a chave", 600, cx));
+        cx.simulate_input("sk-ant-123");
+        cx.run_until_parked();
+        campo.read_with(&cx, |campo, _| {
+            assert_eq!(campo.texto(), "sk-ant-123", "o texto de verdade fica no campo");
+            let desenho = campo.desenho.as_ref().expect("desenhado");
+            assert_eq!(desenho.texto.as_ref(), "•".repeat(10), "na tela, só as máscaras");
+        });
+
+        // Copiar e recortar não levam nada para a área de transferência, e recortar não apaga.
+        cx.write_to_clipboard(ClipboardItem::new_string("o que já estava lá".into()));
+        cx.simulate_keystrokes(&format!("{} {} {}", atalho("a"), atalho("c"), atalho("x")));
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("o que já estava lá"));
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.texto(), "sk-ant-123"));
+
+        // Colar vale: é como a chave chega ao campo.
+        cx.simulate_keystrokes(&format!("{} backspace", atalho("a")));
+        cx.write_to_clipboard(ClipboardItem::new_string("sk-ant-colada".into()));
+        cx.simulate_keystrokes(&atalho("v"));
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.texto(), "sk-ant-colada"));
+
+        // Quem pede o texto pelo sistema recebe as máscaras, do mesmo tamanho.
+        let entregue = cx.update(|window, cx| campo.update(cx, |campo, cx| campo.text_for_range(0..6, &mut None, window, cx)));
+        assert_eq!(entregue.as_deref(), Some("••••••"));
+    }
+
+    #[gpui::test]
+    fn no_campo_mascarado_o_clique_e_a_palavra_vao_pelas_mascaras(cx: &mut TestAppContext) {
+        let (campo, mut cx) = abrir(cx, |cx| CampoDeTexto::mascarado("Cole a chave", 600, cx));
+        let texto = "sk-ant-api03-abc_def";
+        cx.simulate_input(texto);
+        let area = area_do_texto(&campo, &mut cx);
+        let meio = area.top() + area.size.height / 2.;
+
+        // O clique depois da última máscara põe o cursor no fim do texto; antes da primeira, no começo.
+        cx.simulate_click(point(area.left() + px(1.), meio), Modifiers::none());
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.cursor(), 0));
+        cx.simulate_click(point(area.right() - px(2.), meio), Modifiers::none());
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.cursor(), texto.len()));
+        // O cursor aparece onde a última máscara acaba, e o clique ali volta para a mesma posição.
+        let (fim_na_tela, x_do_cursor) = campo.read_with(&cx, |campo, _| {
+            let desenho = campo.desenho.as_ref().expect("desenhado");
+            (desenho.ponto_de(desenho.texto.len(), false).x, campo.ponto_do_cursor(desenho).x)
+        });
+        assert_eq!(x_do_cursor, fim_na_tela);
+        cx.simulate_click(point(area.left() + fim_na_tela / 2., meio), Modifiers::none());
+        campo.read_with(&cx, |campo, _| {
+            let cursor = campo.edicao.cursor();
+            assert!(cursor > 0 && cursor < texto.len(), "um clique no meio das máscaras cai no meio do texto: {cursor}");
+        });
+
+        // Andar por palavra vai até a ponta: o cursor não mostra onde o hífen e o sublinhado estão.
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "alt-left" } else { "ctrl-left" });
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.cursor(), 0));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "alt-right" } else { "ctrl-right" });
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.cursor(), texto.len()));
+        // O clique duplo pega o texto inteiro, não a palavra.
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(area.left() + px(4.), meio),
+            modifiers: Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.edicao.selecionado(), texto));
+        // Apagar por palavra apaga tudo o que está antes do cursor.
+        cx.simulate_keystrokes("end left left");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "alt-backspace" } else { "ctrl-backspace" });
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.texto(), "ef"));
+        cx.simulate_keystrokes(&atalho("z"));
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.texto(), texto, "e desfazer o traz de volta"));
+    }
+
+    #[gpui::test]
+    fn definir_o_campo_mascarado_vazio_esquece_o_que_havia_nele(cx: &mut TestAppContext) {
+        let (campo, mut cx) = abrir(cx, |cx| CampoDeTexto::mascarado("Cole a chave", 600, cx));
+        cx.simulate_input("sk-ant-segredo");
+        campo.update(&mut cx, |campo, cx| campo.definir("", cx));
+        // Nem desfazer o traz de volta: é assim que a chave sai do campo depois de guardada.
+        cx.simulate_keystrokes(&atalho("z"));
+        campo.read_with(&cx, |campo, _| assert_eq!(campo.texto(), ""));
+        cx.run_until_parked();
+        campo.read_with(&cx, |campo, _| assert!(campo.desenho.as_ref().is_some_and(|desenho| desenho.vazio), "a dica volta"));
     }
 
     // --- Arrastar para fora do campo ----------------------------------------------------------
