@@ -52,7 +52,8 @@ function deLinha(linha: LinhaBot): BotInterno {
   };
 }
 
-export function paraContrato(bot: BotInterno, turnoAtivo: boolean): Bot {
+/** `tarefaAtiva` é a tarefa que o bot roda, se o turno ativo dele é de uma tarefa. */
+export function paraContrato(bot: BotInterno, turnoAtivo: boolean, tarefaAtiva: string | null = null): Bot {
   return {
     id: bot.id,
     nome: bot.nome,
@@ -65,6 +66,7 @@ export function paraContrato(bot: BotInterno, turnoAtivo: boolean): Bot {
     criadoEm: bot.criadoEm,
     atualizadoEm: bot.atualizadoEm,
     turnoAtivo,
+    tarefaAtiva,
   };
 }
 

@@ -3,11 +3,13 @@ import path from 'node:path';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it } from 'vitest';
+import { criarAmbiente } from './ambientes';
 import { GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco, emTransacao, EsquemaIncompleto, EsquemaMaisNovo, VERSAO_DO_ESQUEMA } from './banco';
 import { criarBot } from './bots';
-import { inserirMensagem } from './conversa';
+import { inserirMensagem, listarMensagens, listarMensagensDaTarefa } from './conversa';
 import { Barramento } from './eventos';
+import { criarTarefa, proximasProntas } from './tarefas';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-banco-'));
 afterAll(() => {
@@ -47,8 +49,14 @@ describe('aprovações resolvidas de uma página do histórico', () => {
     gravarBot.run('botdaversao00002', 'Outro');
     const bot = { id: 'botdaversao00001' };
     const outro = { id: 'botdaversao00002' };
-    const resposta = inserirMensagem(antigo, { botId: bot.id, papel: 'bot', texto: 'a', estado: 'completa' });
-    const deOutro = inserirMensagem(antigo, { botId: outro.id, papel: 'bot', texto: 'b', estado: 'completa' });
+    // E uma mensagem: `inserirMensagem` é a de agora, que grava a coluna da tarefa, e aquela versão não a tinha.
+    const gravarMensagem = antigo.prepare(
+      "INSERT INTO mensagens (id, bot_id, seq, papel, texto, estado, criada_em) VALUES (?, ?, 1, 'bot', ?, 'completa', 5)",
+    );
+    const resposta = { id: 'mensagem00000031' };
+    const deOutro = { id: 'mensagem00000032' };
+    gravarMensagem.run(resposta.id, bot.id, 'a');
+    gravarMensagem.run(deOutro.id, outro.id, 'b');
     const gravar = antigo.prepare(
       "INSERT INTO aprovacoes (id, bot_id, mensagem_id, ferramenta, resumo, estado, criada_em, resolvida_em) VALUES (?, ?, ?, 'Bash', ?, ?, ?, ?)",
     );
@@ -68,6 +76,187 @@ describe('aprovações resolvidas de uma página do histórico', () => {
         ['aprovacao0000001', 'aprovada', 'echo um'],
         ['aprovacao0000002', 'negada', 'echo dois'],
       ]);
+    } finally {
+      banco.close();
+    }
+  });
+});
+
+describe('banco de antes da esteira', () => {
+  it('ganha as tabelas da esteira e a coluna da tarefa ao abrir, sem perder bots, mensagens, aprovações nem templates', () => {
+    const arquivo = path.join(pasta, 'sem-esteira.db');
+    const VERSAO_SEM_A_ESTEIRA = 8;
+    const antigo = abrirBanco(arquivo, VERSAO_SEM_A_ESTEIRA);
+    const tabelas = (banco: ReturnType<typeof abrirBanco>): string[] =>
+      (banco.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((linha) => linha.name);
+    expect(tabelas(antigo)).not.toContain('ambientes');
+    expect(tabelas(antigo)).not.toContain('tarefas');
+    expect(tabelas(antigo)).not.toContain('tarefa_passagens');
+    // Como aquela versão gravava: sem nada do que veio depois dela.
+    antigo.exec(`
+      INSERT INTO bots (id, nome, instrucoes, modelo, sessao_motor, motor, esforco, acesso, criado_em, atualizado_em)
+        VALUES ('botdaversao00007', 'Scout', 'Seja breve.', NULL, 'sessao-antiga', 'claude-code', NULL, NULL, 1, 2);
+      INSERT INTO mensagens (id, bot_id, seq, papel, texto, estado, criada_em) VALUES
+        ('mensagem00000001', 'botdaversao00007', 1, 'usuario', 'oi', 'completa', 10),
+        ('mensagem00000002', 'botdaversao00007', 2, 'bot', 'olá', 'completa', 11);
+      INSERT INTO aprovacoes (id, bot_id, mensagem_id, ferramenta, resumo, estado, criada_em, resolvida_em)
+        VALUES ('aprovacao0000007', 'botdaversao00007', 'mensagem00000002', 'Bash', 'echo um', 'aprovada', 12, 13);
+      UPDATE templates SET nome = 'Revisor da casa' WHERE id = 'tplrevisor000001';
+      DELETE FROM templates WHERE id = 'tplpesquisador01';
+    `);
+    const linhas = (banco: ReturnType<typeof abrirBanco>): Record<string, unknown>[][] =>
+      ['bots', 'mensagens', 'aprovacoes', 'templates'].map(
+        (tabela) => banco.prepare(`SELECT * FROM ${tabela} ORDER BY id`).all() as Record<string, unknown>[],
+      );
+    const [bots, mensagens, aprovacoes, templates] = linhas(antigo);
+    expect(mensagens).toHaveLength(2);
+    expect(aprovacoes).toHaveLength(1);
+    for (const linha of [...mensagens!, ...aprovacoes!]) expect(linha).not.toHaveProperty('tarefa_id');
+    antigo.close();
+
+    const banco = abrirBanco(arquivo);
+    try {
+      expect(VERSAO_DO_ESQUEMA).toBeGreaterThan(VERSAO_SEM_A_ESTEIRA);
+      expect((banco.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(VERSAO_DO_ESQUEMA);
+      // Cada linha de antes continua igual, e as mensagens e os pedidos ganham a tarefa, vazia: são da conversa do bot.
+      const daConversa = (linha: Record<string, unknown>): Record<string, unknown> => ({ ...linha, tarefa_id: null });
+      expect(linhas(banco)).toEqual([bots, mensagens!.map(daConversa), aprovacoes!.map(daConversa), templates]);
+      expect(listarMensagens(banco, 'botdaversao00007', null, 10).mensagens.map((m) => [m.id, m.tarefaId])).toEqual([
+        ['mensagem00000001', null],
+        ['mensagem00000002', null],
+      ]);
+      expect(new GestorDeAprovacoes({ banco, barramento: new Barramento() }).resolvidasDasMensagens(['mensagem00000002'])).toMatchObject([
+        { id: 'aprovacao0000007', tarefaId: null },
+      ]);
+      // A migração não refaz os templates que a pessoa apagou.
+      expect((banco.prepare('SELECT id FROM templates ORDER BY id').all() as { id: string }[]).map((linha) => linha.id)).toEqual([
+        'tplprogramador01',
+        'tplrevisor000001',
+      ]);
+      expect(tabelas(banco)).toEqual(expect.arrayContaining(['ambientes', 'tarefas', 'tarefa_passagens']));
+      for (const tabela of ['ambientes', 'tarefas', 'tarefa_passagens']) {
+        expect(banco.prepare(`SELECT COUNT(*) AS total FROM ${tabela}`).get(), tabela).toEqual({ total: 0 });
+      }
+
+      // O bot de antes já serve a uma tarefa, e as chaves estrangeiras valem neste arquivo.
+      const ambiente = criarAmbiente(banco, { nome: 'Site' });
+      const criada = criarTarefa(banco, ambiente.id, {
+        botId: 'botdaversao00007',
+        templateId: 'tplrevisor000001',
+        titulo: 'Tarefa',
+        descricao: '',
+        prioridade: 1,
+      });
+      expect(criada).toMatchObject({ ok: true, tarefa: { coluna: 'backlog', botId: 'botdaversao00007', templateId: 'tplrevisor000001' } });
+      expect(() =>
+        banco
+          .prepare(
+            "INSERT INTO tarefas (id, ambiente_id, bot_id, titulo, descricao, prioridade, coluna, criada_em, atualizada_em) VALUES ('orfa000000000001', 'ambientequenaoha', 'botdaversao00007', 'T', '', 1, 'backlog', 1, 1)",
+          )
+          .run(),
+      ).toThrow(/FOREIGN KEY constraint failed/);
+      // A mensagem de uma tarefa que não existe também não entra.
+      expect(() =>
+        banco
+          .prepare(
+            "INSERT INTO mensagens (id, bot_id, seq, papel, texto, estado, criada_em, tarefa_id) VALUES ('mensagem00000009', 'botdaversao00007', 9, 'bot', '', 'completa', 1, 'tarefaquenaoha01')",
+          )
+          .run(),
+      ).toThrow(/FOREIGN KEY constraint failed/);
+    } finally {
+      banco.close();
+    }
+
+    // Abrir de novo não migra de novo.
+    const deNovo = abrirBanco(arquivo);
+    try {
+      expect(deNovo.prepare('SELECT COUNT(*) AS total FROM tarefas').get()).toEqual({ total: 1 });
+      expect(deNovo.prepare('SELECT COUNT(*) AS total FROM tarefa_passagens').get()).toEqual({ total: 1 });
+    } finally {
+      deNovo.close();
+    }
+  });
+});
+
+describe('consultas da esteira', () => {
+  const plano = (banco: ReturnType<typeof abrirBanco>, consulta: string, ...valores: (string | number)[]): string[] =>
+    (banco.prepare(`EXPLAIN QUERY PLAN ${consulta}`).all(...valores) as { detail: string }[]).map((passo) => passo.detail);
+
+  it('a fila sai do índice dela, já na ordem, sem percorrer as outras tarefas nem ordenar à parte', () => {
+    const banco = abrirBanco(':memory:');
+    try {
+      // A mesma consulta de `proximasProntas`.
+      const passos = plano(
+        banco,
+        "SELECT id FROM tarefas WHERE coluna = 'pronta' AND arquivada_em IS NULL ORDER BY prioridade DESC, pronta_em, id",
+      );
+      expect(passos).toEqual(['SCAN tarefas USING INDEX tarefas_da_fila']);
+
+      // E a ordem que ela devolve: a prioridade, depois quem entrou antes em Pronta, depois o id.
+      const bot = criarBot(banco, { nome: 'Scout', instrucoes: '', modelo: null });
+      const ambiente = criarAmbiente(banco, { nome: 'Site' });
+      const gravar = banco.prepare(
+        "INSERT INTO tarefas (id, ambiente_id, bot_id, titulo, descricao, prioridade, coluna, pronta_em, arquivada_em, criada_em, atualizada_em) VALUES (?, ?, ?, 'T', '', ?, ?, ?, ?, ?, 1)",
+      );
+      gravar.run('tarefa0000000001', ambiente.id, bot.id, 1, 'pronta', 100, null, 1);
+      gravar.run('tarefa0000000002', ambiente.id, bot.id, 5, 'pronta', 300, null, 2);
+      gravar.run('tarefa0000000003', ambiente.id, bot.id, 5, 'pronta', 200, null, 9);
+      gravar.run('tarefa0000000005', ambiente.id, bot.id, 5, 'pronta', 200, null, 3);
+      gravar.run('tarefa0000000004', ambiente.id, bot.id, 5, 'pronta', 200, null, 4);
+      // Fora da fila: a do Backlog, mesmo com a maior prioridade, e a que foi arquivada.
+      gravar.run('tarefa0000000006', ambiente.id, bot.id, 9, 'backlog', null, null, 0);
+      gravar.run('tarefa0000000007', ambiente.id, bot.id, 9, 'falhou', 50, 60, 0);
+      expect(proximasProntas(banco).map((tarefa) => tarefa.id)).toEqual([
+        'tarefa0000000003',
+        'tarefa0000000004',
+        'tarefa0000000005',
+        'tarefa0000000002',
+        'tarefa0000000001',
+      ]);
+    } finally {
+      banco.close();
+    }
+  });
+
+  it('a página de mensagens de uma tarefa vai direto às mensagens dela, sem percorrer a conversa do bot', () => {
+    const banco = abrirBanco(':memory:');
+    try {
+      // As mesmas consultas de `listarMensagensDaTarefa`, sem e com o ponto de onde continuar.
+      expect(plano(banco, 'SELECT id FROM mensagens WHERE tarefa_id = ? ORDER BY seq DESC LIMIT ?', 'a', 3)).toEqual([
+        'SEARCH mensagens USING INDEX mensagens_por_tarefa (tarefa_id=?)',
+      ]);
+      expect(plano(banco, 'SELECT id FROM mensagens WHERE tarefa_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?', 'a', 9, 3)).toEqual([
+        'SEARCH mensagens USING INDEX mensagens_por_tarefa (tarefa_id=? AND seq<?)',
+      ]);
+
+      // E o que elas devolvem: as mensagens da tarefa na ordem do bot, com buracos, em páginas.
+      const bot = criarBot(banco, { nome: 'Scout', instrucoes: '', modelo: null });
+      const ambiente = criarAmbiente(banco, { nome: 'Site' });
+      const criada = criarTarefa(banco, ambiente.id, { botId: bot.id, templateId: null, titulo: 'Tarefa', descricao: '', prioridade: 1 });
+      if (!criada.ok) throw new Error('a tarefa do teste não foi criada');
+      const tarefaId = criada.tarefa.id;
+      const nova = (texto: string, daTarefa: boolean) =>
+        inserirMensagem(banco, { botId: bot.id, papel: 'usuario', texto, estado: 'completa', tarefaId: daTarefa ? tarefaId : null });
+      nova('conversa 1', false);
+      nova('tarefa 1', true);
+      nova('conversa 2', false);
+      nova('tarefa 2', true);
+      nova('tarefa 3', true);
+      const ultima = listarMensagensDaTarefa(banco, tarefaId, null, 2);
+      expect(ultima.mensagens.map((m) => [m.seq, m.texto, m.tarefaId])).toEqual([
+        [4, 'tarefa 2', tarefaId],
+        [5, 'tarefa 3', tarefaId],
+      ]);
+      expect(ultima.temMais).toBe(true);
+      const anterior = listarMensagensDaTarefa(banco, tarefaId, 4, 2);
+      expect(anterior.mensagens.map((m) => [m.seq, m.texto])).toEqual([[2, 'tarefa 1']]);
+      expect(anterior.temMais).toBe(false);
+      // A conversa do bot fica com as dela, e só com elas.
+      expect(listarMensagens(banco, bot.id, null, 10).mensagens.map((m) => [m.seq, m.texto, m.tarefaId])).toEqual([
+        [1, 'conversa 1', null],
+        [3, 'conversa 2', null],
+      ]);
+      expect(listarMensagens(banco, bot.id, 3, 10).mensagens.map((m) => m.texto)).toEqual(['conversa 1']);
     } finally {
       banco.close();
     }
@@ -112,11 +301,24 @@ describe('banco de um esquema mais novo que o servidor', () => {
 });
 
 describe('banco da versão atual a que falta um objeto do esquema', () => {
-  it.each([
-    ['uma tabela', 'DROP TABLE codigos_pareamento', 'codigos_pareamento'],
-    ['um índice', 'DROP INDEX aprovacoes_por_mensagem', 'aprovacoes_por_mensagem'],
-  ])('sem %s, é recusado na abertura e diz o que falta', (_tipo, remover, nome) => {
-    const arquivo = path.join(pasta, `sem-${nome}.db`);
+  it.each<[string, string, string[]]>([
+    ['uma tabela', 'DROP TABLE codigos_pareamento', ['codigos_pareamento']],
+    ['um índice', 'DROP INDEX aprovacoes_por_mensagem', ['aprovacoes_por_mensagem']],
+    ['a tabela dos ambientes', 'DROP TABLE ambientes', ['ambientes']],
+    // Sem a tabela das tarefas, faltam com ela os índices dela.
+    [
+      'a tabela das tarefas',
+      'DROP TABLE tarefas',
+      ['tarefas', 'tarefas_por_ambiente', 'tarefas_da_fila', 'tarefa_rodando_por_ambiente', 'tarefa_rodando_por_bot'],
+    ],
+    ['a tabela das passagens', 'DROP TABLE tarefa_passagens', ['tarefa_passagens']],
+    ['o índice das tarefas do ambiente', 'DROP INDEX tarefas_por_ambiente', ['tarefas_por_ambiente']],
+    ['o índice da fila', 'DROP INDEX tarefas_da_fila', ['tarefas_da_fila']],
+    ['a trava de uma tarefa rodando por ambiente', 'DROP INDEX tarefa_rodando_por_ambiente', ['tarefa_rodando_por_ambiente']],
+    ['a trava de uma tarefa rodando por bot', 'DROP INDEX tarefa_rodando_por_bot', ['tarefa_rodando_por_bot']],
+    ['o índice das mensagens de uma tarefa', 'DROP INDEX mensagens_por_tarefa', ['mensagens_por_tarefa']],
+  ])('sem %s, é recusado na abertura e diz o que falta', (_tipo, remover, nomes) => {
+    const arquivo = path.join(pasta, `sem-${nomes[0]}.db`);
     const banco = abrirBanco(arquivo);
     banco.exec(remover);
     banco.close();
@@ -128,7 +330,7 @@ describe('banco da versão atual a que falta um objeto do esquema', () => {
       recusa = erro;
     }
     expect(recusa).toBeInstanceOf(EsquemaIncompleto);
-    expect((recusa as EsquemaIncompleto).faltam).toEqual([nome]);
+    expect((recusa as EsquemaIncompleto).faltam).toEqual(nomes);
 
     // A recusa não deixa conexão aberta: o arquivo pode ser apagado ou trocado por um backup.
     rmSync(arquivo);

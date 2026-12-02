@@ -28,10 +28,11 @@ const bot: Bot = {
   criadoEm: 1,
   atualizadoEm: 2,
   turnoAtivo: false,
+  tarefaAtiva: null,
 };
 
 function mensagem(seq: number, papel: Mensagem['papel'], estado: Mensagem['estado'] = 'completa'): Mensagem {
-  return { id: `msg${String(seq).padStart(13, '0')}`, botId: BOT_ID, seq, papel, texto: `texto ${seq}`, estado, criadaEm: seq };
+  return { id: `msg${String(seq).padStart(13, '0')}`, botId: BOT_ID, seq, papel, texto: `texto ${seq}`, estado, criadaEm: seq, tarefaId: null };
 }
 
 interface Chamado {
@@ -414,6 +415,7 @@ describe('aprovações', () => {
     estado: 'pendente',
     criadaEm: 10,
     resolvidaEm: null,
+    tarefaId: null,
   };
   const aprovada: Aprovacao = { ...pendente, estado: 'aprovada', resolvidaEm: 20 };
 

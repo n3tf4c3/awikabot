@@ -186,7 +186,7 @@ mod testes {
     const BOT: &str = "botbotbotbotbot1";
 
     fn mensagem(id: &str, seq: u64, papel: MensagemPapel, texto: &str, estado: MensagemEstado) -> Mensagem {
-        Mensagem { id: id.into(), bot_id: BOT.into(), seq, papel, texto: texto.into(), estado, criada_em: 1 }
+        Mensagem { id: id.into(), bot_id: BOT.into(), seq, papel, texto: texto.into(), estado, criada_em: 1, tarefa_id: None }
     }
 
     fn em_andamento(texto: &str) -> Conversa {

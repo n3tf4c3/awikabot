@@ -18,14 +18,30 @@ pnpm verificar
 O comando faz os cinco passos e sai com código diferente de zero se algo falhar:
 
 1. **Subir**: empacota o servidor (`apps/server/build.mjs`) e inicia `dist/server.mjs` em `127.0.0.1:8795`, com o motor simulado e um banco descartável numa pasta temporária. Outra porta: `AWIKA_VERIFICAR_PORTA`. Recusa começar se a porta já responde.
-2. **Dirigir**: os fluxos F0 a F5 e O1 e O2 do mapa, pelo lado do servidor: saúde, pareamento com código gerado pelo comando `parear`, criar e editar um bot, um turno com resposta aos poucos, a parada de um turno, e a aprovação: ação aprovada, ação negada, leitura fora da pasta do bot, gravação fora da pasta e na configuração do motor, a ação que não cabe inteira no cartão, e o gancho sem servidor. Depois mata o servidor no meio de um turno, sobe de novo com os mesmos dados e confere o histórico. Por fim, faz o backup com o servidor no ar e o restaura numa pasta nova, com um segundo servidor nas duas portas seguintes: confere o banco com `conferir-banco` e revoga os aparelhos com `revogar-todos`, como o `restaurar.sh`, confere que o token do backup é recusado e que um pareamento novo vê os mesmos bots e mensagens. Antes, confere que o `conferir-banco` recusa uma cópia de esquema mais novo e outra com mensagens de um bot que não existe, e que o `revogar-todos` não abre nem altera a de esquema mais novo.
+2. **Dirigir**: os fluxos F0 a F5, F8, O1 e O2 do mapa, pelo lado do servidor: saúde, pareamento com código gerado pelo comando `parear`, criar e editar um bot, um turno com resposta aos poucos, a parada de um turno, e a aprovação: ação aprovada, ação negada, leitura fora da pasta do bot, gravação fora da pasta e na configuração do motor, a ação que não cabe inteira no cartão, e o gancho sem servidor. Em seguida, a esteira (F8, abaixo). Depois mata o servidor no meio de um turno, sobe de novo com os mesmos dados e confere o histórico. Por fim, faz o backup com o servidor no ar e o restaura numa pasta nova, com um segundo servidor nas duas portas seguintes: confere o banco com `conferir-banco` e revoga os aparelhos com `revogar-todos`, como o `restaurar.sh`, confere que o token do backup é recusado e que um pareamento novo vê os mesmos bots, mensagens, ambientes e tarefas. Antes, confere que o `conferir-banco` recusa uma cópia de esquema mais novo e outra com mensagens de um bot que não existe, e que o `revogar-todos` não abre nem altera a de esquema mais novo.
 3. **Observar**: status e corpo de cada resposta, e os eventos do fluxo `/v1/eventos`, contra o resultado esperado do mapa.
 4. **Encerrar**: fecha o fluxo, derruba o processo, apaga o banco temporário e confere que a porta ficou livre.
 5. **Relatar**: uma linha por verificação e a lista do que não foi verificado.
 
+### A esteira (F8)
+
+O servidor do comando sobe com `AWIKA_TURNOS_SIMULTANEOS=4`. Os passos, com o nome que sai na linha de cada um:
+
+1. **criar ambiente e tarefa**: a tarefa nasce no Backlog, no ambiente e com o bot pedidos.
+2. **tarefa movida para Pronta roda até o fim**: Concluída, com as quatro passagens (criada, pessoa, fila, turno completo), as duas mensagens da tentativa na página da tarefa e nenhuma mensagem nova na conversa do bot.
+3. **duas tarefas do mesmo bot, pela prioridade**: com o bot numa conversa, as duas ficam em Pronta; parada a conversa, a de prioridade 3 começa antes da de prioridade 1, que tinha entrado na fila primeiro.
+4. **pedido de aprovação de uma tarefa**: o pedido diz a tarefa e o bot, está em `GET /v1/aprovacoes`, e a tarefa conclui depois de aprovado.
+5. **parar a tarefa**: `POST /v1/tarefas/:id/parar` leva a Falhou, com o desfecho `parada` e o texto que já tinha chegado; parar de novo é recusado.
+6. **limite de turnos**: cinco tarefas longas, de cinco bots em cinco ambientes: quatro rodam, a quinta espera em Pronta e começa quando uma é parada.
+7. Na queda do F5, com uma tarefa rodando e outra em Pronta no mesmo ambiente: **a tarefa que rodava vira falha da tentativa** (Falhou, desfecho `interrompida`, com o texto guardado), **nada volta sozinho** (a esteira está parada e a outra continua em Pronta um segundo depois) e **retomada, a esteira anda** (`POST /v1/esteira/retomar`, e a da fila conclui).
+
+O F8 não cobre: o quadro num app, que ainda não existe (o que os apps de hoje fazem com uma tarefa rodando é dos testes de contrato, `contrato-app.test.ts` e `tests/contrato.rs`, e do teste de janela do desktop); os casos de borda da fila, que são de `esteira.test.ts` e `tarefas.test.ts`; a nova tentativa de uma tarefa que falhou; o `SIGTERM` com tarefa rodando; e, com o motor real, tudo menos os passos 1 e 2.
+
 ## Motor real
 
-O comando acima roda o motor simulado. Para conferir o Claude Code de verdade, usar um servidor que já está no ar e com login feito. Isso gasta uso da conta do motor e deixa um bot de teste no banco desse servidor, então não é para produção com dado real.
+O comando acima roda o motor simulado. Para conferir o Claude Code de verdade, usar um servidor que já está no ar e com login feito. Isso gasta uso da conta do motor e deixa um bot, um ambiente e uma tarefa de teste no banco desse servidor, então não é para produção com dado real.
+
+Da esteira (F8), esse modo roda só os dois primeiros passos: cria o ambiente e a tarefa, põe a tarefa em Pronta e espera que ela conclua, com um turno do motor de verdade. O comando não retoma a esteira de um servidor que não é dele: se ela estiver parada, porque o servidor subiu com tarefa em Pronta, a tarefa do runbook fica na fila e o passo falha; a linha do passo diz se a esteira andava no início.
 
 No host do servidor, na pasta do repositório:
 

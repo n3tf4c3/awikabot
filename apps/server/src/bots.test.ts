@@ -57,6 +57,7 @@ describe('bot criado antes do motor por bot', () => {
       criadoEm: 10,
       atualizadoEm: 20,
       turnoAtivo: false,
+      tarefaAtiva: null,
     });
 
     // O turno dele leva ao motor o que levava antes: o mesmo modelo, a mesma sessão, nenhum esforço.

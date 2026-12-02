@@ -28,6 +28,7 @@ function pedido(botId: string): Aprovacao {
     estado: 'pendente',
     criadaEm: 1,
     resolvidaEm: null,
+    tarefaId: null,
   };
 }
 

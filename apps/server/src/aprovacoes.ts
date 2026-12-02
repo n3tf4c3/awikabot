@@ -12,9 +12,10 @@ interface LinhaAprovacao {
   estado: Aprovacao['estado'];
   criada_em: number;
   resolvida_em: number | null;
+  tarefa_id: string | null;
 }
 
-const COLUNAS = 'id, bot_id, mensagem_id, ferramenta, resumo, estado, criada_em, resolvida_em';
+const COLUNAS = 'id, bot_id, mensagem_id, ferramenta, resumo, estado, criada_em, resolvida_em, tarefa_id';
 
 function deLinha(linha: LinhaAprovacao): Aprovacao {
   return {
@@ -26,6 +27,7 @@ function deLinha(linha: LinhaAprovacao): Aprovacao {
     estado: linha.estado,
     criadaEm: linha.criada_em,
     resolvidaEm: linha.resolvida_em,
+    tarefaId: linha.tarefa_id,
   };
 }
 
@@ -52,14 +54,25 @@ export class GestorDeAprovacoes {
     this.esperaMs = deps.esperaMs ?? ESPERA_APROVACAO_MS;
   }
 
-  /** Cria o pedido e espera a decisão. Sempre resolve: sem resposta a tempo, resolve como negado. */
-  pedir(dados: { botId: string; mensagemId: string; ferramenta: string; resumo: string }): Promise<Decisao> {
+  /**
+   * Cria o pedido e espera a decisão. Sempre resolve: sem resposta a tempo, resolve como negado.
+   * `tarefaId` é a tarefa de que o turno é a tentativa; o pedido da conversa do bot não a tem.
+   */
+  pedir(dados: { botId: string; mensagemId: string; ferramenta: string; resumo: string; tarefaId?: string | null }): Promise<Decisao> {
     const linha = this.banco
       .prepare(
-        `INSERT INTO aprovacoes (id, bot_id, mensagem_id, ferramenta, resumo, estado, criada_em)
-         VALUES (?, ?, ?, ?, ?, 'pendente', ?) RETURNING ${COLUNAS}`,
+        `INSERT INTO aprovacoes (id, bot_id, mensagem_id, ferramenta, resumo, estado, criada_em, tarefa_id)
+         VALUES (?, ?, ?, ?, ?, 'pendente', ?, ?) RETURNING ${COLUNAS}`,
       )
-      .get(novoId(), dados.botId, dados.mensagemId, dados.ferramenta, dados.resumo, Date.now()) as unknown as LinhaAprovacao;
+      .get(
+        novoId(),
+        dados.botId,
+        dados.mensagemId,
+        dados.ferramenta,
+        dados.resumo,
+        Date.now(),
+        dados.tarefaId ?? null,
+      ) as unknown as LinhaAprovacao;
     const aprovacao = deLinha(linha);
 
     return new Promise<Decisao>((resolver) => {
@@ -83,6 +96,14 @@ export class GestorDeAprovacoes {
       .prepare("SELECT id FROM aprovacoes WHERE mensagem_id = ? AND estado = 'pendente'")
       .all(mensagemId) as unknown as { id: string }[];
     for (const pendente of pendentes) this.encerrar(pendente.id, 'expirada', null);
+  }
+
+  /**
+   * Algum pedido desta mensagem já venceu sem resposta. Perguntado antes de `expirarDaMensagem`, só
+   * conta o que venceu pelo prazo, com o turno ainda em curso: o motor recebeu "negado" e seguiu.
+   */
+  algumVencido(mensagemId: string): boolean {
+    return this.banco.prepare("SELECT 1 FROM aprovacoes WHERE mensagem_id = ? AND estado = 'expirada' LIMIT 1").get(mensagemId) !== undefined;
   }
 
   pendentes(): Aprovacao[] {

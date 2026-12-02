@@ -14,6 +14,7 @@ import { abrirBanco, EsquemaIncompleto, EsquemaMaisNovo, type Banco } from './ba
 import { marcarInterrompidas } from './conversa';
 import { criarCodigo, LimitadorDeTentativas, listarDispositivos, revogar, revogarTodos } from './dispositivos';
 import { ambienteDoMotor, EnvInvalida, lerEnv, lerEnvDoGancho, lerPastaDoBot, type Env } from './env';
+import { Esteira } from './esteira';
 import { Barramento } from './eventos';
 import { CATALOGO, esforcoValido, MOTOR_ANTIGRAVITY, MOTOR_CODEX, motorDoCatalogo } from './catalogo';
 import { EsquemaPergunta, subirEscada, type Pergunta } from './decisao';
@@ -28,6 +29,7 @@ import { criarMotorClaudeCode } from './motor-claude-code';
 import { criarMotorCodex } from './motor-codex';
 import { criarMotorSimulado } from './motor-simulado';
 import { conferirSaude, registrarProcesso } from './saude';
+import { marcarTarefasInterrompidas } from './tarefas';
 import { GestorDeTurnos } from './turnos';
 
 function lerEnvOuSair(): Env {
@@ -106,6 +108,8 @@ function servir(env: Env, banco: Banco): void {
   const motor = criarMotoresComAcesso(env, acessos);
   const interrompidas = marcarInterrompidas(banco);
   expirarPendentesNaPartida(banco);
+  // A tarefa que rodava vira falha da tentativa. Nada volta a rodar sozinho, nem ela, nem as da fila.
+  const tarefasInterrompidas = marcarTarefasInterrompidas(banco);
 
   const barramento = new Barramento();
   const aprovacoes = new GestorDeAprovacoes({ banco, barramento });
@@ -119,12 +123,18 @@ function servir(env: Env, banco: Banco): void {
     });
   }
   const ganchos = new Ganchos();
+  // As pastas dos bots e as dos ambientes moram na mesma raiz, que é a que o backup leva.
+  const trabalho = path.join(env.AWIKA_DADOS, 'trabalho');
+  // O gestor chama a esteira, e a esteira precisa do gestor: ela nasce logo depois dele.
+  let esteira: Esteira | null = null;
   const turnos = new GestorDeTurnos({
     banco,
     motor,
     barramento,
     limite: env.AWIKA_TURNOS_SIMULTANEOS,
-    pastaDosBots: path.join(env.AWIKA_DADOS, 'trabalho'),
+    pastaDosBots: trabalho,
+    // Todo turno que termina, de conversa ou de tarefa, solta um bot e uma vaga: a fila é olhada de novo.
+    aoLiberar: () => esteira?.despachar(),
     aprovacoes: {
       ganchos,
       aprovacoes,
@@ -132,11 +142,15 @@ function servir(env: Env, banco: Banco): void {
       porta: env.AWIKA_PORTA_GANCHO,
     },
   });
+  // Criada depois de as tarefas interrompidas virarem falha: com tarefa em Pronta, começa parada.
+  esteira = new Esteira({ banco, turnos, barramento, raiz: trabalho });
+  const esteiraParada = !esteira.estado().andando;
   const app = criarApp({
     versao: pacote.version,
     banco,
     barramento,
     turnos,
+    esteira,
     aprovacoes,
     limitador: new LimitadorDeTentativas(),
     acessos,
@@ -154,6 +168,8 @@ function servir(env: Env, banco: Banco): void {
     console.log(`awikabot ${pacote.version} ouvindo em ${env.AWIKA_HOST}:${env.AWIKA_PORTA}, motor ${env.AWIKA_MOTOR === 'simulado' ? 'simulado' : 'de cada bot'}`);
     if (env.AWIKA_MOTORES_EM_PROVA.length > 0) console.log(`Motores em prova, que aceitam bot novo: ${env.AWIKA_MOTORES_EM_PROVA.join(', ')}`);
     if (interrompidas > 0) console.log(`${interrompidas} turno(s) interrompido(s) na última parada foram marcados como falha.`);
+    if (tarefasInterrompidas > 0) console.log(`${tarefasInterrompidas} tarefa(s) que rodavam na última parada foram para "Falhou".`);
+    if (esteiraParada) console.log('Há tarefa em "Pronta": a esteira espera ser retomada pelo app.');
   }) as Server;
   // A vigia da saúde precisa saber qual processo derrubar se o servidor travar.
   const esquecerProcesso = registrarProcesso(env.AWIKA_DADOS);

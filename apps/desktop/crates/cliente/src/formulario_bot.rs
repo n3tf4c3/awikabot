@@ -240,6 +240,7 @@ mod testes {
             criado_em: 1,
             atualizado_em: 2,
             turno_ativo: false,
+            tarefa_ativa: None,
         }
     }
 

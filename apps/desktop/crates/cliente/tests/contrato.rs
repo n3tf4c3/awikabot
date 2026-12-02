@@ -10,19 +10,21 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use awikabot_cliente::api::{Api, Credencial, ErroApi};
-use awikabot_cliente::aprovacoes::{Aprovacoes, Situacao, situacao_do_bot};
+use awikabot_cliente::aprovacoes::{Aprovacoes, Item, Situacao, intercalar, situacao_do_bot};
 use awikabot_cliente::catalogo::{Opcao, modelo_marcado, motores_para_criar, opcoes_de_esforco, opcoes_de_modelo};
 use awikabot_cliente::chave_do_motor::validar_chave;
 use awikabot_cliente::contrato::{
-    AcessoDoMotorAssinatura, Aprovacao, AprovacaoEstado, Bot, BotEdicao, BotEntrada, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento,
-    MOTOR_PADRAO, Mensagem, MensagemEstado, MensagemPapel, ModoDeAcesso, MotorDoCatalogoFamilia, MotorDoCatalogoPapeis, PedidoPareamento,
-    PedidoTurno, SaudeStatus, VERSAO_PROTOCOLO, limites,
+    AcessoDoMotorAssinatura, Ambiente, AmbienteEntrada, Aprovacao, AprovacaoEstado, Bot, BotEdicao, BotEntrada, ColunaDaTarefa,
+    DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, ListaMensagens, MOTOR_PADRAO, Mensagem, MensagemEstado, MensagemPapel, ModoDeAcesso,
+    MotorDoCatalogoFamilia, MotorDoCatalogoPapeis, MovimentoDaTarefa, MovimentoDaTarefaPara, PedidoPareamento, PedidoTurno, SaudeStatus,
+    Tarefa, TarefaEntrada, VERSAO_PROTOCOLO, limites,
 };
-use awikabot_cliente::conversa::Conversa;
+use awikabot_cliente::conversa::{Conversa, Efeito};
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
 use awikabot_cliente::formulario_bot::{CamposBot, campos_do_bot, edicao_do_bot, validar_bot};
+use awikabot_cliente::lista_de_bots::ListaDeBots;
 use awikabot_cliente::motores::{Depois, Motores, Operacao};
-use awikabot_cliente::servidor_de_teste::ServidorDeTeste;
+use awikabot_cliente::servidor_de_teste::{ServidorDeTeste, enviar_direto, obter_direto};
 
 /// Espera o próximo sinal que satisfaz a condição, descartando os outros.
 fn esperar<T>(sinais: &Receiver<Sinal>, o_que: &str, mut condicao: impl FnMut(&Sinal) -> Option<T>) -> T {
@@ -702,4 +704,192 @@ fn paginas_anteriores_da_conversa_contra_o_servidor() {
     assert_eq!(api.listar_mensagens_anteriores(credencial, ID_QUE_NAO_EXISTE, 3), Err(recusa(404, "nao_encontrado")));
     assert_eq!(api.listar_mensagens_anteriores(credencial, "id-que-nao-e-id", 3), Err(ErroApi::IdInvalido));
     assert_eq!(api.listar_mensagens_anteriores(&aparelho.token_errado(), &bot.id, 3), Err(ErroApi::NaoAutenticado));
+}
+
+// --- Etapa 8: a esteira vista pelo cliente que ainda não tem quadro ---------------------------
+
+// O cliente ainda não tem pedido de ambiente nem de tarefa: o teste os faz direto, com o token do
+// aparelho (`enviar_direto` e `obter_direto`, do apoio de testes), e lê a resposta nos tipos do contrato.
+
+/// O que a janela guarda com a conversa de um bot aberta, alimentado pelo fluxo como em `janela.rs`.
+#[derive(Default)]
+struct Tela {
+    bots: ListaDeBots,
+    aprovacoes: Aprovacoes,
+    conversa: Conversa,
+    /// Quantas vezes um evento mandou buscar a conversa de novo.
+    recargas: usize,
+    /// Os eventos que passaram, na ordem.
+    vistos: Vec<Evento>,
+}
+
+impl Tela {
+    /// Recebe do fluxo até o evento que satisfaz a condição, aplicando cada um.
+    fn receber_ate(&mut self, aparelho: &Aparelho, bot_id: &str, o_que: &str, condicao: impl Fn(&Evento) -> bool) {
+        esperar(&aparelho.sinais, o_que, |sinal| {
+            let Sinal::Evento(evento) = sinal else { return None };
+            match evento {
+                Evento::BotSalvo { bot } => self.bots.guardar(bot.clone()),
+                Evento::TurnoIniciado { bot_id, .. } => self.bots.marcar_turno(bot_id, true),
+                Evento::TurnoTerminado { bot_id, .. } => self.bots.marcar_turno(bot_id, false),
+                Evento::AprovacaoPedida { aprovacao } | Evento::AprovacaoResolvida { aprovacao } => {
+                    self.aprovacoes.aplicar_evento(aprovacao.clone())
+                }
+                _ => {}
+            }
+            if self.conversa.aplicar(bot_id, evento) == Efeito::Recarregar {
+                self.recargas += 1;
+            }
+            self.vistos.push(evento.clone());
+            condicao(evento).then_some(())
+        });
+    }
+
+    fn bot(&self, id: &str) -> &Bot {
+        self.bots.iter().find(|bot| bot.id == id).expect("o bot está na lista")
+    }
+}
+
+fn criar_tarefa(credencial: &Credencial, ambiente: &Ambiente, bot: &Bot, titulo: &str, descricao: Option<String>) -> Tarefa {
+    let entrada = TarefaEntrada { bot_id: bot.id.clone(), template_id: None, titulo: titulo.into(), descricao, prioridade: None };
+    enviar_direto(credencial, &format!("/v1/ambientes/{}/tarefas", ambiente.id), &entrada)
+}
+
+fn mover_para_pronta(credencial: &Credencial, tarefa: &Tarefa) -> Tarefa {
+    enviar_direto(credencial, &format!("/v1/tarefas/{}/mover", tarefa.id), &MovimentoDaTarefa { para: MovimentoDaTarefaPara::Pronta })
+}
+
+#[test]
+fn turno_de_tarefa_visto_pelo_cliente_sem_quadro() {
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    // A conversa do bot já tem um turno, para a tela ter o que mostrar.
+    let resposta = aparelho.enviar(&bot, "olá");
+    assert_eq!(aparelho.turno_terminado().id, resposta.id);
+
+    // O app aberto na conversa do bot: a lista de bots, os pendentes e a página da conversa.
+    let mut tela = Tela::default();
+    let revisao = tela.bots.revisao();
+    assert!(tela.bots.aplicar_lista(api.listar_bots(credencial).expect("lista").bots, revisao));
+    let revisao = tela.aprovacoes.revisao();
+    assert!(tela.aprovacoes.aplicar_pendentes(api.listar_aprovacoes(credencial).expect("pendentes").aprovacoes, revisao));
+    let pagina_antes = api.listar_mensagens(credencial, &bot.id).expect("mensagens");
+    tela.conversa.aplicar_pagina_recente(pagina_antes.mensagens.clone(), pagina_antes.tem_mais);
+    let conversa_antes = tela.conversa.clone();
+    assert_eq!(conversa_antes.mensagens.len(), 2);
+    assert!(!tela.bot(&bot.id).turno_ativo);
+
+    // Outro cliente cria o ambiente e a tarefa e a põe na fila. Bot e ambiente livres: ela já volta rodando.
+    let ambiente: Ambiente = enviar_direto(credencial, "/v1/ambientes", &AmbienteEntrada { nome: "Convivência".into() });
+    let tarefa = criar_tarefa(credencial, &ambiente, &bot, "!comando echo esteira", None);
+    assert_eq!((tarefa.coluna, tarefa.bot_id.as_str()), (ColunaDaTarefa::Backlog, bot.id.as_str()));
+    assert_eq!(mover_para_pronta(credencial, &tarefa).coluna, ColunaDaTarefa::Rodando);
+
+    // O turno da tarefa para no pedido de aprovação. O bot aparece ocupado pelo `bot_salvo`, sem
+    // nenhum `turno_iniciado`, e os eventos da tarefa não mexem na conversa aberta.
+    tela.receber_ate(&aparelho, &bot.id, "pedido de aprovação da tarefa", |evento| matches!(evento, Evento::AprovacaoPedida { .. }));
+    assert_eq!((tela.bot(&bot.id).turno_ativo, tela.bot(&bot.id).tarefa_ativa.as_deref()), (true, Some(tarefa.id.as_str())));
+    assert!(!tela.vistos.iter().any(|evento| matches!(evento, Evento::TurnoIniciado { .. })));
+    let iniciado = tela.vistos.iter().find_map(|evento| match evento {
+        Evento::TarefaTurnoIniciado { tarefa_id, bot_id, mensagem_id } => Some((tarefa_id.clone(), bot_id.clone(), mensagem_id.clone())),
+        _ => None,
+    });
+    let (tarefa_do_turno, bot_do_turno, mensagem_da_tarefa) = iniciado.expect("o começo do turno da tarefa");
+    assert_eq!((tarefa_do_turno, bot_do_turno), (tarefa.id.clone(), bot.id.clone()));
+    assert_eq!((&tela.conversa, tela.recargas), (&conversa_antes, 0));
+
+    // O pedido da tarefa está na lista de pendentes, deixa o bot "aguardando aprovação" e vira
+    // cartão no fim da conversa do bot que a executa.
+    let pedida = tela.aprovacoes.do_bot(&bot.id).into_iter().find(|aprovacao| aprovacao.estado == AprovacaoEstado::Pendente).cloned();
+    let pedida = pedida.expect("o pedido da tarefa");
+    assert_eq!(
+        (pedida.tarefa_id.as_deref(), pedida.mensagem_id.as_str(), pedida.ferramenta.as_str(), pedida.resumo.as_str()),
+        (Some(tarefa.id.as_str()), mensagem_da_tarefa.as_str(), "Bash", "echo esteira")
+    );
+    assert_eq!(api.listar_aprovacoes(credencial).expect("pendentes").aprovacoes, vec![pedida.clone()]);
+    assert_eq!(situacao_do_bot(tela.bot(&bot.id), &tela.aprovacoes), Some(Situacao::AguardandoAprovacao));
+    let itens = intercalar(&tela.conversa.mensagens, &tela.aprovacoes.do_bot(&bot.id));
+    assert_eq!(itens.len(), 3);
+    assert_eq!(itens.last(), Some(&Item::Aprovacao(&pedida)));
+    // A resposta da tarefa não é mensagem da conversa do bot.
+    assert_eq!(api.listar_mensagens(credencial, &bot.id).expect("mensagens"), pagina_antes);
+    assert!(!pagina_antes.mensagens.iter().any(|mensagem| mensagem.id == mensagem_da_tarefa));
+
+    // A decisão vai pelo caminho de sempre, e a tarefa segue até o fim.
+    let aprovada = api.decidir_aprovacao(credencial, &pedida.id, &APROVAR).expect("aprovar o pedido da tarefa");
+    assert_eq!((aprovada.estado, aprovada.tarefa_id.as_deref()), (AprovacaoEstado::Aprovada, Some(tarefa.id.as_str())));
+    tela.aprovacoes.aplicar_decisao(aprovada.clone());
+    tela.receber_ate(
+        &aparelho,
+        &bot.id,
+        "bot livre depois da tarefa",
+        |evento| matches!(evento, Evento::BotSalvo { bot } if !bot.turno_ativo),
+    );
+    let terminada = tela.vistos.iter().find_map(|evento| match evento {
+        Evento::TarefaTurnoTerminado { tarefa_id, mensagem } if tarefa_id == &tarefa.id => Some(mensagem.clone()),
+        _ => None,
+    });
+    let terminada = terminada.expect("o fim do turno da tarefa");
+    assert_eq!(
+        (terminada.id.as_str(), terminada.estado, terminada.texto.as_str(), terminada.tarefa_id.as_deref()),
+        (mensagem_da_tarefa.as_str(), MensagemEstado::Completa, "Comando permitido: echo esteira", Some(tarefa.id.as_str()))
+    );
+    let concluida: Tarefa = obter_direto(credencial, &format!("/v1/tarefas/{}", tarefa.id));
+    assert_eq!((concluida.coluna, concluida.desfecho.as_deref()), (ColunaDaTarefa::Concluida, Some("completa")));
+    assert_eq!((tela.bot(&bot.id).turno_ativo, tela.bot(&bot.id).tarefa_ativa.as_deref()), (false, None));
+    assert_eq!(situacao_do_bot(tela.bot(&bot.id), &tela.aprovacoes), None);
+    let da_conversa =
+        |evento: &Evento| matches!(evento, Evento::TurnoIniciado { .. } | Evento::TurnoTerminado { .. } | Evento::Texto { .. });
+    assert!(!tela.vistos.iter().any(da_conversa));
+    // Resolvido, o cartão some da conversa do bot sem deixar linha: a mensagem dele não está ali.
+    assert_eq!((&tela.conversa, tela.recargas), (&conversa_antes, 0));
+    assert_eq!(tela.aprovacoes.obter(&pedida.id), Some(&aprovada));
+    let itens = intercalar(&tela.conversa.mensagens, &tela.aprovacoes.do_bot(&bot.id));
+    assert!(itens.iter().all(|item| matches!(item, Item::Mensagem(_))), "{itens:?}");
+    // A página da conversa continua sem as mensagens e sem o pedido da tarefa; as duas mensagens
+    // da tentativa e o pedido resolvido estão na página da tarefa.
+    assert_eq!(api.listar_mensagens(credencial, &bot.id).expect("mensagens"), pagina_antes);
+    let da_tarefa: ListaMensagens = obter_direto(credencial, &format!("/v1/tarefas/{}/mensagens", tarefa.id));
+    let resumo: Vec<_> = da_tarefa.mensagens.iter().map(|mensagem| (mensagem.papel, mensagem.tarefa_id.as_deref())).collect();
+    assert_eq!(resumo, vec![(MensagemPapel::Usuario, Some(tarefa.id.as_str())), (MensagemPapel::Bot, Some(tarefa.id.as_str()))]);
+    assert_eq!(da_tarefa.aprovacoes, Some(vec![aprovada.clone()]));
+
+    // Uma segunda tarefa, longa: o "Parar" do cliente de hoje, que é o do bot, para a tarefa.
+    let longa = criar_tarefa(credencial, &ambiente, &bot, "Tarefa longa", Some("palavra ".repeat(600).trim_end().into()));
+    assert_eq!(mover_para_pronta(credencial, &longa).coluna, ColunaDaTarefa::Rodando);
+    tela.receber_ate(
+        &aparelho,
+        &bot.id,
+        "primeiro trecho da tarefa longa",
+        |evento| matches!(evento, Evento::TarefaTexto { tarefa_id, .. } if tarefa_id == &longa.id),
+    );
+    assert_eq!((tela.bot(&bot.id).turno_ativo, tela.bot(&bot.id).tarefa_ativa.as_deref()), (true, Some(longa.id.as_str())));
+    // Com o bot ocupado pela tarefa, a mensagem da conversa é recusada como num turno em andamento.
+    assert_eq!(
+        api.enviar_turno(credencial, &bot.id, &PedidoTurno { texto: "oi".into() }).map(|_| ()),
+        Err(recusa(409, "turno_em_andamento"))
+    );
+    api.parar_turno(credencial, &bot.id).expect("parar a tarefa pelo bot");
+    tela.receber_ate(
+        &aparelho,
+        &bot.id,
+        "bot livre depois da parada",
+        |evento| matches!(evento, Evento::BotSalvo { bot } if !bot.turno_ativo),
+    );
+    let parada = tela.vistos.iter().find_map(|evento| match evento {
+        Evento::TarefaTurnoTerminado { tarefa_id, mensagem } if tarefa_id == &longa.id => Some(mensagem.estado),
+        _ => None,
+    });
+    assert_eq!(parada, Some(MensagemEstado::Parada));
+    let falhou: Tarefa = obter_direto(credencial, &format!("/v1/tarefas/{}", longa.id));
+    assert_eq!((falhou.coluna, falhou.desfecho.as_deref()), (ColunaDaTarefa::Falhou, Some("parada")));
+    assert_eq!((tela.bot(&bot.id).turno_ativo, tela.bot(&bot.id).tarefa_ativa.as_deref()), (false, None));
+    assert!(!tela.vistos.iter().any(da_conversa));
+    assert_eq!((&tela.conversa, tela.recargas), (&conversa_antes, 0));
+    assert_eq!(api.listar_mensagens(credencial, &bot.id).expect("mensagens"), pagina_antes);
+    // A lista de bots buscada de novo diz o mesmo que o fluxo deixou na tela.
+    assert_eq!(api.listar_bots(credencial).expect("lista").bots, tela.bots.to_vec());
+    assert_eq!(api.parar_turno(credencial, &bot.id), Err(recusa(409, "sem_turno_ativo")));
 }

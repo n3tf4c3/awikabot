@@ -222,6 +222,15 @@ export function aplicarEvento(estado: EstadoConversa, botId: string, evento: Eve
     case 'aprovacao_pedida':
     case 'aprovacao_resolvida':
       return estado;
+    // O turno de uma tarefa não é da conversa do bot: os eventos dele, e os do quadro, passam direto.
+    case 'ambiente_salvo':
+    case 'ambiente_apagado':
+    case 'tarefa_salva':
+    case 'tarefa_turno_iniciado':
+    case 'tarefa_texto':
+    case 'tarefa_turno_terminado':
+    case 'esteira_mudou':
+      return estado;
   }
 }
 

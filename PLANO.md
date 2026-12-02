@@ -99,7 +99,7 @@ Um bot executa comandos, então o servidor equivale a um terminal remoto no Pi.
    Verificar: os fluxos 1 a 5 percorridos no Windows e num Mac, com o app instalado pelo pacote assinado.
 7. Papéis, motores e decisores: mais de um motor, escolhido em cada bot; equipes em que um bot orquestra e outros executam; e modelos de decisão que respondem a perguntas fechadas. Em 26/11 foram feitos os passos 1 a 4: a prova dos motores, no Docker local; o catálogo e o motor por bot; o Codex como segundo motor, pronto no catálogo depois do runbook no Pi; e o juiz, primeiro decisor, que passou por teste e com os dois motores num contêiner local e que nenhuma tela usa ainda. Em 27/11 o Antigravity entrou como terceiro motor, ainda em prova: faltam a chave de API e o Pi. Não estão feitos a equipe, que depende do aviso push da etapa 3, nem o decisor rápido. Ver "Etapa 7: plano dos papéis, dos motores e dos decisores" e os resultados: "Etapa 7, passo 1: resultado da prova", "Etapa 7, passo 2: resultado do catálogo e do motor por bot", "Etapa 7, passo 3: resultado do segundo motor", "Etapa 7, passo 4: resultado do juiz" e "Etapa 7: resultado do driver do Antigravity".
    Verificar: um pedido feito a uma equipe, no aparelho, com dois motores diferentes, cada ação aprovada pela pessoa e a entrega conferida por um decisor.
-8. Esteira de tarefas, pedida em 02/12: ambientes com mais de um bot, templates, tarefas que andam por colunas e o acesso (assinatura ou chave de API) escolhido em cada bot. Ver "Etapa 8: plano da esteira de tarefas".
+8. Esteira de tarefas, pedida em 02/12: ambientes com mais de um bot, templates, tarefas que andam por colunas e o acesso (assinatura ou chave de API) escolhido em cada bot. Ver "Etapa 8: plano da esteira de tarefas". Em 02/12 foram feitos os passos 1 e 2, no servidor, por teste: ver "Etapa 8, passo 1: resultado do acesso por bot e dos templates" e "Etapa 8, passo 2: resultado do ambiente e das tarefas no servidor". Nenhum app tem quadro ainda, e nenhum turno de tarefa rodou com motor real.
    Verificar: num ambiente com dois bots, uma tarefa criada no quadro, rodada por um bot, revisada e concluída, com cada ação aprovada pela pessoa.
 
 ## Etapa 0: resultado (2026-11-23)
@@ -1670,6 +1670,7 @@ Hoje um bot é uma conversa só, numa pasta só dele, e o acesso (assinatura ou 
    Feito em 02/12: o acesso por bot e os templates passaram por teste, sem motor real e sem ver a tela. Ver "Etapa 8, passo 1: resultado do acesso por bot e dos templates".
 2. **Ambiente e tarefas no servidor**: as tabelas, as rotas, a pasta do ambiente, a fila e a tarefa que roda como turno, com a sessão dela. Colunas Backlog, Pronta, Rodando, Falhou e Concluída.
    Verificar: por teste e pelo `pnpm verificar`, com o motor simulado: uma tarefa criada, movida e rodada até o fim; duas tarefas do mesmo bot em ordem de prioridade; o limite de turnos respeitado; a queda no meio marca a tentativa como falha e nada volta sozinho; "Parar" na tarefa.
+   Feito em 02/12: passou por teste e pelo `pnpm verificar`, com o motor simulado e motores de mentira, sem motor real e sem ver tela. Ver "Etapa 8, passo 2: resultado do ambiente e das tarefas no servidor".
 3. **Quadro no desktop**, depois no celular: as colunas, o cartão da tarefa, criar e mover, a conversa da tarefa e o aviso de aprovação pendente no cartão.
    Verificar: os botões novos com teste que clica, e a prova visual no Windows e no macOS.
 4. **Revisão**: o juiz e, depois, um bot com o template de revisor; as rodadas e a volta ao executor.
@@ -1722,7 +1723,76 @@ Não feito nem visto:
 - num servidor anterior a esta mudança, a escolha do acesso do bot não vale: os esquemas de criação e edição do bot eram objetos comuns do zod, que descartam o campo desconhecido, e o app não avisa. A criação e a edição com outros campos passam sem o acesso, e a edição só com `acesso` volta como `dados_invalidos`. Isso vem da leitura do esquema, não de um teste;
 - a tela "Motores" não avisa, ao apagar a chave, que os bots em `chave` vão falhar.
 
-O trabalho está no branch `esteira-acesso-por-bot`, sem commit, em cima de `e438b21`, o commit da tela "Motores".
+O trabalho está no commit `5266cec`, no branch `esteira-acesso-por-bot`, em cima de `e438b21`, o commit da tela "Motores".
+
+## Etapa 8, passo 2: resultado do ambiente e das tarefas no servidor (2026-12-02)
+
+O servidor ganhou ambientes e tarefas, a esteira que põe as tarefas para rodar e a tarefa como turno de um bot. Tudo é API: nenhum app tem quadro, e os dois apenas recebem os eventos novos e os ignoram.
+
+O que entrou:
+
+- **Banco**: a migração 8 criou `ambientes`, `tarefas` e `tarefa_passagens`, com os índices da fila e dois índices únicos parciais (uma tarefa rodando por ambiente e uma por bot). A migração 9 pôs `tarefa_id` em `mensagens` e em `aprovacoes`, com o índice `mensagens_por_tarefa`. `OBJETOS_DO_ESQUEMA` passou a conferir as tabelas e os índices novos, e o `/healthz` lê as três tabelas.
+- **Ambiente** (`ambientes.ts`): nome e datas. A pasta é `trabalho/amb-<id>`, derivada só do id, e nasce no primeiro turno de uma tarefa. Só se apaga sem tarefa nenhuma.
+- **Tarefa** (`tarefas.ts`): título, descrição, prioridade de 0 a 3, bot e template opcional, nas colunas Backlog, Pronta, Rodando, Falhou e Concluída (`revisao` reservada ao passo 4). A pessoa move entre Backlog e Pronta e manda de novo o que falhou; o servidor faz o resto. Cada passagem de coluna fica gravada. Tarefa se arquiva, não se apaga.
+- **Turno da tarefa** (`turnos.ts`, `iniciarDaTarefa`): roda na pasta do ambiente, com as instruções do bot e do template e a sessão da própria tarefa. O bot é a trava: um turno por bot, de conversa ou de tarefa, e um ambiente roda uma tarefa por vez. O limite de turnos é um só.
+- **Esteira** (`esteira.ts`): sem relógio, despacha por prioridade e, no empate, por quem entrou antes em Pronta, e pula bot ou ambiente ocupado. Na partida, a tarefa que rodava vira Falhou (`interrompida`) e, havendo tarefa em Pronta, a esteira espera `POST /v1/esteira/retomar`.
+- **Rotas e eventos**: as de `/v1/ambientes`, `/v1/tarefas` e `/v1/esteira`, mais `GET /v1/tarefas/:id/mensagens`. Sete eventos novos (`ambiente_salvo`, `ambiente_apagado`, `tarefa_salva`, `tarefa_turno_iniciado`, `tarefa_texto`, `tarefa_turno_terminado` e `esteira_mudou`); o turno de tarefa nunca publica os da conversa, e um `bot_salvo` no começo e outro no fim dizem aos apps de hoje que o bot ficou ocupado e livre. O "Parar" do bot para também a tarefa. `VERSAO_PROTOCOLO` continua 1, e `Bot`, `Mensagem` e `Aprovacao` ganharam `tarefaAtiva` e `tarefaId`, nulos por padrão.
+- **Fim da tentativa** (`fimDaTentativa`): completa vai a Concluída; parada, falha, pedido de aprovação vencido pelo prazo e servidor saindo vão a Falhou, com o `desfecho` dizendo por quê. A tentativa que falha não deixa sessão.
+- **Codex**: trocar o acesso do bot ou do motor esquece também as sessões das tarefas.
+- **Contrato em Rust** gerado de novo, com as variantes novas tratadas nos dois `match` do desktop e nos dois `switch` do celular. `politica.ts`, `backup.sh` e `restaurar.sh` não mudaram: a pasta de trabalho já era parâmetro do gancho, e `trabalho/` já é o que o backup leva.
+
+Decisões que o titular pode rever (detalhe em `docs/decisoes.md`):
+
+1. Bot e ambiente não têm vínculo gravado: quem liga os dois é a tarefa. Alternativa: tabela `ambiente_bots`, se o quadro quiser a lista de bots do ambiente.
+2. A conversa do bot nunca usa a pasta do ambiente, esteja ele em tarefa ou não.
+3. A pasta é `trabalho/amb-<id>`, e não uma raiz `ambientes/`, para o backup e a restauração não mudarem.
+4. Depois de uma partida com tarefa em Pronta, a esteira fica parada até a pessoa retomá-la, em vez de despachar na partida ou de devolver as Prontas ao Backlog.
+5. Um limite de turnos só, sem vaga guardada para a conversa. Alternativa de uma linha: a esteira usar no máximo `limite - 1`.
+6. "Parar" leva a tarefa a Falhou (`parada`), e não ao Backlog.
+7. O "Parar" do bot para também a tarefa, para o desktop 0.1.7 e o celular terem como parar.
+8. `turnoAtivo` passa a dizer "bot ocupado", com `tarefaAtiva` dizendo com quê.
+9. O pedido de aprovação que vence pelo prazo falha a tentativa, mesmo com o turno completo; o negado pela pessoa segue o resultado do turno.
+10. A tentativa que falha não deixa sessão, nem com o servidor saindo; a parada e a interrompida (de turno que não falhou) deixam.
+11. Toda tentativa leva o texto inteiro da tarefa, com um aviso fixo de nova tentativa a partir da segunda.
+12. Tarefa se arquiva e não se apaga; ambiente só se apaga vazio; template só sem tarefa viva, e nas concluídas e arquivadas a referência é anulada.
+13. O bot da tarefa trava depois da primeira tentativa, e o ambiente nunca muda.
+14. A tarefa sem template é aceita e roda só com as instruções do bot.
+15. Prioridade de 0 a 3, padrão 1, maior primeiro; no empate, quem entrou antes em Pronta.
+16. Trabalho livre entre bots e ambientes: a tarefa prioritária de um bot ocupado não segura a de outro bot, mesmo no mesmo ambiente.
+17. A pessoa não marca tarefa como Concluída nem reabre uma Concluída.
+18. `revisao` já está no `CHECK` e no contrato, e `desfecho` e `causa` são texto com formato, para o passo 4 não recriar tabela nem quebrar um cliente antigo.
+19. Teto de 200 tarefas não arquivadas por ambiente e descrição de até 16.000 caracteres.
+
+Divergências do desenho para o código: `esteira` é dependência obrigatória de `criarApp`; a resposta de `mover` e do `PATCH` em Pronta é a tarefa lida depois do despacho e pode já vir `rodando`; `fecharTentativa` é tolerante (se a tarefa não está em Rodando, a resposta fecha do mesmo jeito); `motor-dirigido.ts` é apoio de teste que mora em `src/` e não entra no pacote do servidor; e a convivência com os apps de hoje, prevista no desenho, ganhou teste na terceira entrega (`contrato-app.test.ts`, `tests/contrato.rs` e a janela), com o apoio `enviar_direto` e `obter_direto` no cliente do desktop, para rotas que ele ainda não chama.
+
+| Verificação | Resultado |
+|---|---|
+| Uma tarefa criada, movida e rodada até o fim | Passa por teste. `esteira.test.ts` ("uma tarefa criada no Backlog e movida para Pronta roda na pasta do ambiente, com as instruções do bot e do template, e termina em Concluída"): a pasta do ambiente, as instruções do bot e do template e a coluna final. "A sessão que o motor devolve fica na tarefa, e a do bot não muda" confere a sessão. Com motor de mentira e simulado. |
+| Duas tarefas do mesmo bot, em ordem de prioridade | Passa por teste. `esteira.test.ts` ("duas tarefas do mesmo bot rodam uma de cada vez, a de maior prioridade primeiro", e o desempate por quem entrou antes em Pronta). |
+| O limite de turnos | Passa por teste. `esteira.test.ts` ("com o limite cheio, a tarefa seguinte espera em Pronta e começa quando um turno termina" e "o turno de conversa conta no mesmo limite"). |
+| A queda no meio marca a tentativa como falha e nada volta sozinho | Passa por teste. `retomada.test.ts` ("guarda o texto que chegou, marca a tentativa como falha e não roda mais nada: a tarefa em Pronta espera a esteira ser retomada"). `esteira.test.ts` confere a esteira parada na partida e a tarefa que fecha como `interrompida` com o servidor saindo. |
+| "Parar" na tarefa | Passa por teste. `esteira.test.ts` ("parar a tarefa fecha a resposta como parada, leva a tarefa a Falhou e o bot aceita o trabalho seguinte") e o "Parar" do bot, que para também a tarefa. |
+| Os apps de hoje não quebram | Passa por teste. `contrato-app.test.ts` ("uma tarefa da esteira, vista pelo app que ainda não tem quadro", a lógica do celular pela rede), `tests/contrato.rs` (`turno_de_tarefa_visto_pelo_cliente_sem_quadro`) e `janela.rs` (`o_cartao_do_pedido_de_uma_tarefa_aparece_na_conversa_do_bot_e_o_parar_do_bot_para_a_tarefa`, com cliques em "Aprovar" e no "Parar" do bot) conferem que o bot fica ocupado e livre só pelo `bot_salvo`, que o turno de tarefa não emite os eventos da conversa e a conversa do bot não muda, que o pedido da tarefa vira cartão no fim da conversa do bot e some resolvido, que a página do bot não traz as mensagens nem os pedidos da tarefa, que mensagem para bot em tarefa é recusada com `turno_em_andamento` e que o "Parar" do bot leva a tarefa a Falhou com `parada`. Limites: o teste da janela não acusa um `turno_iniciado` indevido nem a página do bot com mensagens de tarefa (quem pega são os de contrato); o cartão não diz que o pedido é de tarefa; nenhum app chama as rotas de ambiente, tarefa ou esteira. |
+| O cliente 0.1.7 publicado contra o servidor novo | Visto em 02/12, só na crate do cliente: num worktree descartável na etiqueta `desktop-v0.1.7`, com o pacote novo do servidor, os 6 testes de `tests/contrato.rs` daquela versão passaram, e um teste extra, descartável e não versionado, com duas tarefas rodando (uma aprovada, uma parada), mostrou o cliente descartando os eventos novos sem reconectar e lendo as respostas novas de listar bots, listar pedidos, listar mensagens, decidir pedido e parar turno. |
+| `pnpm verificar` | O F8 entrou no roteiro: criar ambiente e tarefa, tarefa movida para Pronta roda até o fim, duas tarefas do mesmo bot pela prioridade, pedido de aprovação de uma tarefa, parar a tarefa, limite de turnos e, na queda do F5, a tarefa que vira falha da tentativa, nada volta sozinho e retomada, a esteira anda. O servidor do roteiro sobe com `AWIKA_TURNOS_SIMULTANEOS=4`, e o O1 compara ambientes e tarefas do original com os do restaurado. |
+
+Provas finais do passo 2, em 02/12, nesta árvore:
+
+- `pnpm lint` e `pnpm typecheck`: limpos. `pnpm test`: 113 testes no `core`, 1166 no celular e 827 no servidor, em 30 arquivos, todos passaram.
+- Desktop: `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` limpos; `cargo test --workspace` com 199, 17, 9, 13 e 156 testes, todos passaram.
+- `pnpm verificar`: 44 de 44, duas vezes seguidas, com o motor simulado.
+- Quebras de propósito: 14 nesta entrega, todas pegas por pelo menos um teste ou passo do `verificar`; a exceção da segunda entrega continua valendo. Tirar só a conferência de ambiente ocupado de dentro da esteira não é pego por teste nenhum, porque o gestor recusa em seguida.
+
+Não feito nem visto:
+
+- nenhum turno de tarefa rodou com motor de verdade, pela assinatura nem pela chave: só o simulado e motores de mentira;
+- nada foi visto num aparelho nem no app instalado, e as provas visuais do desktop não passam por tarefas; a janela só foi vista pelo teste sem tela, e do cliente 0.1.7 só a crate do cliente rodou, não o app 0.1.7 instalado nem a janela dele; o celular num aparelho e o macOS também não;
+- os apps não têm quadro: criar ambiente e tarefa, mover, parar, arquivar e retomar a esteira só existem pela API, e a esteira parada depois de uma partida só se retoma por ela;
+- o cartão de aprovação de uma tarefa aparece na conversa do bot que a executa, mas só se viu pelos testes sem tela (celular pela rede, cliente e janela do desktop), e ele não diz de qual tarefa é;
+- não foi conferido o que o Claude Code lê de um `CLAUDE.md` ou `AGENTS.md` de um projeto clonado na pasta do ambiente, com `--setting-sources=user`, nem o que a linha de comando aguenta com as instruções do bot e do template juntas, que chegam a 16 mil caracteres;
+- um bot revisor do passo 4, escrevendo na mesma tarefa, teria o `seq` de outro bot: a ordem das mensagens da tarefa vai pedir uma coluna própria.
+
+O trabalho está no branch `esteira-ambiente-e-tarefas`, em cima de `5266cec`, o commit do passo 1.
 
 ## Riscos
 

@@ -15,6 +15,7 @@ const bot: Bot = {
   criadoEm: 1,
   atualizadoEm: 2,
   turnoAtivo: false,
+  tarefaAtiva: null,
 };
 
 /** Os campos como o formulário abre para criar, com o que o caso muda. */

@@ -10,15 +10,19 @@ import type { Evento } from '@awikabot/core';
 import { criarApi, type Buscar } from '../../mobile/src/lib/api';
 import { iniciarFluxoEventos, type BuscarFluxo } from '../../mobile/src/lib/fluxo-eventos';
 import type { Sessao } from '../../mobile/src/lib/sessao';
+import { criarAmbiente } from './ambientes';
 import { criarApp } from './app';
 import { expirarPendentesNaPartida, GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco, type Banco } from './banco';
 import { criarBot, obterBot } from './bots';
-import { listarMensagens, marcarInterrompidas } from './conversa';
+import { listarMensagens, listarMensagensDaTarefa, marcarInterrompidas } from './conversa';
 import { criarCodigo, LimitadorDeTentativas } from './dispositivos';
+import { Esteira } from './esteira';
 import { Barramento } from './eventos';
 import type { Motor, ResultadoMotor } from './motor';
+import { criarMotorDirigido } from './motor-dirigido';
 import { criarMotorSimulado } from './motor-simulado';
+import { criarTarefa, listarPassagens, marcarTarefasInterrompidas, moverTarefa, obterTarefa } from './tarefas';
 import { GestorDeTurnos } from './turnos';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-retomada-'));
@@ -62,11 +66,12 @@ function criarMotorQueCai(atrasoMs = 5) {
   return { motor, derrubar };
 }
 
-/** O que a partida do servidor faz com o banco antes de atender: o mesmo par de chamadas do `main.ts`. */
+/** O que a partida do servidor faz com o banco antes de atender: as mesmas três chamadas do `main.ts`. */
 function partir(arquivo: string): Banco {
   const banco = abrirBanco(arquivo);
   marcarInterrompidas(banco);
   expirarPendentesNaPartida(banco);
+  marcarTarefasInterrompidas(banco);
   return banco;
 }
 
@@ -124,6 +129,117 @@ describe('queda no meio de um turno', () => {
   });
 });
 
+describe('queda no meio de uma tarefa', () => {
+  /** O gestor de turnos e a esteira de um servidor, ligados como no `main.ts`. */
+  const subir = (banco: Banco, motor: Motor) => {
+    let esteira: Esteira | null = null;
+    const barramento = new Barramento();
+    const turnos = new GestorDeTurnos({
+      banco,
+      barramento,
+      motor,
+      limite: 4,
+      pastaDosBots: pasta,
+      intervaloGravacaoMs: 20,
+      aoLiberar: () => esteira?.despachar(),
+    });
+    esteira = new Esteira({ banco, turnos, barramento, raiz: pasta });
+    return { turnos, esteira };
+  };
+
+  it('guarda o texto que chegou, marca a tentativa como falha e não roda mais nada: a tarefa em Pronta espera a esteira ser retomada', async () => {
+    const arquivo = path.join(pasta, 'queda-tarefa.db');
+    const antes = abrirBanco(arquivo);
+    // Se o caso falhar antes da queda, o banco não fica aberto segurando a pasta do teste.
+    aoFim.push(() => {
+      if (antes.isOpen) antes.close();
+    });
+    const queda = criarMotorDirigido();
+    const servidor = subir(antes, queda.motor);
+    expect(servidor.esteira.estado()).toEqual({ andando: true });
+    const bot = criarBot(antes, { nome: 'Scout', instrucoes: '', modelo: null });
+    const ambienteId = criarAmbiente(antes, { nome: 'Site' }).id;
+    const nova = (titulo: string): string => {
+      const criada = criarTarefa(antes, ambienteId, { botId: bot.id, templateId: null, titulo, descricao: '', prioridade: 1 });
+      if (!criada.ok) throw new Error('a tarefa do teste não foi criada');
+      return criada.tarefa.id;
+    };
+    /** Como a rota de mover: a tarefa vai para Pronta e a esteira é chamada. */
+    const mover = (id: string): void => {
+      expect(moverTarefa(antes, id, 'pronta').ok).toBe(true);
+      servidor.esteira.despachar();
+    };
+    const primeira = nova('Primeira');
+    const segunda = nova('Segunda');
+
+    // Uma tentativa que a pessoa para: a tarefa fica com a conversa dela com o modelo.
+    mover(primeira);
+    expect(queda.turnos).toHaveLength(1);
+    queda.turnos[0]!.terminar({ estado: 'parada', texto: 'parei', sessao: 'sessao-da-primeira-tentativa' });
+    await esperar(() => !servidor.turnos.ativo(bot.id));
+    expect(obterTarefa(antes, primeira)).toMatchObject({ coluna: 'falhou', desfecho: 'parada', tentativas: 1, sessaoMotor: 'sessao-da-primeira-tentativa' });
+
+    // A segunda tentativa roda, com a outra tarefa do mesmo bot esperando na fila, e o servidor cai no meio.
+    mover(primeira);
+    mover(segunda);
+    expect(queda.turnos).toHaveLength(2);
+    expect(queda.turnos[1]!.pedido.sessao).toBe('sessao-da-primeira-tentativa');
+    queda.turnos[1]!.falar('até aqui');
+    const daPrimeira = (banco: Banco) => listarMensagensDaTarefa(banco, primeira, null, 10).mensagens;
+    await esperar(() => daPrimeira(antes).at(-1)?.texto === 'até aqui');
+    expect([obterTarefa(antes, primeira)?.coluna, obterTarefa(antes, segunda)?.coluna]).toEqual(['rodando', 'pronta']);
+    // A queda: o motor nunca termina, e o banco fecha sem o turno ser concluído.
+    antes.close();
+
+    const depois = partir(arquivo);
+    aoFim.push(() => depois.close());
+    const mensagens = daPrimeira(depois);
+    expect(mensagens.map((m) => [m.papel, m.estado, m.tarefaId])).toEqual([
+      ['usuario', 'completa', primeira],
+      ['bot', 'parada', primeira],
+      ['usuario', 'completa', primeira],
+      ['bot', 'falhou', primeira],
+    ]);
+    expect(mensagens[3]?.texto).toBe('até aqui');
+    // A tentativa conta como falha, e a conversa com o modelo é a de antes dela: o que o turno cortado devolveria se perdeu.
+    expect(obterTarefa(depois, primeira)).toMatchObject({
+      coluna: 'falhou',
+      desfecho: 'interrompida',
+      tentativas: 2,
+      sessaoMotor: 'sessao-da-primeira-tentativa',
+    });
+    const passagem = listarPassagens(depois, primeira).at(-1)!;
+    expect([passagem.de, passagem.para, passagem.causa, passagem.mensagemId]).toEqual(['rodando', 'falhou', 'partida', mensagens[3]!.id]);
+    expect(obterTarefa(depois, segunda)).toMatchObject({ coluna: 'pronta', tentativas: 0 });
+    expect(listarMensagens(depois, bot.id, null, 10).mensagens).toEqual([]);
+
+    // Na volta, a esteira nasce parada: nem a partida, nem um pedido de despacho, nem o fim de um
+    // turno de conversa põem a tarefa da fila para rodar.
+    const volta = criarMotorDirigido();
+    const novo = subir(depois, volta.motor);
+    expect(novo.esteira.estado()).toEqual({ andando: false });
+    novo.esteira.despachar();
+    expect(volta.turnos).toHaveLength(0);
+    expect(novo.turnos.iniciar(obterBot(depois, bot.id)!, 'voltou?').ok).toBe(true);
+    volta.turnos[0]!.terminar();
+    await esperar(() => !novo.turnos.ativo(bot.id));
+    expect(volta.turnos).toHaveLength(1);
+    expect(obterTarefa(depois, segunda)).toMatchObject({ coluna: 'pronta', tentativas: 0 });
+
+    // A pessoa retoma: a fila anda, e a tarefa que falhou na queda continua onde a partida a deixou.
+    novo.esteira.retomar();
+    expect(novo.esteira.estado()).toEqual({ andando: true });
+    expect(volta.turnos).toHaveLength(2);
+    expect(volta.turnos[1]!.pedido.texto).toBe('Segunda');
+    expect(novo.turnos.tarefaAtiva(bot.id)).toBe(segunda);
+    volta.turnos[1]!.terminar();
+    await esperar(() => !novo.turnos.ativo(bot.id));
+    expect(obterTarefa(depois, segunda)).toMatchObject({ coluna: 'concluida', desfecho: 'completa', tentativas: 1 });
+    expect(obterTarefa(depois, primeira)).toMatchObject({ coluna: 'falhou', desfecho: 'interrompida', tentativas: 2 });
+    expect(volta.turnos).toHaveLength(2);
+  });
+});
+
 describe('parada normal do servidor', () => {
   it('espera cada turno fechar: a resposta fica como parada, com o texto que já tinha', async () => {
     const banco = abrirBanco(':memory:');
@@ -171,6 +287,7 @@ describe('cliente do app depois de o servidor reiniciar', () => {
         banco,
         barramento,
         turnos,
+        esteira: new Esteira({ banco, turnos, barramento, raiz: pasta }),
         aprovacoes: new GestorDeAprovacoes({ banco, barramento }),
         limitador: new LimitadorDeTentativas(),
         intervaloPingMs: 50,

@@ -9,8 +9,10 @@ import { avaliarFerramenta, avaliarFerramentaDoDecisor } from './politica';
 export interface TurnoDeBot {
   botId: string;
   mensagemId: string;
-  /** Pasta de trabalho do bot, absoluta. */
+  /** Pasta de trabalho do turno, absoluta: a do bot, na conversa dele, ou a do ambiente, numa tarefa. */
   pasta: string;
+  /** A tarefa de que o turno é a tentativa. O pedido de aprovação a leva; a conversa do bot não tem. */
+  tarefaId?: string | null;
 }
 
 /** O turno de um decisor: não tem bot nem mensagem, e nada dele vai para um cartão. */
@@ -94,6 +96,7 @@ export function criarAppDoGancho(deps: { ganchos: Ganchos; aprovacoes: GestorDeA
       mensagemId: turno.mensagemId,
       ferramenta,
       resumo: veredito.resumo,
+      tarefaId: turno.tarefaId ?? null,
     });
     return c.json<RespostaDoGancho>(
       decisao === 'aprovar'

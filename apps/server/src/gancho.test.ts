@@ -5,9 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { criarAmbiente, pastaDoAmbiente } from './ambientes';
+import { GestorDeAprovacoes } from './aprovacoes';
+import { abrirBanco } from './banco';
+import { criarBot } from './bots';
 import { configuracaoGerenciada, configuracaoPorOpcao, gerenciadaInstalada, PRAZO_DO_GANCHO_S } from './configuracao-motor';
-import { executarGancho, PRAZO_DO_PEDIDO_MS } from './gancho';
+import { listarMensagensDaTarefa } from './conversa';
+import { Barramento } from './eventos';
+import { criarAppDoGancho, executarGancho, Ganchos, PRAZO_DO_PEDIDO_MS, type RespostaDoGancho } from './gancho';
 import { classificarFalha, prepararChamada } from './motor-claude-code';
+import { criarMotorDirigido, type TurnoDirigido } from './motor-dirigido';
+import { criarTarefa, moverTarefa } from './tarefas';
+import { GestorDeTurnos } from './turnos';
 
 const servidores: Server[] = [];
 afterEach(async () => {
@@ -77,6 +86,94 @@ describe('gancho executado pelo motor', () => {
   it('desiste antes de o motor cortar o gancho', () => {
     // Um gancho cortado pelo motor não bloqueia a ferramenta: o gancho precisa negar primeiro.
     expect(PRAZO_DO_PEDIDO_MS).toBeLessThan(PRAZO_DO_GANCHO_S * 1000);
+  });
+});
+
+describe('gancho de um turno de tarefa', () => {
+  it('no turno de tarefa a pasta de trabalho é a do ambiente: leitura dentro dela passa, a pasta do próprio bot fica de fora, e o pedido leva a tarefa', async () => {
+    const raiz = mkdtempSync(path.join(os.tmpdir(), 'awikabot-gancho-tarefa-'));
+    const banco = abrirBanco(':memory:');
+    try {
+      const barramento = new Barramento();
+      const ganchos = new Ganchos();
+      const aprovacoes = new GestorDeAprovacoes({ banco, barramento });
+      const gancho = criarAppDoGancho({ ganchos, aprovacoes });
+      const dirigido = criarMotorDirigido();
+      const turnos = new GestorDeTurnos({
+        banco,
+        barramento,
+        motor: dirigido.motor,
+        limite: 4,
+        pastaDosBots: raiz,
+        aprovacoes: { ganchos, aprovacoes, comando: 'gancho-de-teste', porta: 1 },
+      });
+      const perguntar = async (turno: TurnoDirigido, ferramenta: string, entrada: Record<string, unknown>): Promise<RespostaDoGancho> => {
+        const resposta = await gancho.request('/gancho', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-awika-turno': turno.pedido.gancho?.token ?? '' },
+          body: JSON.stringify({ tool_name: ferramenta, tool_input: entrada }),
+        });
+        return (await resposta.json()) as RespostaDoGancho;
+      };
+
+      const bot = criarBot(banco, { nome: 'Scout', instrucoes: '', modelo: null });
+      const ambienteId = criarAmbiente(banco, { nome: 'Site' }).id;
+      const criada = criarTarefa(banco, ambienteId, { botId: bot.id, templateId: null, titulo: 'Tarefa', descricao: '', prioridade: 1 });
+      if (!criada.ok) throw new Error('a tarefa do teste não foi criada');
+      const pronta = moverTarefa(banco, criada.tarefa.id, 'pronta');
+      if (!pronta.ok) throw new Error('a tarefa do teste não foi para Pronta');
+      const doAmbiente = pastaDoAmbiente(raiz, ambienteId);
+      const doBot = path.resolve(raiz, bot.id);
+      expect(doAmbiente).not.toBe(doBot);
+
+      // O turno da tarefa: o gestor registra no gancho a pasta do ambiente e a tarefa.
+      expect(turnos.iniciarDaTarefa({ bot, tarefa: pronta.tarefa, pasta: doAmbiente, instrucoes: '', texto: 'Tarefa' }).ok).toBe(true);
+      const daTarefa = dirigido.turnos[0]!;
+      expect(daTarefa.pedido.pasta).toBe(doAmbiente);
+      expect(await perguntar(daTarefa, 'Read', { file_path: path.join(doAmbiente, 'notas.txt') })).toMatchObject({ decisao: 'allow' });
+      const fora = 'o bot só lê arquivos da própria pasta de trabalho';
+      expect(await perguntar(daTarefa, 'Read', { file_path: path.join(doBot, 'notas.txt') })).toEqual({ decisao: 'deny', motivo: fora });
+      expect(await perguntar(daTarefa, 'Write', { file_path: path.join(doBot, 'notas.txt'), content: 'x' })).toMatchObject({ decisao: 'deny' });
+      expect(aprovacoes.pendentes()).toEqual([]);
+
+      // O que pede aprovação leva a tarefa, com o bot e a resposta do turno.
+      const resposta = listarMensagensDaTarefa(banco, pronta.tarefa.id, null, 10).mensagens[1]!;
+      const comando = perguntar(daTarefa, 'Bash', { command: 'echo tarefa' });
+      const gravacao = perguntar(daTarefa, 'Write', { file_path: path.join(doAmbiente, 'notas.txt'), content: 'x' });
+      const esperando = async (quantos: number): Promise<void> => {
+        for (let i = 0; i < 400 && aprovacoes.pendentes().length < quantos; i += 1) await new Promise((ok) => setTimeout(ok, 5));
+        expect(aprovacoes.pendentes()).toHaveLength(quantos);
+      };
+      await esperando(2);
+      for (const pendente of aprovacoes.pendentes()) {
+        expect(pendente).toMatchObject({ tarefaId: pronta.tarefa.id, botId: bot.id, mensagemId: resposta.id, estado: 'pendente' });
+      }
+      expect(aprovacoes.pendentes().map((pendente) => pendente.ferramenta).sort()).toEqual(['Bash', 'Write']);
+      // O fim do turno expira os dois, e o motor recebe "negado".
+      daTarefa.terminar();
+      expect(await comando).toMatchObject({ decisao: 'deny' });
+      expect(await gravacao).toMatchObject({ decisao: 'deny' });
+      for (let i = 0; i < 400 && turnos.ativo(bot.id); i += 1) await new Promise((ok) => setTimeout(ok, 5));
+      expect(turnos.ativo(bot.id)).toBe(false);
+
+      // Na conversa do mesmo bot, a pasta é a dele, a do ambiente fica de fora, e o pedido não tem tarefa.
+      expect(turnos.iniciar(bot, 'oi').ok).toBe(true);
+      const daConversa = dirigido.turnos[1]!;
+      expect(daConversa.pedido.pasta).toBe(doBot);
+      expect(await perguntar(daConversa, 'Read', { file_path: path.join(doBot, 'notas.txt') })).toMatchObject({ decisao: 'allow' });
+      expect(await perguntar(daConversa, 'Read', { file_path: path.join(doAmbiente, 'notas.txt') })).toEqual({ decisao: 'deny', motivo: fora });
+      const semTarefa = perguntar(daConversa, 'Bash', { command: 'echo conversa' });
+      await esperando(1);
+      expect(aprovacoes.pendentes()[0]).toMatchObject({ tarefaId: null, botId: bot.id });
+      daConversa.terminar();
+      expect(await semTarefa).toMatchObject({ decisao: 'deny' });
+      for (let i = 0; i < 400 && turnos.ativo(bot.id); i += 1) await new Promise((ok) => setTimeout(ok, 5));
+      // O token de um turno que terminou não vale mais.
+      expect(await perguntar(daTarefa, 'Read', { file_path: path.join(doAmbiente, 'notas.txt') })).toEqual({ decisao: 'deny', motivo: 'turno desconhecido' });
+    } finally {
+      banco.close();
+      rmSync(raiz, { recursive: true, force: true });
+    }
   });
 });
 

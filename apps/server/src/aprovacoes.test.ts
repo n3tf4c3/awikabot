@@ -20,6 +20,7 @@ import { criarApp } from './app';
 import { expirarPendentesNaPartida, GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco } from './banco';
 import { criarCodigo, LimitadorDeTentativas } from './dispositivos';
+import { Esteira } from './esteira';
 import { Barramento } from './eventos';
 import { subirEscada } from './decisao';
 import { criarAppDoGancho, Ganchos } from './gancho';
@@ -50,6 +51,7 @@ async function montar(opcoes: { esperaMs?: number } = {}) {
   servidores.push(servidorDoGancho);
   const portaDoGancho = (servidorDoGancho.address() as AddressInfo).port;
 
+  let esteira: Esteira | null = null;
   const turnos = new GestorDeTurnos({
     banco,
     barramento,
@@ -57,8 +59,10 @@ async function montar(opcoes: { esperaMs?: number } = {}) {
     limite: 4,
     pastaDosBots: pastaTemporaria,
     aprovacoes: { ganchos, aprovacoes, comando: 'o motor simulado não executa o gancho', porta: portaDoGancho },
+    aoLiberar: () => esteira?.despachar(),
   });
-  const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, aprovacoes, limitador: new LimitadorDeTentativas() });
+  esteira = new Esteira({ banco, turnos, barramento, raiz: pastaTemporaria });
+  const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, aprovacoes, limitador: new LimitadorDeTentativas() });
 
   const eventos: Evento[] = [];
   barramento.assinar(undefined, (item) => eventos.push(item.evento));

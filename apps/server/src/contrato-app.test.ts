@@ -7,12 +7,12 @@ import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { serve } from '@hono/node-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Aprovacao, Evento } from '@awikabot/core';
+import { EsquemaAmbiente, EsquemaEsteira, EsquemaListaMensagens, EsquemaTarefa, type Aprovacao, type Evento } from '@awikabot/core';
 import { criarApi, type Api, type Buscar } from '../../mobile/src/lib/api';
 import { aprovacoesDoBot, ehAprovacao, intercalarAprovacoes, situacaoDoBot } from '../../mobile/src/lib/aprovacoes';
 import { prepararAviso, type Permissao, type RecursosDoAviso } from '../../mobile/src/lib/aviso-push';
 import { motoresParaCriar, opcoesDeModelo } from '../../mobile/src/lib/catalogo';
-import { mensagensVisiveis } from '../../mobile/src/lib/conversa';
+import { mensagensVisiveis, precisaRecarregar } from '../../mobile/src/lib/conversa';
 import { criarArmazemDados } from '../../mobile/src/lib/dados';
 import { CODIGOS_DO_APP, ErroApi, mensagemDeErro, temCodigo } from '../../mobile/src/lib/erros';
 import { iniciarFluxoEventos, type BuscarFluxo, type FluxoEventos } from '../../mobile/src/lib/fluxo-eventos';
@@ -27,6 +27,7 @@ import { AvisoPush, type MensagemDeAviso } from './aviso';
 import { abrirBanco } from './banco';
 import { CATALOGO } from './catalogo';
 import { criarCodigo, enderecosDeAviso, LimitadorDeTentativas } from './dispositivos';
+import { Esteira } from './esteira';
 import { Barramento } from './eventos';
 import { criarAppDoGancho, Ganchos } from './gancho';
 import { comAcesso } from './motor';
@@ -49,15 +50,20 @@ const acessos = new AcessosDosMotores({
   ambientes: Object.fromEntries(CATALOGO.motores.map((motor) => [motor.id, { HOME: casa, CODEX_HOME: path.join(casa, 'codex') }])),
   codex: { binario: process.execPath },
 });
+// Como em produção: o gestor chama a esteira quando um turno termina, e ela nasce logo depois dele.
+const fila: { esteira: Esteira | null } = { esteira: null };
 const turnos = new GestorDeTurnos({
   banco,
   barramento,
   motor: comAcesso(criarMotorSimulado({ atrasoMs: 10 }), (motor, acesso) => acessos.ajusteDoTurno(motor, acesso)),
   limite: 4,
   pastaDosBots: pasta,
+  aoLiberar: () => fila.esteira?.despachar(),
   aprovacoes: { ganchos, aprovacoes, comando: 'o motor simulado não executa o gancho', porta: (servidorDoGancho.address() as AddressInfo).port },
 });
-const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, aprovacoes, limitador: new LimitadorDeTentativas(), acessos, intervaloPingMs: 50 });
+const esteira = new Esteira({ banco, turnos, barramento, raiz: pasta });
+fila.esteira = esteira;
+const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, aprovacoes, limitador: new LimitadorDeTentativas(), acessos, intervaloPingMs: 50 });
 
 const buscar: Buscar = (url, pedido) => fetch(url, pedido);
 const buscarFluxo: BuscarFluxo = (url, pedido) => fetch(url, pedido) as unknown as ReturnType<BuscarFluxo>;
@@ -327,6 +333,7 @@ describe('cliente do app contra o servidor', () => {
       estado: 'pendente',
       criadaEm: 1,
       resolvidaEm: null,
+      tarefaId: null,
     });
     const paraEsteAparelho = () => recebidas.filter((mensagem) => mensagem.to === endereco).length;
 
@@ -383,6 +390,121 @@ describe('cliente do app contra o servidor', () => {
     expect((await api.editarBot(bot.id, deVolta)).acesso).toBeNull();
     // A resposta do turno e a chave nunca aparecem em evento nenhum.
     expect(JSON.stringify(eventos)).not.toContain('chave-de-teste-0001');
+  });
+
+  it('uma tarefa da esteira, vista pelo app que ainda não tem quadro', async () => {
+    const botId = (await api.listarBots()).bots[0]!.id;
+    // O app não tem rota de ambiente nem de tarefa: quem as cria aqui é outro cliente, com o mesmo token.
+    const direto = async (metodo: string, caminho: string, corpo?: unknown): Promise<{ status: number; corpo: unknown }> => {
+      const resposta = await fetch(`${base}${caminho}`, {
+        method: metodo,
+        headers: { authorization: `Bearer ${sessao!.token}`, 'content-type': 'application/json' },
+        ...(corpo === undefined ? {} : { body: JSON.stringify(corpo) }),
+      });
+      return { status: resposta.status, corpo: resposta.status === 204 ? null : await resposta.json() };
+    };
+    const criarTarefa = async (ambienteId: string, entrada: { titulo: string; descricao?: string }) => {
+      const criada = await direto('POST', `/v1/ambientes/${ambienteId}/tarefas`, { botId, ...entrada });
+      expect(criada.status).toBe(201);
+      return EsquemaTarefa.parse(criada.corpo);
+    };
+    const lerTarefa = async (id: string) => EsquemaTarefa.parse((await direto('GET', `/v1/tarefas/${id}`)).corpo);
+
+    // Um app aberto na conversa do bot: a lista de bots, os pendentes e a página da conversa, e daí
+    // em diante só o que o fluxo de eventos traz.
+    const armazem = criarArmazemDados();
+    const operacoes = criarOperacoes(api, armazem);
+    await Promise.all([operacoes.carregarBots(), operacoes.carregarAprovacoes(), operacoes.carregarConversa(botId)]);
+    let lidos = eventos.length;
+    const inicio = lidos;
+    const receber = () => {
+      for (; lidos < eventos.length; lidos += 1) armazem.despachar({ tipo: 'evento', evento: eventos[lidos]! });
+    };
+    const desde = <T extends Evento['tipo']>(tipo: T) =>
+      eventos.slice(inicio).filter((e): e is Extract<Evento, { tipo: T }> => e.tipo === tipo);
+    const botNoApp = () => armazem.estado().bots!.find((bot) => bot.id === botId)!;
+    const conversaAntes = armazem.estado().conversas[botId]!;
+    const paginaAntes = await api.listarMensagens(botId);
+    expect(botNoApp().turnoAtivo).toBe(false);
+
+    const ambiente = await direto('POST', '/v1/ambientes', { nome: 'Convivência' });
+    expect(ambiente.status).toBe(201);
+    const ambienteId = EsquemaAmbiente.parse(ambiente.corpo).id;
+    const tarefa = await criarTarefa(ambienteId, { titulo: '!comando echo esteira' });
+    const movida = await direto('POST', `/v1/tarefas/${tarefa.id}/mover`, { para: 'pronta' });
+    expect(EsquemaTarefa.parse(movida.corpo).coluna).toBe('rodando');
+
+    // O turno da tarefa para no pedido de aprovação. O app sabe que o bot está ocupado pelo `bot_salvo`.
+    await esperar(() => desde('aprovacao_pedida').length === 1);
+    receber();
+    expect(botNoApp()).toMatchObject({ turnoAtivo: true, tarefaAtiva: tarefa.id });
+    expect(desde('turno_iniciado')).toEqual([]);
+    expect(desde('tarefa_turno_iniciado')).toMatchObject([{ tarefaId: tarefa.id, botId }]);
+    // Os eventos da tarefa não mexem na conversa aberta do bot: é o mesmo estado de antes.
+    expect(armazem.estado().conversas[botId]).toBe(conversaAntes);
+
+    // O pedido da tarefa chega pelo evento, está na lista de pendentes e vira cartão no fim da conversa do bot.
+    const pedido = desde('aprovacao_pedida')[0]!.aprovacao;
+    expect(pedido).toMatchObject({ botId, tarefaId: tarefa.id, ferramenta: 'Bash', resumo: 'echo esteira', estado: 'pendente' });
+    expect((await api.listarAprovacoes()).aprovacoes).toEqual([pedido]);
+    const pendentes = aprovacoesDoBot(armazem.estado().aprovacoes, botId).filter((a) => a.estado === 'pendente');
+    expect(pendentes).toEqual([pedido]);
+    expect(situacaoDoBot(botNoApp(), armazem.estado().aprovacoes)).toBe('aguardando_aprovacao');
+    const comCartao = intercalarAprovacoes(mensagensVisiveis(armazem.estado().conversas[botId]!), aprovacoesDoBot(armazem.estado().aprovacoes, botId));
+    // A lista vai da mais nova para a mais antiga: o primeiro item é o fim da conversa.
+    expect(comCartao[0]).toEqual(pedido);
+    expect(comCartao.filter((item) => ehAprovacao(item) && item.estado === 'pendente')).toHaveLength(1);
+    // A resposta da tarefa não é mensagem da conversa do bot.
+    expect(paginaAntes.mensagens.map((m) => m.id)).not.toContain(pedido.mensagemId);
+    expect(await api.listarMensagens(botId)).toEqual(paginaAntes);
+
+    // A decisão vai pelo caminho de sempre, e a tarefa segue até o fim.
+    await expect(operacoes.decidirAprovacao(pedido.id, 'aprovar')).resolves.toBe('decidida');
+    await esperar(() => desde('tarefa_turno_terminado').length === 1 && desde('bot_salvo').some((e) => e.bot.id === botId && !e.bot.turnoAtivo));
+    receber();
+    expect(desde('tarefa_turno_terminado')[0]).toMatchObject({ tarefaId: tarefa.id, mensagem: { id: pedido.mensagemId, estado: 'completa', texto: 'Comando permitido: echo esteira' } });
+    expect(await lerTarefa(tarefa.id)).toMatchObject({ coluna: 'concluida', desfecho: 'completa' });
+    expect(botNoApp()).toMatchObject({ turnoAtivo: false, tarefaAtiva: null });
+    expect(situacaoDoBot(botNoApp(), armazem.estado().aprovacoes)).toBeNull();
+    expect(desde('turno_terminado')).toEqual([]);
+    // Resolvido, o cartão some da conversa do bot sem deixar linha: a mensagem dele não está ali.
+    expect(armazem.estado().conversas[botId]).toBe(conversaAntes);
+    expect(precisaRecarregar(armazem.estado().conversas[botId]!)).toBe(false);
+    const semCartao = intercalarAprovacoes(mensagensVisiveis(armazem.estado().conversas[botId]!), aprovacoesDoBot(armazem.estado().aprovacoes, botId));
+    expect(semCartao.some((item) => ehAprovacao(item) && item.id === pedido.id)).toBe(false);
+    // A página da conversa continua sem as mensagens e sem o pedido da tarefa.
+    const paginaDepois = await api.listarMensagens(botId);
+    expect(paginaDepois).toEqual(paginaAntes);
+    expect((paginaDepois.aprovacoes ?? []).map((a) => a.id)).not.toContain(pedido.id);
+    // As duas mensagens da tentativa estão na página da tarefa.
+    const daTarefa = EsquemaListaMensagens.parse((await direto('GET', `/v1/tarefas/${tarefa.id}/mensagens`)).corpo);
+    expect(daTarefa.mensagens.map((m) => [m.papel, m.tarefaId])).toEqual([
+      ['usuario', tarefa.id],
+      ['bot', tarefa.id],
+    ]);
+
+    // Uma segunda tarefa, longa: o "Parar" do app de hoje, que é o do bot, para a tarefa.
+    const longa = await criarTarefa(ambienteId, { titulo: 'Tarefa longa', descricao: Array.from({ length: 200 }, (_, i) => `p${i}`).join(' ') });
+    await direto('POST', `/v1/tarefas/${longa.id}/mover`, { para: 'pronta' });
+    await esperar(() => desde('tarefa_texto').some((e) => e.tarefaId === longa.id));
+    receber();
+    expect(botNoApp()).toMatchObject({ turnoAtivo: true, tarefaAtiva: longa.id });
+    // Com o bot ocupado pela tarefa, a mensagem da conversa é recusada como num turno em andamento.
+    await expect(operacoes.enviar(botId, 'oi')).rejects.toSatisfy((erro) => temCodigo(erro, 'turno_em_andamento'));
+    await operacoes.parar(botId);
+    await esperar(() => desde('tarefa_turno_terminado').length === 2 && !turnos.ativo(botId));
+    receber();
+    expect(desde('tarefa_turno_terminado')[1]).toMatchObject({ tarefaId: longa.id, mensagem: { estado: 'parada' } });
+    expect(await lerTarefa(longa.id)).toMatchObject({ coluna: 'falhou', desfecho: 'parada' });
+    await esperar(() => {
+      receber();
+      return !botNoApp().turnoAtivo;
+    });
+    expect(armazem.estado().conversas[botId]).toBe(conversaAntes);
+    expect(await api.listarMensagens(botId)).toEqual(paginaAntes);
+    // Nada da esteira fica pendente para os casos seguintes.
+    expect((await api.listarAprovacoes()).aprovacoes).toEqual([]);
+    expect(EsquemaEsteira.parse((await direto('GET', '/v1/esteira')).corpo)).toEqual({ andando: true });
   });
 
   it('desparear revoga o token: a API e o fluxo passam a ser recusados', async () => {

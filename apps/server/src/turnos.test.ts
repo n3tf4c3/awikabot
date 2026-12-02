@@ -6,12 +6,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco, type Banco } from './banco';
+import { criarAmbiente } from './ambientes';
 import { criarBot, obterBot } from './bots';
-import { listarMensagens } from './conversa';
+import { listarMensagens, listarMensagensDaTarefa } from './conversa';
 import { Barramento } from './eventos';
 import { Ganchos } from './gancho';
 import type { Motor, ResultadoMotor } from './motor';
 import { criarMotorSimulado } from './motor-simulado';
+import { criarTarefa, moverTarefa, obterTarefa } from './tarefas';
 import { GestorDeTurnos } from './turnos';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-turnos-'));
@@ -102,6 +104,102 @@ describe('texto de uma resposta em andamento', () => {
     expect(depois).toBe(antes);
     emCurso[0]!.terminar('uma vez só');
     await esperar(() => !turnos.ativo(bot.id));
+  });
+
+  it('o texto de uma tarefa em andamento vai para o banco no intervalo', async () => {
+    const banco = novoBanco();
+    const { motor, turnos: emCurso } = criarMotorDirigido();
+    const turnos = new GestorDeTurnos({ banco, barramento: new Barramento(), motor, limite: 4, pastaDosBots: pasta, intervaloGravacaoMs: 20 });
+    const bot = criarBot(banco, { nome: 'Scout', instrucoes: '', modelo: null });
+    const criada = criarTarefa(banco, criarAmbiente(banco, { nome: 'Site' }).id, {
+      botId: bot.id,
+      templateId: null,
+      titulo: 'Tarefa',
+      descricao: '',
+      prioridade: 1,
+    });
+    if (!criada.ok) throw new Error('a tarefa do teste não foi criada');
+    const pronta = moverTarefa(banco, criada.tarefa.id, 'pronta');
+    if (!pronta.ok) throw new Error('a tarefa do teste não foi para Pronta');
+    const daTarefa = () => listarMensagensDaTarefa(banco, pronta.tarefa.id, null, 10).mensagens;
+
+    const inicio = turnos.iniciarDaTarefa({ bot, tarefa: pronta.tarefa, pasta: path.join(pasta, 'ambiente'), instrucoes: '', texto: 'Tarefa' });
+    expect(inicio.ok).toBe(true);
+    expect(turnos.tarefaAtiva(bot.id)).toBe(pronta.tarefa.id);
+
+    emCurso[0]!.falar('primeira parte');
+    // O motor se cala: como na conversa, nenhum trecho novo vem empurrar a gravação.
+    await esperar(() => daTarefa()[1]?.texto === 'primeira parte');
+    expect(daTarefa()[1]).toMatchObject({ estado: 'em_andamento', tarefaId: pronta.tarefa.id, botId: bot.id });
+    expect(obterTarefa(banco, pronta.tarefa.id)?.coluna).toBe('rodando');
+    emCurso[0]!.falar(', e a segunda');
+    await esperar(() => daTarefa()[1]?.texto === 'primeira parte, e a segunda');
+    // Nada disso entra na conversa do bot.
+    expect(mensagensDe(banco, bot.id)).toEqual([]);
+
+    emCurso[0]!.terminar('primeira parte, e a segunda. Fim.');
+    await esperar(() => !turnos.ativo(bot.id));
+    expect(daTarefa()[1]).toMatchObject({ texto: 'primeira parte, e a segunda. Fim.', estado: 'completa' });
+    expect(obterTarefa(banco, pronta.tarefa.id)).toMatchObject({ coluna: 'concluida', desfecho: 'completa' });
+    expect(turnos.tarefaAtiva(bot.id)).toBeNull();
+  });
+});
+
+describe('começo de uma tarefa', () => {
+  it('é recusado com o bot ocupado, o ambiente ocupado, o limite cheio e o servidor saindo, nesta ordem, e a tarefa recusada fica em Pronta', async () => {
+    const banco = novoBanco();
+    const { motor, turnos: emCurso } = criarMotorDirigido();
+    const turnos = new GestorDeTurnos({ banco, barramento: new Barramento(), motor, limite: 2, pastaDosBots: pasta });
+    const [a, b, c] = ['A', 'B', 'C'].map((nome) => criarBot(banco, { nome, instrucoes: '', modelo: null }));
+    const [x, y] = ['X', 'Y'].map((nome) => criarAmbiente(banco, { nome }).id);
+    const pronta = (botId: string, ambienteId: string) => {
+      const criada = criarTarefa(banco, ambienteId, { botId, templateId: null, titulo: 'Tarefa', descricao: '', prioridade: 1 });
+      if (!criada.ok) throw new Error('a tarefa do teste não foi criada');
+      const movida = moverTarefa(banco, criada.tarefa.id, 'pronta');
+      if (!movida.ok) throw new Error('a tarefa do teste não foi para Pronta');
+      return movida.tarefa;
+    };
+    const comecar = (bot: typeof a, tarefa: ReturnType<typeof pronta>) => {
+      const inicio = turnos.iniciarDaTarefa({ bot: bot!, tarefa, pasta: path.join(pasta, tarefa.ambienteId), instrucoes: '', texto: 'Tarefa' });
+      return inicio.ok ? 'começou' : inicio.motivo;
+    };
+    const rodando = pronta(a!.id, x!);
+    const doBotOcupado = pronta(a!.id, y!);
+    const doAmbienteOcupado = pronta(b!.id, x!);
+    const semVaga = pronta(c!.id, y!);
+    const doAmbienteOcupadoSemVaga = pronta(c!.id, x!);
+
+    expect(comecar(a, rodando)).toBe('começou');
+    expect(turnos.ambienteOcupado(x!)).toBe(true);
+    expect(turnos.ambienteOcupado(y!)).toBe(false);
+    // O bot roda uma coisa por vez, mesmo em outro ambiente.
+    expect(comecar(a, doBotOcupado)).toBe('turno_em_andamento');
+    // A pasta do ambiente é de um turno por vez, mesmo com outro bot livre e com vaga no limite.
+    expect(comecar(b, doAmbienteOcupado)).toBe('ambiente_ocupado');
+    // O turno de conversa ocupa a outra vaga.
+    expect(turnos.iniciar(b!, 'oi').ok).toBe(true);
+    expect(comecar(c, semVaga)).toBe('limite_de_turnos');
+    // Com mais de um motivo, vale o primeiro: o bot, depois o ambiente, depois a vaga.
+    expect(comecar(b, doAmbienteOcupado)).toBe('turno_em_andamento');
+    expect(comecar(c, doAmbienteOcupadoSemVaga)).toBe('ambiente_ocupado');
+
+    // Nenhuma recusa gravou nada: as tarefas continuam na fila, sem tentativa nem mensagem.
+    for (const tarefa of [doBotOcupado, doAmbienteOcupado, semVaga, doAmbienteOcupadoSemVaga]) {
+      expect(obterTarefa(banco, tarefa.id)).toMatchObject({ coluna: 'pronta', tentativas: 0 });
+      expect(listarMensagensDaTarefa(banco, tarefa.id, null, 10).mensagens).toEqual([]);
+    }
+    expect(emCurso).toHaveLength(2);
+
+    // Quando a tarefa termina, o ambiente e a vaga abrem.
+    emCurso[0]!.terminar('feito');
+    await esperar(() => !turnos.ativo(a!.id));
+    expect(turnos.ambienteOcupado(x!)).toBe(false);
+    expect(comecar(c, doAmbienteOcupadoSemVaga)).toBe('começou');
+
+    // Com o servidor saindo, nada começa, qualquer que seja o resto.
+    await turnos.pararTodos();
+    expect(comecar(a, doBotOcupado)).toBe('servidor_encerrando');
+    expect(obterTarefa(banco, doBotOcupado.id)).toMatchObject({ coluna: 'pronta', tentativas: 0 });
   });
 });
 

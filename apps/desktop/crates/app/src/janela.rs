@@ -140,6 +140,8 @@ fn etiqueta_do_aviso(aprovacao_id: &str) -> String {
     format!("{ETIQUETA_DE_APROVACAO}{aprovacao_id}")
 }
 
+// O sinal leva um evento do contrato, e cada um sai da fila na hora em que chega: ver `Sinal`.
+#[allow(clippy::large_enum_variant)]
 enum DoFluxo {
     Sinal(Sinal),
     Fim(FimDoFluxo),
@@ -1655,8 +1657,19 @@ impl Janela {
                     Evento::AprovacaoPedida { aprovacao } | Evento::AprovacaoResolvida { aprovacao } => {
                         sessao.aprovacoes.aplicar_evento(aprovacao.clone());
                     }
-                    // O desktop ainda não tem tela de templates: o evento chega e não muda nada.
-                    Evento::Texto { .. } | Evento::Ressincronizar | Evento::TemplateSalvo { .. } | Evento::TemplateApagado { .. } => {}
+                    // O desktop ainda não tem tela de templates nem quadro de tarefas: o evento chega e
+                    // não muda nada.
+                    Evento::Texto { .. }
+                    | Evento::Ressincronizar
+                    | Evento::TemplateSalvo { .. }
+                    | Evento::TemplateApagado { .. }
+                    | Evento::AmbienteSalvo { .. }
+                    | Evento::AmbienteApagado { .. }
+                    | Evento::TarefaSalva { .. }
+                    | Evento::TarefaTurnoIniciado { .. }
+                    | Evento::TarefaTexto { .. }
+                    | Evento::TarefaTurnoTerminado { .. }
+                    | Evento::EsteiraMudou { .. } => {}
                 }
                 let recarregar = match sessao.selecionado.clone() {
                     Some(bot_id) => (sessao.conversa.aplicar(&bot_id, &evento) == Efeito::Recarregar).then_some(bot_id),
@@ -1828,7 +1841,18 @@ fn do_bot(evento: &Evento) -> Option<&str> {
         Evento::BotSalvo { bot } => Some(&bot.id),
         Evento::TurnoIniciado { bot_id, .. } | Evento::Texto { bot_id, .. } | Evento::TurnoTerminado { bot_id, .. } => Some(bot_id),
         Evento::AprovacaoPedida { aprovacao } | Evento::AprovacaoResolvida { aprovacao } => Some(&aprovacao.bot_id),
-        Evento::Ressincronizar | Evento::TemplateSalvo { .. } | Evento::TemplateApagado { .. } => None,
+        // O turno de uma tarefa não mexe na conversa do bot: quem diz que ele ficou ocupado é o
+        // `bot_salvo` que o servidor manda junto.
+        Evento::Ressincronizar
+        | Evento::TemplateSalvo { .. }
+        | Evento::TemplateApagado { .. }
+        | Evento::AmbienteSalvo { .. }
+        | Evento::AmbienteApagado { .. }
+        | Evento::TarefaSalva { .. }
+        | Evento::TarefaTurnoIniciado { .. }
+        | Evento::TarefaTexto { .. }
+        | Evento::TarefaTurnoTerminado { .. }
+        | Evento::EsteiraMudou { .. } => None,
     }
 }
 
@@ -2988,9 +3012,12 @@ mod testes {
     use std::sync::atomic::AtomicUsize;
     use std::time::{Duration, Instant};
 
-    use awikabot_cliente::contrato::{AcessoDoMotorAssinatura, BotEdicao, BotEntrada, ModoDeAcesso};
+    use awikabot_cliente::contrato::{
+        AcessoDoMotorAssinatura, Ambiente, AmbienteEntrada, BotEdicao, BotEntrada, ColunaDaTarefa, ModoDeAcesso, MovimentoDaTarefa,
+        MovimentoDaTarefaPara, Tarefa, TarefaEntrada,
+    };
     use awikabot_cliente::despareamento::Revogacao;
-    use awikabot_cliente::servidor_de_teste::{RespostaFalsa, ServidorDeTeste, ServidorFalso};
+    use awikabot_cliente::servidor_de_teste::{RespostaFalsa, ServidorDeTeste, ServidorFalso, enviar_direto, obter_direto};
     use awikabot_cliente::sessao::CofreEmMemoria;
     use gpui::{ClipboardItem, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point};
 
@@ -3925,6 +3952,77 @@ mod testes {
             estados_dos_pedidos(janela) == [AprovacaoEstado::Negada]
                 && ultima_mensagem(janela).is_some_and(|ultima| ultima.estado != MensagemEstado::EmAndamento)
         });
+    }
+
+    /// Uma tarefa do bot, criada e posta na fila por outro cliente: o desktop ainda não tem quadro.
+    fn por_tarefa_na_fila(credencial: &Credencial, ambiente: &Ambiente, bot: &Bot, titulo: &str, descricao: Option<String>) -> Tarefa {
+        let entrada = TarefaEntrada { bot_id: bot.id.clone(), template_id: None, titulo: titulo.into(), descricao, prioridade: None };
+        let tarefa: Tarefa = enviar_direto(credencial, &format!("/v1/ambientes/{}/tarefas", ambiente.id), &entrada);
+        let movimento = MovimentoDaTarefa { para: MovimentoDaTarefaPara::Pronta };
+        let movida: Tarefa = enviar_direto(credencial, &format!("/v1/tarefas/{}/mover", tarefa.id), &movimento);
+        assert_eq!(movida.coluna, ColunaDaTarefa::Rodando, "bot e ambiente livres: a tarefa começa na hora");
+        movida
+    }
+
+    fn coluna_no_servidor(credencial: &Credencial, tarefa: &Tarefa) -> ColunaDaTarefa {
+        obter_direto::<Tarefa>(credencial, &format!("/v1/tarefas/{}", tarefa.id)).coluna
+    }
+
+    #[gpui::test]
+    fn o_cartao_do_pedido_de_uma_tarefa_aparece_na_conversa_do_bot_e_o_parar_do_bot_para_a_tarefa(cx: &mut TestAppContext) {
+        let (_servidor, guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+        let credencial = guardada.credencial();
+        assert!(na_tela(&mut cx, "enviar") && !na_tela(&mut cx, "aprovar"));
+
+        let ambiente: Ambiente = enviar_direto(&credencial, "/v1/ambientes", &AmbienteEntrada { nome: "Quadro".into() });
+        let tarefa = por_tarefa_na_fila(&credencial, &ambiente, &bot, "!comando ls -la", None);
+        esperar(&mut cx, &janela, "pedido de aprovação da tarefa", |janela| estados_dos_pedidos(janela) == [AprovacaoEstado::Pendente]);
+
+        // O bot aparece ocupado e à espera da pessoa, e o cartão do pedido da tarefa está na conversa
+        // dele, que não ganhou mensagem nenhuma: as da tarefa não são da conversa.
+        janela.read_with(&cx, |janela, _| {
+            let sessao = aberta(janela).expect("sessão");
+            assert_eq!((sessao.bots[0].turno_ativo, sessao.bots[0].tarefa_ativa.as_deref()), (true, Some(tarefa.id.as_str())));
+            assert_eq!(situacao_do_bot(&sessao.bots[0], &sessao.aprovacoes), Some(Situacao::AguardandoAprovacao));
+            assert!(sessao.conversa.mensagens.is_empty());
+            let pedido = &pedidos(janela)[0];
+            assert_eq!((pedido.bot_id.as_str(), pedido.tarefa_id.as_deref()), (bot.id.as_str(), Some(tarefa.id.as_str())));
+            assert!(pedido.resumo.contains("ls -la"), "o cartão mostra o comando: {:?}", pedido.resumo);
+        });
+        assert!(na_tela(&mut cx, "aprovar") && na_tela(&mut cx, "negar"));
+        assert!(na_tela(&mut cx, "parar") && !na_tela(&mut cx, "enviar"), "com o bot numa tarefa, o botão é o de parar");
+
+        clicar(&mut cx, "aprovar");
+        esperar(&mut cx, &janela, "pedido aprovado e bot livre", |janela| {
+            estados_dos_pedidos(janela) == [AprovacaoEstado::Aprovada] && aberta(janela).is_some_and(|sessao| !sessao.bots[0].turno_ativo)
+        });
+        // Resolvido, o pedido da tarefa não deixa cartão nem linha na conversa do bot: a mensagem dele não está ali.
+        assert!(!na_tela(&mut cx, "aprovar") && !na_tela(&mut cx, "pedido-resolvido"));
+        assert!(na_tela(&mut cx, "enviar"), "terminada a tarefa, volta o botão de enviar");
+        janela.read_with(&cx, |janela, _| {
+            let sessao = aberta(janela).expect("sessão");
+            assert_eq!(situacao_do_bot(&sessao.bots[0], &sessao.aprovacoes), None);
+            assert!(sessao.decidindo.is_empty() && sessao.conversa.mensagens.is_empty());
+            assert_eq!(sessao.aviso, None);
+        });
+        assert_eq!(coluna_no_servidor(&credencial, &tarefa), ColunaDaTarefa::Concluida);
+
+        // Uma tarefa longa: o "Parar" da conversa, que é o do bot, para a tarefa.
+        let longa = por_tarefa_na_fila(&credencial, &ambiente, &bot, "Tarefa longa", Some("palavra ".repeat(600).trim_end().into()));
+        esperar(&mut cx, &janela, "bot ocupado pela tarefa longa", |janela| {
+            aberta(janela).is_some_and(|sessao| sessao.bots[0].tarefa_ativa.as_deref() == Some(longa.id.as_str()))
+        });
+        clicar(&mut cx, "parar");
+        esperar(&mut cx, &janela, "bot livre depois de parar", |janela| {
+            aberta(janela).is_some_and(|sessao| !sessao.bots[0].turno_ativo && !sessao.parando)
+        });
+        assert!(na_tela(&mut cx, "enviar") && !na_tela(&mut cx, "parar"));
+        janela.read_with(&cx, |janela, _| {
+            let sessao = aberta(janela).expect("sessão");
+            assert!(sessao.conversa.mensagens.is_empty());
+            assert_eq!(sessao.aviso, None);
+        });
+        assert_eq!(coluna_no_servidor(&credencial, &longa), ColunaDaTarefa::Falhou);
     }
 
     #[gpui::test]

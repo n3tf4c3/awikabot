@@ -1,23 +1,38 @@
 import { describe, expect, it } from 'vitest';
 import {
   CORES_DE_BOT,
+  EsquemaAmbiente,
+  EsquemaAmbienteEdicao,
+  EsquemaAmbienteEntrada,
   EsquemaAprovacao,
   EsquemaDecisaoAprovacao,
   EsquemaBotEdicao,
   EsquemaBot,
   EsquemaBotEntrada,
   EsquemaCatalogo,
+  EsquemaColunaDaTarefa,
+  EsquemaEsteira,
   EsquemaEvento,
+  EsquemaListaAmbientes,
+  EsquemaListaPassagens,
+  EsquemaListaTarefas,
   EsquemaListaTemplates,
+  EsquemaMensagem,
+  EsquemaMovimentoDaTarefa,
+  EsquemaPassagemDaTarefa,
   EsquemaPedidoPareamento,
   EsquemaPedidoTurno,
   EsquemaInfoDoServidor,
   EsquemaSaude,
+  EsquemaTarefa,
+  EsquemaTarefaEdicao,
+  EsquemaTarefaEntrada,
   EsquemaTemplate,
   EsquemaTemplateEdicao,
   EsquemaTemplateEntrada,
   LIMITES,
   MOTOR_PADRAO,
+  PRIORIDADE_PADRAO,
   VERSAO_PROTOCOLO,
   normalizarCodigoPareamento,
 } from './index';
@@ -154,7 +169,7 @@ describe('bots', () => {
       atualizadoEm: 1,
       turnoAtivo: false,
     };
-    expect(EsquemaBot.parse(antigo)).toEqual({ ...antigo, motor: MOTOR_PADRAO, esforco: null, cor: null, acesso: null });
+    expect(EsquemaBot.parse(antigo)).toEqual({ ...antigo, motor: MOTOR_PADRAO, esforco: null, cor: null, acesso: null, tarefaAtiva: null });
   });
 
   it('aceita só as cores da lista, ou a automática', () => {
@@ -173,6 +188,13 @@ describe('bots', () => {
     const bot = { id: 'abcdefgh12345678', nome: 'Scout', instrucoes: '', modelo: null, criadoEm: 1, atualizadoEm: 1, turnoAtivo: false };
     expect(EsquemaBot.parse({ ...bot, cor: 'turquesa' }).cor).toBe('turquesa');
     expect(EsquemaBot.safeParse({ ...bot, cor: '--x' }).success).toBe(false);
+  });
+
+  it('diz qual tarefa o bot roda, e recusa o que não é id de tarefa', () => {
+    const bot = { id: 'abcdefgh12345678', nome: 'Scout', instrucoes: '', modelo: null, criadoEm: 1, atualizadoEm: 1, turnoAtivo: true };
+    expect(EsquemaBot.parse({ ...bot, tarefaAtiva: 'tarefa0000000001' }).tarefaAtiva).toBe('tarefa0000000001');
+    expect(EsquemaBot.parse({ ...bot, tarefaAtiva: null }).tarefaAtiva).toBeNull();
+    expect(EsquemaBot.safeParse({ ...bot, tarefaAtiva: 'curto' }).success).toBe(false);
   });
 
   it('recusa instruções acima do limite', () => {
@@ -225,6 +247,14 @@ describe('conversa e eventos', () => {
     expect(EsquemaEvento.safeParse({ tipo: 'texto', botId: id }).success).toBe(false);
     expect(EsquemaEvento.safeParse({ tipo: 'desconhecido' }).success).toBe(false);
   });
+
+  it('a mensagem de um servidor anterior às tarefas é da conversa do bot', () => {
+    const id = 'abcdefgh12345678';
+    const antiga = { id, botId: id, seq: 1, papel: 'bot', texto: 'oi', estado: 'completa', criadaEm: 1 };
+    expect(EsquemaMensagem.parse(antiga)).toEqual({ ...antiga, tarefaId: null });
+    expect(EsquemaMensagem.parse({ ...antiga, tarefaId: 'tarefa0000000001' }).tarefaId).toBe('tarefa0000000001');
+    expect(EsquemaMensagem.safeParse({ ...antiga, tarefaId: 'curto' }).success).toBe(false);
+  });
 });
 
 describe('aprovações', () => {
@@ -241,7 +271,10 @@ describe('aprovações', () => {
   };
 
   it('aceita um pedido pendente e os eventos que o carregam', () => {
-    expect(EsquemaAprovacao.parse(aprovacao)).toEqual(aprovacao);
+    // O pedido de um servidor anterior às tarefas não diz a tarefa: é da conversa do bot.
+    expect(EsquemaAprovacao.parse(aprovacao)).toEqual({ ...aprovacao, tarefaId: null });
+    expect(EsquemaAprovacao.parse({ ...aprovacao, tarefaId: id }).tarefaId).toBe(id);
+    expect(EsquemaAprovacao.safeParse({ ...aprovacao, tarefaId: 'curto' }).success).toBe(false);
     expect(EsquemaEvento.parse({ tipo: 'aprovacao_pedida', aprovacao }).tipo).toBe('aprovacao_pedida');
     const resolvida = { ...aprovacao, estado: 'aprovada', resolvidaEm: 2 };
     expect(EsquemaEvento.parse({ tipo: 'aprovacao_resolvida', aprovacao: resolvida }).tipo).toBe('aprovacao_resolvida');
@@ -291,5 +324,137 @@ describe('templates', () => {
       templateId: template.id,
     });
     expect(EsquemaEvento.safeParse({ tipo: 'template_apagado', templateId: 'curto' }).success).toBe(false);
+  });
+});
+
+describe('ambientes', () => {
+  const ambiente = { id: 'abcdefgh12345678', nome: 'Site', criadoEm: 1, atualizadoEm: 2 };
+
+  it('apara o nome e recusa o vazio e o que passa do limite, na criação e na edição', () => {
+    for (const esquema of [EsquemaAmbienteEntrada, EsquemaAmbienteEdicao]) {
+      expect(esquema.parse({ nome: ' Site ' })).toEqual({ nome: 'Site' });
+      expect(esquema.safeParse({ nome: '   ' }).success).toBe(false);
+      expect(esquema.safeParse({}).success).toBe(false);
+      expect(esquema.safeParse({ nome: 'n'.repeat(LIMITES.nomeAmbiente) }).success).toBe(true);
+      expect(esquema.safeParse({ nome: 'n'.repeat(LIMITES.nomeAmbiente + 1) }).success).toBe(false);
+    }
+  });
+
+  it('aceita o ambiente, a lista e os eventos que o carregam', () => {
+    expect(EsquemaAmbiente.parse(ambiente)).toEqual(ambiente);
+    expect(EsquemaListaAmbientes.parse({ ambientes: [ambiente] }).ambientes).toHaveLength(1);
+    expect(EsquemaEvento.parse({ tipo: 'ambiente_salvo', ambiente }).tipo).toBe('ambiente_salvo');
+    expect(EsquemaEvento.parse({ tipo: 'ambiente_apagado', ambienteId: ambiente.id })).toEqual({ tipo: 'ambiente_apagado', ambienteId: ambiente.id });
+    expect(EsquemaEvento.safeParse({ tipo: 'ambiente_apagado', ambienteId: 'curto' }).success).toBe(false);
+    // O ambiente não diz a pasta: ela sai do id, no servidor.
+    expect(Object.keys(EsquemaAmbiente.shape).sort()).toEqual(['atualizadoEm', 'criadoEm', 'id', 'nome']);
+  });
+});
+
+describe('tarefas', () => {
+  const id = 'abcdefgh12345678';
+  const tarefa = {
+    id,
+    ambienteId: id,
+    botId: id,
+    templateId: null,
+    titulo: 'Trocar o rodapé',
+    descricao: '',
+    prioridade: 1,
+    coluna: 'backlog',
+    desfecho: null,
+    tentativas: 0,
+    prontaEm: null,
+    arquivadaEm: null,
+    criadaEm: 1,
+    atualizadaEm: 1,
+  };
+
+  it('a entrada preenche o template, a descrição e a prioridade que não vêm', () => {
+    expect(EsquemaTarefaEntrada.parse({ botId: id, titulo: ' Trocar o rodapé ' })).toEqual({
+      botId: id,
+      templateId: null,
+      titulo: 'Trocar o rodapé',
+      descricao: '',
+      prioridade: PRIORIDADE_PADRAO,
+    });
+    expect(PRIORIDADE_PADRAO).toBeLessThanOrEqual(LIMITES.prioridadeMaxima);
+  });
+
+  it('recusa título vazio ou longo, descrição longa, prioridade fora da faixa e bot que não é id', () => {
+    const base = { botId: id, titulo: 'Tarefa' };
+    expect(EsquemaTarefaEntrada.safeParse({ ...base, titulo: '   ' }).success).toBe(false);
+    expect(EsquemaTarefaEntrada.safeParse({ ...base, titulo: 't'.repeat(LIMITES.tituloTarefa) }).success).toBe(true);
+    expect(EsquemaTarefaEntrada.safeParse({ ...base, titulo: 't'.repeat(LIMITES.tituloTarefa + 1) }).success).toBe(false);
+    expect(EsquemaTarefaEntrada.safeParse({ ...base, descricao: 'd'.repeat(LIMITES.descricaoTarefa) }).success).toBe(true);
+    expect(EsquemaTarefaEntrada.safeParse({ ...base, descricao: 'd'.repeat(LIMITES.descricaoTarefa + 1) }).success).toBe(false);
+    for (const prioridade of [-1, LIMITES.prioridadeMaxima + 1, 1.5, '1']) {
+      expect(EsquemaTarefaEntrada.safeParse({ ...base, prioridade }).success, String(prioridade)).toBe(false);
+    }
+    expect(EsquemaTarefaEntrada.parse({ ...base, prioridade: 0 }).prioridade).toBe(0);
+    expect(EsquemaTarefaEntrada.parse({ ...base, prioridade: LIMITES.prioridadeMaxima }).prioridade).toBe(LIMITES.prioridadeMaxima);
+    expect(EsquemaTarefaEntrada.safeParse({ titulo: 'Tarefa' }).success).toBe(false);
+    expect(EsquemaTarefaEntrada.safeParse({ ...base, botId: '../../etc' }).success).toBe(false);
+    expect(EsquemaTarefaEntrada.safeParse({ ...base, templateId: 'curto' }).success).toBe(false);
+  });
+
+  it('o título, a descrição e a frase da nova tentativa cabem juntos no texto de um turno', () => {
+    expect(LIMITES.tituloTarefa + LIMITES.descricaoTarefa + 1000).toBeLessThan(LIMITES.texto);
+  });
+
+  it('a edição recusa a vazia, e distingue não mexer no template de tirá-lo', () => {
+    expect(EsquemaTarefaEdicao.safeParse({}).success).toBe(false);
+    expect(EsquemaTarefaEdicao.parse({ prioridade: 3 })).toEqual({ prioridade: 3 });
+    expect(EsquemaTarefaEdicao.parse({ templateId: null })).toEqual({ templateId: null });
+    expect(EsquemaTarefaEdicao.parse({ titulo: ' Novo ' })).toEqual({ titulo: 'Novo' });
+    // A coluna, o ambiente e o desfecho não se editam: somem, e uma edição só com eles é vazia.
+    expect(EsquemaTarefaEdicao.parse({ titulo: 'Novo', coluna: 'concluida', ambienteId: id })).toEqual({ titulo: 'Novo' });
+    expect(EsquemaTarefaEdicao.safeParse({ coluna: 'concluida' }).success).toBe(false);
+  });
+
+  it('mover só aceita as duas colunas para onde a pessoa move', () => {
+    expect(EsquemaMovimentoDaTarefa.parse({ para: 'backlog' })).toEqual({ para: 'backlog' });
+    expect(EsquemaMovimentoDaTarefa.parse({ para: 'pronta' })).toEqual({ para: 'pronta' });
+    for (const para of ['rodando', 'revisao', 'falhou', 'concluida', 'arquivada', '', null]) {
+      expect(EsquemaMovimentoDaTarefa.safeParse({ para }).success, String(para)).toBe(false);
+    }
+    expect(EsquemaMovimentoDaTarefa.safeParse({}).success).toBe(false);
+  });
+
+  it('a tarefa aceita as seis colunas, a de revisão inclusive, e um desfecho que o cliente não conhece', () => {
+    expect(EsquemaTarefa.parse(tarefa)).toEqual(tarefa);
+    for (const coluna of EsquemaColunaDaTarefa.options) expect(EsquemaTarefa.parse({ ...tarefa, coluna }).coluna).toBe(coluna);
+    expect(EsquemaColunaDaTarefa.options).toEqual(['backlog', 'pronta', 'rodando', 'revisao', 'falhou', 'concluida']);
+    expect(EsquemaTarefa.safeParse({ ...tarefa, coluna: 'arquivada' }).success).toBe(false);
+    expect(EsquemaTarefa.parse({ ...tarefa, desfecho: 'desfecho_de_amanha' }).desfecho).toBe('desfecho_de_amanha');
+    for (const desfecho of ['Completa', 'com espaço', '', '1x', 'x'.repeat(41)]) {
+      expect(EsquemaTarefa.safeParse({ ...tarefa, desfecho }).success, desfecho).toBe(false);
+    }
+    expect(EsquemaListaTarefas.parse({ tarefas: [tarefa] }).tarefas).toHaveLength(1);
+    // A sessão do motor é do servidor: a tarefa do contrato não tem onde levá-la.
+    expect(Object.keys(EsquemaTarefa.shape)).not.toContain('sessaoMotor');
+  });
+
+  it('a passagem leva de onde e para onde, e a de criação não vem de coluna nenhuma', () => {
+    const passagem = { id, tarefaId: id, seq: 1, de: null, para: 'backlog', causa: 'criada', mensagemId: null, criadaEm: 1 };
+    expect(EsquemaPassagemDaTarefa.parse(passagem)).toEqual(passagem);
+    expect(EsquemaPassagemDaTarefa.parse({ ...passagem, seq: 2, de: 'pronta', para: 'rodando', causa: 'fila', mensagemId: id }).mensagemId).toBe(id);
+    expect(EsquemaPassagemDaTarefa.safeParse({ ...passagem, seq: 0 }).success).toBe(false);
+    expect(EsquemaPassagemDaTarefa.safeParse({ ...passagem, para: 'arquivada' }).success).toBe(false);
+    expect(EsquemaPassagemDaTarefa.safeParse({ ...passagem, causa: 'Com Maiúscula' }).success).toBe(false);
+    expect(EsquemaListaPassagens.parse({ passagens: [passagem] }).passagens).toHaveLength(1);
+  });
+
+  it('aceita os eventos da tarefa, do turno dela e da esteira', () => {
+    const mensagem = { id, botId: id, seq: 2, papel: 'bot', texto: 'feito', estado: 'completa', criadaEm: 1, tarefaId: id };
+    expect(EsquemaEvento.parse({ tipo: 'tarefa_salva', tarefa }).tipo).toBe('tarefa_salva');
+    expect(EsquemaEvento.parse({ tipo: 'tarefa_turno_iniciado', tarefaId: id, botId: id, mensagemId: id }).tipo).toBe('tarefa_turno_iniciado');
+    expect(EsquemaEvento.parse({ tipo: 'tarefa_texto', tarefaId: id, mensagemId: id, posicao: 0, trecho: 'oi' }).tipo).toBe('tarefa_texto');
+    expect(EsquemaEvento.safeParse({ tipo: 'tarefa_texto', tarefaId: id, mensagemId: id, posicao: -1, trecho: 'oi' }).success).toBe(false);
+    expect(EsquemaEvento.parse({ tipo: 'tarefa_turno_terminado', tarefaId: id, mensagem })).toEqual({ tipo: 'tarefa_turno_terminado', tarefaId: id, mensagem });
+    expect(EsquemaEvento.safeParse({ tipo: 'tarefa_turno_terminado', mensagem }).success).toBe(false);
+    expect(EsquemaEvento.parse({ tipo: 'esteira_mudou', andando: false })).toEqual({ tipo: 'esteira_mudou', andando: false });
+    expect(EsquemaEsteira.parse({ andando: true })).toEqual({ andando: true });
+    expect(EsquemaEsteira.safeParse({}).success).toBe(false);
   });
 });

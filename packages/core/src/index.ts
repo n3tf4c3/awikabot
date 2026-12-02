@@ -11,6 +11,13 @@ export const LIMITES = {
   nomeDispositivo: 60,
   nomeBot: 60,
   nomeTemplate: 60,
+  nomeAmbiente: 60,
+  tituloTarefa: 120,
+  /** Deixa folga para o título e a frase da nova tentativa caberem em `texto`. */
+  descricaoTarefa: 16_000,
+  prioridadeMaxima: 3,
+  /** Tarefas não arquivadas que um ambiente guarda. */
+  tarefasAtivasPorAmbiente: 200,
   instrucoes: 8000,
   modelo: 80,
   texto: 20_000,
@@ -233,7 +240,13 @@ export const EsquemaBot = z.object({
   acesso: EsquemaModoDeAcesso.nullable().default(null),
   criadoEm: Instante,
   atualizadoEm: Instante,
+  /** O bot está ocupado: responde na conversa ou roda uma tarefa. */
   turnoAtivo: z.boolean(),
+  /**
+   * A tarefa que o bot está rodando; `null` se o turno ativo, havendo um, é da conversa. Um servidor
+   * anterior a este campo não o manda.
+   */
+  tarefaAtiva: Id.nullable().default(null),
 });
 export type Bot = z.infer<typeof EsquemaBot>;
 
@@ -286,6 +299,8 @@ export const EsquemaMensagem = z.object({
   texto: z.string(),
   estado: z.enum(['completa', 'em_andamento', 'parada', 'falhou']),
   criadaEm: Instante,
+  /** `null` na conversa do bot. Um servidor anterior a este campo não o manda. */
+  tarefaId: Id.nullable().default(null),
 });
 export type Mensagem = z.infer<typeof EsquemaMensagem>;
 
@@ -319,6 +334,8 @@ export const EsquemaAprovacao = z.object({
   estado: z.enum(['pendente', 'aprovada', 'negada', 'expirada']),
   criadaEm: Instante,
   resolvidaEm: Instante.nullable(),
+  /** A tarefa em cujo turno o pedido surgiu; `null` na conversa do bot. */
+  tarefaId: Id.nullable().default(null),
 });
 export type Aprovacao = z.infer<typeof EsquemaAprovacao>;
 
@@ -342,6 +359,121 @@ export type ListaMensagens = z.infer<typeof EsquemaListaMensagens>;
 /** Corpo de `POST /v1/aprovacoes/:id`. */
 export const EsquemaDecisaoAprovacao = z.object({ decisao: z.enum(['aprovar', 'negar']) });
 export type DecisaoAprovacao = z.infer<typeof EsquemaDecisaoAprovacao>;
+
+// --- Ambientes --------------------------------------------------------------
+
+const NomeAmbiente = z.string().trim().min(1).max(LIMITES.nomeAmbiente);
+
+/**
+ * Um ambiente é uma pasta de trabalho no servidor e as tarefas que rodam nela, uma por vez. A pasta
+ * sai do id, que o servidor gera: o nome é só o que a pessoa lê.
+ */
+export const EsquemaAmbienteEntrada = z.object({ nome: NomeAmbiente });
+export type AmbienteEntrada = z.infer<typeof EsquemaAmbienteEntrada>;
+
+export const EsquemaAmbienteEdicao = z.object({ nome: NomeAmbiente });
+export type AmbienteEdicao = z.infer<typeof EsquemaAmbienteEdicao>;
+
+export const EsquemaAmbiente = z.object({
+  id: Id,
+  nome: NomeAmbiente,
+  criadoEm: Instante,
+  atualizadoEm: Instante,
+});
+export type Ambiente = z.infer<typeof EsquemaAmbiente>;
+
+/** Resposta de `GET /v1/ambientes`, do mais antigo para o mais novo. */
+export const EsquemaListaAmbientes = z.object({ ambientes: z.array(EsquemaAmbiente) });
+export type ListaAmbientes = z.infer<typeof EsquemaListaAmbientes>;
+
+// --- Tarefas ----------------------------------------------------------------
+
+/** `revisao` é da etapa de revisão: já está aqui para o cliente de hoje ler a tarefa de amanhã. */
+export const EsquemaColunaDaTarefa = z.enum(['backlog', 'pronta', 'rodando', 'revisao', 'falhou', 'concluida']);
+export type ColunaDaTarefa = z.infer<typeof EsquemaColunaDaTarefa>;
+
+/** Texto, não enum: um desfecho ou uma causa novos no servidor não invalidam a tarefa num cliente antigo. */
+const Rotulo = z.string().regex(/^[a-z][a-z_]{0,39}$/);
+
+const TituloTarefa = z.string().trim().min(1).max(LIMITES.tituloTarefa);
+const DescricaoTarefa = z.string().max(LIMITES.descricaoTarefa);
+/** De 0 a `LIMITES.prioridadeMaxima`; a maior roda primeiro. */
+const Prioridade = z.number().int().min(0).max(LIMITES.prioridadeMaxima);
+export const PRIORIDADE_PADRAO = 1;
+
+/** Corpo de `POST /v1/ambientes/:id/tarefas`. A tarefa nasce no Backlog. */
+export const EsquemaTarefaEntrada = z.object({
+  botId: Id,
+  /** O papel do bot nesta tarefa; `null` roda só com as instruções do bot. */
+  templateId: Id.nullable().default(null),
+  titulo: TituloTarefa,
+  descricao: DescricaoTarefa.default(''),
+  prioridade: Prioridade.default(PRIORIDADE_PADRAO),
+});
+export type TarefaEntrada = z.infer<typeof EsquemaTarefaEntrada>;
+
+export const EsquemaTarefaEdicao = z
+  .object({
+    titulo: TituloTarefa.optional(),
+    descricao: DescricaoTarefa.optional(),
+    prioridade: Prioridade.optional(),
+    /** Só antes da primeira tentativa. */
+    botId: Id.optional(),
+    templateId: Id.nullable().optional(),
+  })
+  .refine((edicao) => Object.values(edicao).some((valor) => valor !== undefined), { message: 'edição vazia' });
+export type TarefaEdicao = z.infer<typeof EsquemaTarefaEdicao>;
+
+export const EsquemaTarefa = z.object({
+  id: Id,
+  ambienteId: Id,
+  botId: Id,
+  templateId: Id.nullable(),
+  titulo: TituloTarefa,
+  descricao: DescricaoTarefa,
+  prioridade: Prioridade,
+  coluna: EsquemaColunaDaTarefa,
+  /** Como terminou a última tentativa; `null` antes da primeira e enquanto roda. */
+  desfecho: Rotulo.nullable(),
+  tentativas: z.number().int().nonnegative(),
+  /** Quando entrou em Pronta pela última vez: é o desempate da fila. */
+  prontaEm: Instante.nullable(),
+  arquivadaEm: Instante.nullable(),
+  criadaEm: Instante,
+  atualizadaEm: Instante,
+});
+export type Tarefa = z.infer<typeof EsquemaTarefa>;
+
+/** Resposta de `GET /v1/ambientes/:id/tarefas`, da mais antiga para a mais nova. */
+export const EsquemaListaTarefas = z.object({ tarefas: z.array(EsquemaTarefa) });
+export type ListaTarefas = z.infer<typeof EsquemaListaTarefas>;
+
+/** Corpo de `POST /v1/tarefas/:id/mover`: as duas colunas para onde a pessoa move. */
+export const EsquemaMovimentoDaTarefa = z.object({ para: z.enum(['backlog', 'pronta']) });
+export type MovimentoDaTarefa = z.infer<typeof EsquemaMovimentoDaTarefa>;
+
+export const EsquemaPassagemDaTarefa = z.object({
+  id: Id,
+  tarefaId: Id,
+  /** Ordem dentro da tarefa, a partir de 1. */
+  seq: z.number().int().positive(),
+  /** `null` na passagem que cria a tarefa. */
+  de: EsquemaColunaDaTarefa.nullable(),
+  para: EsquemaColunaDaTarefa,
+  causa: Rotulo,
+  /** A resposta da tentativa, nas passagens que entram ou saem de `rodando`. */
+  mensagemId: Id.nullable(),
+  criadaEm: Instante,
+});
+export type PassagemDaTarefa = z.infer<typeof EsquemaPassagemDaTarefa>;
+
+/** Resposta de `GET /v1/tarefas/:id/passagens`, em ordem crescente de `seq`. */
+export const EsquemaListaPassagens = z.object({ passagens: z.array(EsquemaPassagemDaTarefa) });
+export type ListaPassagens = z.infer<typeof EsquemaListaPassagens>;
+
+/** Resposta de `GET /v1/esteira`. Parada, nenhuma tarefa em Pronta começa. */
+export const EsquemaEsteira = z.object({ andando: z.boolean() });
+export type Esteira = z.infer<typeof EsquemaEsteira>;
 
 // --- Eventos (GET /v1/eventos, text/event-stream) ---------------------------
 
@@ -371,6 +503,22 @@ export const EsquemaEvento = z.discriminatedUnion('tipo', [
   z.object({ tipo: z.literal('aprovacao_resolvida'), aprovacao: EsquemaAprovacao }),
   z.object({ tipo: z.literal('template_salvo'), template: EsquemaTemplate }),
   z.object({ tipo: z.literal('template_apagado'), templateId: Id }),
+  z.object({ tipo: z.literal('ambiente_salvo'), ambiente: EsquemaAmbiente }),
+  z.object({ tipo: z.literal('ambiente_apagado'), ambienteId: Id }),
+  /** Criação, edição, movimento, arquivamento, despacho e fim de turno de uma tarefa. */
+  z.object({ tipo: z.literal('tarefa_salva'), tarefa: EsquemaTarefa }),
+  // O turno de uma tarefa tem eventos próprios: com os da conversa, um cliente sem quadro poria a
+  // resposta da tarefa na conversa do bot.
+  z.object({ tipo: z.literal('tarefa_turno_iniciado'), tarefaId: Id, botId: Id, mensagemId: Id }),
+  z.object({
+    tipo: z.literal('tarefa_texto'),
+    tarefaId: Id,
+    mensagemId: Id,
+    posicao: z.number().int().nonnegative(),
+    trecho: z.string(),
+  }),
+  z.object({ tipo: z.literal('tarefa_turno_terminado'), tarefaId: Id, mensagem: EsquemaMensagem }),
+  z.object({ tipo: z.literal('esteira_mudou'), andando: z.boolean() }),
   z.object({ tipo: z.literal('ressincronizar') }),
 ]);
 export type Evento = z.infer<typeof EsquemaEvento>;

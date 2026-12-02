@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::api::Api;
+use crate::api::{Api, Credencial};
 
 pub struct ServidorDeTeste {
     processo: Child,
@@ -96,6 +96,28 @@ impl Drop for ServidorDeTeste {
         // Só a pasta que este teste criou, com o nome que ele mesmo montou.
         let _ = std::fs::remove_dir_all(&self.dados);
     }
+}
+
+// --- Rotas que o cliente ainda não chama -----------------------------------------------------
+
+/// `POST` direto ao servidor, com o token do aparelho, lido num tipo do contrato. É para as rotas
+/// que o cliente ainda não tem, como as de ambiente e de tarefa: o teste as chama como outro
+/// cliente chamaria, e uma recusa do servidor derruba o teste com o caminho e o motivo.
+pub fn enviar_direto<T: serde::de::DeserializeOwned>(credencial: &Credencial, caminho: &str, corpo: &impl serde::Serialize) -> T {
+    let mut resposta = ureq::post(format!("{}{caminho}", credencial.servidor))
+        .header("authorization", format!("Bearer {}", credencial.token))
+        .send_json(corpo)
+        .unwrap_or_else(|erro| panic!("POST {caminho}: {erro}"));
+    resposta.body_mut().read_json().unwrap_or_else(|erro| panic!("POST {caminho}: {erro}"))
+}
+
+/// O `GET` par de [`enviar_direto`].
+pub fn obter_direto<T: serde::de::DeserializeOwned>(credencial: &Credencial, caminho: &str) -> T {
+    let mut resposta = ureq::get(format!("{}{caminho}", credencial.servidor))
+        .header("authorization", format!("Bearer {}", credencial.token))
+        .call()
+        .unwrap_or_else(|erro| panic!("GET {caminho}: {erro}"));
+    resposta.body_mut().read_json().unwrap_or_else(|erro| panic!("GET {caminho}: {erro}"))
 }
 
 // --- Servidor de mentira --------------------------------------------------------------------

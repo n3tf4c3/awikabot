@@ -204,6 +204,7 @@ mod testes {
             estado: Pendente,
             criada_em: n,
             resolvida_em: None,
+            tarefa_id: None,
         }
     }
 
@@ -228,6 +229,7 @@ mod testes {
             texto: format!("texto {seq}"),
             estado,
             criada_em: seq,
+            tarefa_id: None,
         }
     }
 
@@ -244,6 +246,7 @@ mod testes {
             criado_em: 1,
             atualizado_em: 1,
             turno_ativo,
+            tarefa_ativa: None,
         }
     }
 

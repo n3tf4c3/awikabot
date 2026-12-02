@@ -4,11 +4,13 @@ import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFile
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it } from 'vitest';
 import { normalizarCodigoPareamento } from '@awikabot/core';
+import { criarAmbiente, listarAmbientes } from './ambientes';
 import { BackupRecusado, conferirBanco, fazerBackup } from './backup';
 import { abrirBanco, EsquemaMaisNovo, VERSAO_DO_ESQUEMA } from './banco';
 import { criarBot, listarBots } from './bots';
-import { inserirMensagem, listarMensagens } from './conversa';
+import { inserirMensagem, listarMensagens, listarMensagensDaTarefa } from './conversa';
 import { autenticar, criarCodigo, listarDispositivos, parear, revogar, revogarTodos } from './dispositivos';
+import { criarTarefa, listarPassagens, listarTarefas } from './tarefas';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-backup-'));
 afterAll(() => {
@@ -206,6 +208,48 @@ describe('backup do banco', () => {
 
     expect(() => conferirBanco(copia)).toThrow(BackupRecusado);
     expect(() => conferirBanco(copia)).toThrow('O banco tem referências que não apontam para nada, em mensagens.');
+  });
+
+  it('recusa o banco com uma tarefa de um ambiente que não existe', () => {
+    const origem = bancoComDados('tarefa-orfa');
+    const ambiente = criarAmbiente(origem.banco, { nome: 'Site' });
+    const criada = criarTarefa(origem.banco, ambiente.id, { botId: origem.bot.id, templateId: null, titulo: 'Tarefa', descricao: '', prioridade: 1 });
+    if (!criada.ok) throw new Error('a tarefa do teste não foi criada');
+    const tarefaId = criada.tarefa.id;
+    inserirMensagem(origem.banco, { botId: origem.bot.id, papel: 'usuario', texto: 'Tarefa', estado: 'completa', tarefaId });
+    const copias = path.join(pasta, 'tarefa-orfa-copias');
+    const inteira = path.join(copias, 'inteira.db');
+    fazerBackup(origem.banco, inteira);
+    origem.banco.close();
+
+    // A cópia inteira passa, e traz o ambiente, a tarefa, a passagem e a mensagem dela.
+    expect(conferirBanco(inteira)).toMatchObject({ versaoDoEsquema: VERSAO_DO_ESQUEMA, bots: 1, mensagens: 3 });
+    const restaurado = abrirBanco(inteira);
+    try {
+      expect(listarAmbientes(restaurado).map((item) => item.id)).toEqual([ambiente.id]);
+      expect(listarTarefas(restaurado, ambiente.id).map((tarefa) => tarefa.id)).toEqual([tarefaId]);
+      expect(listarPassagens(restaurado, tarefaId).map((passagem) => passagem.causa)).toEqual(['criada']);
+      expect(listarMensagensDaTarefa(restaurado, tarefaId, null, 10).mensagens.map((m) => m.texto)).toEqual(['Tarefa']);
+    } finally {
+      restaurado.close();
+    }
+
+    const adulterar = (nome: string, comando: string, id: string): string => {
+      const copia = path.join(copias, nome);
+      copyFileSync(inteira, copia);
+      const adulterado = new DatabaseSync(copia);
+      adulterado.exec('PRAGMA foreign_keys = OFF');
+      adulterado.prepare(comando).run(id);
+      adulterado.close();
+      return copia;
+    };
+    // O ambiente some: a tarefa aponta para nada.
+    const semAmbiente = adulterar('sem-ambiente.db', 'DELETE FROM ambientes WHERE id = ?', ambiente.id);
+    expect(() => conferirBanco(semAmbiente)).toThrow(BackupRecusado);
+    expect(() => conferirBanco(semAmbiente)).toThrow('O banco tem referências que não apontam para nada, em tarefas.');
+    // A tarefa some: a mensagem e a passagem dela apontam para nada.
+    const semTarefa = adulterar('sem-tarefa.db', 'DELETE FROM tarefas WHERE id = ?', tarefaId);
+    expect(() => conferirBanco(semTarefa)).toThrow('O banco tem referências que não apontam para nada, em mensagens, tarefa_passagens.');
   });
 
   it('o backup de um banco com referência quebrada não é gravado', () => {
