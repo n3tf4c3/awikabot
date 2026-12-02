@@ -10,18 +10,21 @@ import {
   EsquemaEscolhaDeAcesso,
   EsquemaPedidoPareamento,
   EsquemaPedidoTurno,
+  EsquemaTemplateEdicao,
+  EsquemaTemplateEntrada,
   INTERVALO_PING_MS,
   LIMITES,
   VERSAO_PROTOCOLO,
   type Dispositivo,
   type InfoDoServidor,
+  type ModoDeAcesso,
   type Saude,
 } from '@awikabot/core';
 import type { ZodType } from 'zod';
 import { AcessosDosMotores } from './acessos';
 import type { GestorDeAprovacoes } from './aprovacoes';
 import type { Banco } from './banco';
-import { criarBot, editarBot, esquecerSessoesDoMotor, listarBots, obterBot, paraContrato } from './bots';
+import { criarBot, editarBot, esquecerSessoesDoMotor, gravarSessaoMotor, listarBots, obterBot, paraContrato } from './bots';
 import { CATALOGO, esforcoValido, motorDoCatalogo, motorParaCriarBot } from './catalogo';
 import { listarMensagens } from './conversa';
 import {
@@ -34,6 +37,7 @@ import {
   type LimitadorDeTentativas,
 } from './dispositivos';
 import { FilaDeEventos, type Barramento, type LimitesDaFila } from './eventos';
+import { apagarTemplate, criarTemplate, editarTemplate, listarTemplates } from './templates';
 import type { GestorDeTurnos } from './turnos';
 
 export interface Dependencias {
@@ -107,7 +111,7 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
     try {
       deps.banco
         .prepare(
-          'SELECT (SELECT 1 FROM dispositivos LIMIT 1), (SELECT 1 FROM codigos_pareamento LIMIT 1), (SELECT 1 FROM bots LIMIT 1), (SELECT 1 FROM mensagens LIMIT 1), (SELECT 1 FROM aprovacoes LIMIT 1)',
+          'SELECT (SELECT 1 FROM dispositivos LIMIT 1), (SELECT 1 FROM codigos_pareamento LIMIT 1), (SELECT 1 FROM bots LIMIT 1), (SELECT 1 FROM mensagens LIMIT 1), (SELECT 1 FROM aprovacoes LIMIT 1), (SELECT 1 FROM templates LIMIT 1)',
         )
         .get();
     } catch {
@@ -234,12 +238,23 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
     c.json({ bots: listarBots(deps.banco).map((bot) => paraContrato(bot, deps.turnos.ativo(bot.id))) }),
   );
 
+  // O acesso que um bot escolhe para si só vale num motor que tem acesso a escolher, e a chave, só
+  // depois de guardada para o motor dele: um bot criado para a chave que não existe falharia todo turno.
+  const acessoDoBotRecusado = (motor: string, acesso: ModoDeAcesso | null): 'dados_invalidos' | 'sem_chave' | null => {
+    if (acesso === null) return null;
+    const doMotor = deps.acessos?.acesso(motor);
+    if (!doMotor) return 'dados_invalidos';
+    return acesso === 'chave' && !doMotor.chaveGuardada ? 'sem_chave' : null;
+  };
+
   app.post('/v1/bots', async (c) => {
     const corpo = await lerCorpo(c, EsquemaBotEntrada);
     if ('resposta' in corpo) return corpo.resposta;
     // Um modelo fora da lista do catálogo vale; um motor ou um esforço que o servidor não sabe rodar, não.
     const motor = motorParaCriarBot(corpo.dados.motor, CATALOGO, deps.motoresEmProva ?? []);
     if (!motor || !esforcoValido(motor, corpo.dados.esforco)) return c.json({ erro: 'dados_invalidos' }, 400);
+    const recusa = acessoDoBotRecusado(motor.id, corpo.dados.acesso);
+    if (recusa) return c.json({ erro: recusa }, recusa === 'sem_chave' ? 409 : 400);
     const bot = paraContrato(criarBot(deps.banco, corpo.dados), false);
     deps.barramento.publicar({ tipo: 'bot_salvo', bot });
     return c.json(bot, 201);
@@ -256,11 +271,55 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
     if (esforco !== undefined && esforco !== null && !(motor && esforcoValido(motor, esforco))) {
       return c.json({ erro: 'dados_invalidos' }, 400);
     }
+    // O acesso só é conferido quando a edição o troca: o bot que já roda pela chave continua editável
+    // depois de a chave ser apagada, e é pela edição que ele sai dela.
+    const acesso = corpo.dados.acesso;
+    const trocaDeAcesso = acesso !== undefined && acesso !== atual.acesso;
+    let esquecerSessao = false;
+    if (trocaDeAcesso) {
+      const recusa = acessoDoBotRecusado(atual.motor, acesso);
+      if (recusa) return c.json({ erro: recusa }, recusa === 'sem_chave' ? 409 : 400);
+      // No Codex, cada acesso guarda as conversas numa pasta: o bot que muda de um para o outro começa
+      // uma conversa nova com o modelo, e a troca espera o turno dele terminar, que ainda grava a sessão.
+      const muda =
+        AcessosDosMotores.trocaAsConversas(atual.motor) &&
+        deps.acessos?.acessoEfetivo(atual.motor, atual.acesso) !== deps.acessos?.acessoEfetivo(atual.motor, acesso);
+      if (muda && deps.turnos.ativo(atual.id)) return c.json({ erro: 'turno_em_andamento' }, 409);
+      esquecerSessao = muda;
+    }
     const editado = editarBot(deps.banco, atual.id, corpo.dados);
     if (!editado) return c.json({ erro: 'nao_encontrado' }, 404);
+    if (esquecerSessao) gravarSessaoMotor(deps.banco, editado.id, null);
     const bot = paraContrato(editado, deps.turnos.ativo(editado.id));
     deps.barramento.publicar({ tipo: 'bot_salvo', bot });
     return c.json(bot);
+  });
+
+  // Os templates: o papel de um bot numa tarefa. Qualquer aparelho pareado os lê e os muda.
+  app.get('/v1/templates', (c) => c.json({ templates: listarTemplates(deps.banco) }));
+
+  app.post('/v1/templates', async (c) => {
+    const corpo = await lerCorpo(c, EsquemaTemplateEntrada);
+    if ('resposta' in corpo) return corpo.resposta;
+    const template = criarTemplate(deps.banco, corpo.dados);
+    deps.barramento.publicar({ tipo: 'template_salvo', template });
+    return c.json(template, 201);
+  });
+
+  app.patch('/v1/templates/:id', async (c) => {
+    const corpo = await lerCorpo(c, EsquemaTemplateEdicao);
+    if ('resposta' in corpo) return corpo.resposta;
+    const template = editarTemplate(deps.banco, c.req.param('id'), corpo.dados);
+    if (!template) return c.json({ erro: 'nao_encontrado' }, 404);
+    deps.barramento.publicar({ tipo: 'template_salvo', template });
+    return c.json(template);
+  });
+
+  app.delete('/v1/templates/:id', (c) => {
+    const id = c.req.param('id');
+    if (!apagarTemplate(deps.banco, id)) return c.json({ erro: 'nao_encontrado' }, 404);
+    deps.barramento.publicar({ tipo: 'template_apagado', templateId: id });
+    return c.body(null, 204);
   });
 
   app.get('/v1/bots/:id/mensagens', (c) => {

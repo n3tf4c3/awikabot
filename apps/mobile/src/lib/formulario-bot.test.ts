@@ -11,6 +11,7 @@ const bot: Bot = {
   motor: 'claude-code',
   esforco: 'high',
   cor: null,
+  acesso: null,
   criadoEm: 1,
   atualizadoEm: 2,
   turnoAtivo: false,
@@ -25,10 +26,10 @@ function erros(mudancas: Partial<CamposBot>): string[] {
 }
 
 describe('validarBot', () => {
-  it('aceita só o nome e manda modelo nulo, instruções vazias, o motor padrão e o esforço padrão', () => {
+  it('aceita só o nome e manda modelo nulo, instruções vazias, o motor padrão, o esforço padrão e o acesso do motor', () => {
     expect(validarBot(campos({ nome: 'Ajudante' }))).toEqual({
       ok: true,
-      entrada: { nome: 'Ajudante', instrucoes: '', modelo: null, motor: MOTOR_PADRAO, esforco: null },
+      entrada: { nome: 'Ajudante', instrucoes: '', modelo: null, motor: MOTOR_PADRAO, esforco: null, acesso: null },
     });
   });
 
@@ -72,15 +73,16 @@ describe('validarBot', () => {
   });
 
   it('aponta todos os campos com problema, com frase em português', () => {
-    const lido = validarBot({ nome: '', instrucoes: 'i'.repeat(LIMITES.instrucoes + 1), modelo: '--x', motor: '', esforco: '--e' });
+    const lido = validarBot({ nome: '', instrucoes: 'i'.repeat(LIMITES.instrucoes + 1), modelo: '--x', motor: '', esforco: '--e', acesso: 'gratis' });
     expect(lido.ok).toBe(false);
     if (lido.ok) return;
-    expect(Object.keys(lido.erros).sort()).toEqual(['esforco', 'instrucoes', 'modelo', 'motor', 'nome']);
+    expect(Object.keys(lido.erros).sort()).toEqual(['acesso', 'esforco', 'instrucoes', 'modelo', 'motor', 'nome']);
     expect(lido.erros.nome).toBe('Informe um nome com até 60 caracteres.');
     expect(lido.erros.instrucoes).toBe('As instruções têm no máximo 8000 caracteres.');
     expect(lido.erros.modelo).toMatch(/^Use até 80 caracteres/);
     expect(lido.erros.motor).toBe('Escolha um motor da lista.');
     expect(lido.erros.esforco).toBe('Escolha um esforço da lista.');
+    expect(lido.erros.acesso).toBe('Escolha um acesso da lista.');
   });
 });
 
@@ -123,6 +125,7 @@ describe('camposDoBot', () => {
       modelo: 'modelo-x',
       motor: 'claude-code',
       esforco: 'high',
+      acesso: '',
     });
   });
 
@@ -132,7 +135,7 @@ describe('camposDoBot', () => {
 });
 
 describe('edicaoDoBot', () => {
-  const igual: BotEntrada = { nome: bot.nome, instrucoes: bot.instrucoes, modelo: bot.modelo, motor: bot.motor, esforco: bot.esforco };
+  const igual: BotEntrada = { nome: bot.nome, instrucoes: bot.instrucoes, modelo: bot.modelo, motor: bot.motor, esforco: bot.esforco, acesso: bot.acesso };
 
   it('devolve null quando nada mudou', () => {
     expect(edicaoDoBot(bot, igual)).toBeNull();
@@ -153,6 +156,15 @@ describe('edicaoDoBot', () => {
     expect(edicaoDoBot(bot, { ...igual, modelo: null, esforco: null })).toEqual({ modelo: null, esforco: null });
   });
 
+  it('manda o acesso que mudou, e nulo para voltar a seguir o motor', () => {
+    expect(edicaoDoBot(bot, { ...igual, acesso: 'chave' })).toEqual({ acesso: 'chave' });
+    const pelaChave: Bot = { ...bot, acesso: 'chave' };
+    expect(edicaoDoBot(pelaChave, { ...igual, acesso: 'chave' })).toBeNull();
+    const edicao = edicaoDoBot(pelaChave, { ...igual, acesso: null });
+    expect(edicao).toEqual({ acesso: null });
+    expect(EsquemaBotEdicao.safeParse(edicao).success).toBe(true);
+  });
+
   it('nunca manda o motor, que é da criação', () => {
     expect(edicaoDoBot(bot, { ...igual, motor: 'outro-motor' })).toBeNull();
   });
@@ -163,7 +175,7 @@ describe('edicaoDoBot', () => {
   });
 
   it('formulário aberto e salvo sem mexer não gera edição', () => {
-    for (const aberto of [bot, { ...bot, modelo: null, esforco: null }]) {
+    for (const aberto of [bot, { ...bot, modelo: null, esforco: null }, { ...bot, acesso: 'assinatura' as const }]) {
       const lido = validarBot(camposDoBot(aberto));
       expect(lido.ok && edicaoDoBot(aberto, lido.entrada)).toBeNull();
     }
@@ -184,7 +196,8 @@ describe('tabela de casos compartilhada com o app de desktop', () => {
     modelo: Texto;
     motor?: Texto;
     esforco?: Texto;
-    entrada?: { nome: Texto; instrucoes: Texto; modelo: Texto | null; motor?: Texto; esforco?: Texto | null };
+    acesso?: Texto;
+    entrada?: { nome: Texto; instrucoes: Texto; modelo: Texto | null; motor?: Texto; esforco?: Texto | null; acesso?: Texto | null };
     erros?: string[];
   }
 
@@ -210,6 +223,9 @@ describe('tabela de casos compartilhada com o app de desktop', () => {
         'esforco,motor',
         'esforco,motor,nome',
         'esforco,instrucoes,modelo,motor,nome',
+        'acesso',
+        'acesso,nome',
+        'acesso,esforco,motor',
       ]),
     );
   });
@@ -227,9 +243,11 @@ describe('tabela de casos compartilhada com o app de desktop', () => {
       nome: montar(caso.nome),
       instrucoes: montar(caso.instrucoes),
       modelo: montar(caso.modelo),
-      // Sem motor nem esforço, o caso é o formulário como abre: o motor padrão e o esforço "Padrão".
+      // Sem motor, esforço nem acesso, o caso é o formulário como abre: o motor padrão, o esforço
+      // "Padrão" e o acesso "Padrão do motor".
       motor: caso.motor === undefined ? MOTOR_PADRAO : montar(caso.motor),
       esforco: caso.esforco === undefined ? '' : montar(caso.esforco),
+      acesso: caso.acesso === undefined ? '' : montar(caso.acesso),
     });
     if (caso.entrada === undefined) {
       expect(caso.erros?.length).toBeGreaterThan(0);
@@ -237,13 +255,14 @@ describe('tabela de casos compartilhada com o app de desktop', () => {
       return;
     }
     expect(caso.erros).toBeUndefined();
-    const { esforco } = caso.entrada;
+    const { esforco, acesso } = caso.entrada;
     const entrada = {
       nome: montar(caso.entrada.nome),
       instrucoes: montar(caso.entrada.instrucoes),
       modelo: caso.entrada.modelo === null ? null : montar(caso.entrada.modelo),
       motor: caso.entrada.motor === undefined ? MOTOR_PADRAO : montar(caso.entrada.motor),
       esforco: esforco === undefined || esforco === null ? null : montar(esforco),
+      acesso: acesso === undefined || acesso === null ? null : montar(acesso),
     };
     expect(lido).toEqual({ ok: true, entrada });
     // O que o formulário entrega é o que o servidor lê, sem mudar mais nada.

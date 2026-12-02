@@ -9,7 +9,7 @@ import { abrirBanco } from './banco';
 import { criarBot } from './bots';
 import { listarMensagens } from './conversa';
 import { Barramento } from './eventos';
-import { comAcesso, type PedidoMotor } from './motor';
+import { avisoDeBotSemChave, comAcesso, type PedidoMotor } from './motor';
 import { criarMotorClaudeCode, prepararChamada } from './motor-claude-code';
 import { GestorDeTurnos } from './turnos';
 
@@ -77,6 +77,56 @@ describe('acesso escolhido no turno do Claude Code', () => {
       { motor: 'codex', ajuste: { definir: { CODEX_HOME: '/acessos/codex' }, tirar: [] } },
       { motor: 'claude-code', ajuste: undefined },
     ]);
+  });
+
+  it('o motor com acesso pergunta pelo acesso do bot, e o do juiz, que não tem bot, vai como nulo', () => {
+    const perguntas: [string, string | null][] = [];
+    const motor = comAcesso(
+      () => ({ parar: () => {}, fim: Promise.resolve({ estado: 'completa', texto: '', sessao: null }) }),
+      (id, acesso) => {
+        perguntas.push([id, acesso]);
+        return undefined;
+      },
+    );
+    const base = { motor: 'claude-code', pasta: '/bot', texto: 'oi', instrucoes: '', modelo: null, esforco: null, sessao: null, gancho: null, aoTexto: () => {} };
+    motor({ ...base, acesso: 'chave' });
+    motor({ ...base, acesso: null });
+    motor(base);
+    expect(perguntas).toEqual([
+      ['claude-code', 'chave'],
+      ['claude-code', null],
+      ['claude-code', null],
+    ]);
+  });
+
+  it('o bot da chave sem chave guardada não sobe o motor: o turno falha com o aviso, e a sessão fica', async () => {
+    let subiu = 0;
+    const trechos: string[] = [];
+    const motor = comAcesso(
+      () => {
+        subiu += 1;
+        return { parar: () => {}, fim: Promise.resolve({ estado: 'completa', texto: '', sessao: null }) };
+      },
+      () => 'sem_chave',
+    );
+    const turno = motor({
+      motor: 'codex',
+      acesso: 'chave',
+      pasta: '/bot',
+      texto: 'oi',
+      instrucoes: '',
+      modelo: null,
+      esforco: null,
+      sessao: 'sessao-de-antes',
+      gancho: null,
+      aoTexto: (trecho) => trechos.push(trecho),
+    });
+    turno.parar();
+    const fim = await turno.fim;
+    expect(subiu).toBe(0);
+    expect(fim).toEqual({ estado: 'falhou', texto: avisoDeBotSemChave('codex'), sessao: 'sessao-de-antes' });
+    expect(trechos).toEqual([avisoDeBotSemChave('codex')]);
+    expect(fim.texto).toContain('chave de API');
   });
 });
 

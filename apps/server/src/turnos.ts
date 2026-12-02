@@ -103,6 +103,7 @@ export class GestorDeTurnos {
     try {
       turno = this.motor({
         motor: bot.motor,
+        acesso: bot.acesso,
         pasta,
         texto,
         instrucoes: bot.instrucoes,

@@ -108,7 +108,8 @@ Regra nova de uma área entra no doc da área, não aqui. Aqui só entra o que v
 
 - **Ambiente validado na partida**: só `apps/server/src/env.ts` interpreta variáveis de ambiente; o `main.ts` entrega `process.env` a ele e mais ninguém o lê. Configuração inválida derruba o processo antes de atender pedidos, e a mensagem cita só o nome da variável, nunca o valor.
 - **O motor não herda o ambiente do servidor**: `ambienteDoMotor`, em `env.ts`, passa só uma lista de nomes e os prefixos do motor do turno. Segredo novo no ambiente do servidor não chega aos bots sem entrar nessa lista, com teste em `env.test.ts` (`docs/motores.md`).
-- **Acesso de cada motor: assinatura ou chave de API**: rotas em `/v1/motores`, guarda em `<AWIKA_DADOS>/acessos` fora do banco e do backup (`acessos.ts`). Nenhuma resposta, erro ou log devolve a chave; no desktop ela entra num campo mascarado sem rascunho nem cópia (`docs/motores.md`).
+- **Acesso de cada motor e de cada bot: assinatura ou chave de API**: rotas em `/v1/motores` e campo `bots.acesso`, guarda em `<AWIKA_DADOS>/acessos` fora do banco e do backup (`acessos.ts`). Bot na chave sem chave guardada falha, nunca cai para a assinatura; nenhuma resposta, erro ou log devolve a chave (`docs/motores.md`).
+- **Templates são recurso do servidor, da tarefa e não do bot**: tabela `templates` (`templates.ts`), rotas `/v1/templates`, com três de fábrica editáveis e apagáveis (`docs/servidor.md`).
 - **Loopback por padrão**: o servidor ouve em `127.0.0.1` se nada for dito. Só a imagem abre para a rede do contêiner, e o compose publica a porta só em loopback. Acesso de fora entra por túnel.
 - **Porta do gancho só em loopback** (`AWIKA_PORTA_GANCHO`): nunca publicar no compose nem passar pelo túnel.
 - **O túnel só alcança a porta da API**: uma rota só, para `server:8790`, e o token em `deploy/.env`, fora do Git (`docs/tunel.md`, `docs/servidor.md`).

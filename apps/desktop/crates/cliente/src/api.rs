@@ -266,9 +266,9 @@ impl Api {
         self.obter(credencial, "/v1/motores/acessos")
     }
 
-    /// `PUT /v1/motores/:id/acesso`: a assinatura ou a chave, para todos os bots do motor. Sem chave
-    /// guardada, a chave é recusada com 409 `sem_chave`; no Codex, com um bot dele respondendo, 409
-    /// `motor_em_uso`.
+    /// `PUT /v1/motores/:id/acesso`: a assinatura ou a chave, para os bots do motor sem acesso próprio.
+    /// Sem chave guardada, a chave é recusada com 409 `sem_chave`; no Codex, com um bot dele
+    /// respondendo, 409 `motor_em_uso`.
     pub fn escolher_acesso(&self, credencial: &Credencial, motor: &str, modo: ModoDeAcesso) -> Result<AcessoDoMotor, ErroApi> {
         let url = url_do_motor(credencial, motor, "acesso")?;
         ler(self

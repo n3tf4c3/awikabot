@@ -1,5 +1,5 @@
 //! A tela "Motores": o acesso de cada motor de agente, a assinatura ou uma chave de API, que vale
-//! para todos os bots do motor.
+//! para os bots do motor sem acesso próprio.
 //!
 //! Quem guarda o acesso e a chave é o servidor, e nenhuma resposta devolve a chave: a tela só sabe
 //! se há uma guardada. Aqui fica o que a tela mostra e faz, sem interface: a lista e se ela já
@@ -13,7 +13,7 @@ use crate::chave_do_motor::{MINIMO, validar_chave};
 use crate::contrato::{AcessoDoMotor, AcessoDoMotorAssinatura, ModoDeAcesso, limites};
 
 /// O motor cujas conversas dependem do acesso: o servidor guarda as do Codex numa pasta para cada
-/// acesso, e trocá-lo faz os bots dele começarem uma conversa nova com o modelo.
+/// acesso, e trocá-lo faz os bots dele sem acesso próprio começarem uma conversa nova com o modelo.
 const MOTOR_QUE_TROCA_AS_CONVERSAS: &str = "codex";
 
 pub const SERVIDOR_ANTERIOR: &str = "Este servidor ainda não tem a escolha do acesso dos motores. Atualize o servidor para usar esta tela.";
@@ -24,7 +24,9 @@ pub fn troca_as_conversas(motor: &str) -> bool {
 
 /// O aviso que fica à vista no motor que troca as conversas.
 pub fn aviso_de_conversa_nova(nome: &str) -> String {
-    format!("Trocar o acesso do {nome} faz os bots dele começarem uma conversa nova com o modelo. O histórico na tela fica.")
+    format!(
+        "Trocar o acesso do {nome} faz os bots dele sem acesso próprio começarem uma conversa nova com o modelo. O histórico na tela fica."
+    )
 }
 
 pub fn rotulo_do_modo(modo: ModoDeAcesso) -> &'static str {
@@ -169,7 +171,7 @@ fn mensagem_do_erro(operacao: Operacao, nome: &str, erro: &ErroApi) -> (String, 
 fn mensagem_do_aceite(operacao: Operacao, antes: Option<&AcessoDoMotor>, depois: &AcessoDoMotor) -> Option<String> {
     let mudou_o_modo = antes.is_some_and(|antes| antes.modo != depois.modo);
     let conversa_nova = if mudou_o_modo && troca_as_conversas(&depois.motor) {
-        " Cada bot dele começa uma conversa nova com o modelo na próxima mensagem."
+        " Cada bot dele sem acesso próprio começa uma conversa nova com o modelo na próxima mensagem."
     } else {
         ""
     };
@@ -180,8 +182,12 @@ fn mensagem_do_aceite(operacao: Operacao, antes: Option<&AcessoDoMotor>, depois:
         Operacao::ApagarChave if mudou_o_modo => format!("Chave apagada. O {nome} voltou a usar a assinatura.{conversa_nova}"),
         Operacao::ApagarChave => "Chave apagada.".to_owned(),
         Operacao::Escolher(_) if !mudou_o_modo => return None,
-        Operacao::Escolher(ModoDeAcesso::Chave) => format!("Os bots do {nome} passam a usar a chave de API.{conversa_nova}"),
-        Operacao::Escolher(ModoDeAcesso::Assinatura) => format!("Os bots do {nome} passam a usar a assinatura.{conversa_nova}"),
+        Operacao::Escolher(ModoDeAcesso::Chave) => {
+            format!("Os bots do {nome} sem acesso próprio passam a usar a chave de API.{conversa_nova}")
+        }
+        Operacao::Escolher(ModoDeAcesso::Assinatura) => {
+            format!("Os bots do {nome} sem acesso próprio passam a usar a assinatura.{conversa_nova}")
+        }
     })
 }
 
@@ -547,7 +553,7 @@ mod testes {
         assert_eq!(
             aviso(&motores, "codex"),
             Some((
-                "Os bots do Codex passam a usar a chave de API. Cada bot dele começa uma conversa nova com o modelo na próxima mensagem."
+                "Os bots do Codex sem acesso próprio passam a usar a chave de API. Cada bot dele sem acesso próprio começa uma conversa nova com o modelo na próxima mensagem."
                     .into(),
                 false
             ))
@@ -558,7 +564,7 @@ mod testes {
         assert_eq!(
             aviso(&motores, "codex"),
             Some((
-                "Chave apagada. O Codex voltou a usar a assinatura. Cada bot dele começa uma conversa nova com o modelo na próxima mensagem."
+                "Chave apagada. O Codex voltou a usar a assinatura. Cada bot dele sem acesso próprio começa uma conversa nova com o modelo na próxima mensagem."
                     .into(),
                 false
             ))
@@ -571,7 +577,10 @@ mod testes {
             Operacao::Escolher(ModoDeAcesso::Chave),
             Ok(acesso("claude-code", "Claude Code", ModoDeAcesso::Chave, true)),
         );
-        assert_eq!(aviso(&motores, "claude-code"), Some(("Os bots do Claude Code passam a usar a chave de API.".into(), false)));
+        assert_eq!(
+            aviso(&motores, "claude-code"),
+            Some(("Os bots do Claude Code sem acesso próprio passam a usar a chave de API.".into(), false))
+        );
         assert!(troca_as_conversas("codex") && !troca_as_conversas("claude-code"));
         assert!(aviso_de_conversa_nova("Codex").contains("conversa nova"));
     }

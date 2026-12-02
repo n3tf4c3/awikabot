@@ -17,6 +17,7 @@ pub const MOTOR_PADRAO: &str = "claude-code";
 pub mod limites {
     pub const NOME_DISPOSITIVO: usize = 60;
     pub const NOME_BOT: usize = 60;
+    pub const NOME_TEMPLATE: usize = 60;
     pub const INSTRUCOES: usize = 8000;
     pub const MODELO: usize = 80;
     pub const TEXTO: usize = 20000;
@@ -169,6 +170,8 @@ pub struct Bot {
     pub esforco: Option<String>,
     #[serde(default)]
     pub cor: Option<String>,
+    #[serde(default)]
+    pub acesso: Option<ModoDeAcesso>,
     pub criado_em: u64,
     pub atualizado_em: u64,
     pub turno_ativo: bool,
@@ -178,6 +181,22 @@ pub struct Bot {
 #[serde(rename_all = "camelCase")]
 pub struct ListaBots {
     pub bots: Vec<Bot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Template {
+    pub id: String,
+    pub nome: String,
+    pub instrucoes: String,
+    pub criado_em: u64,
+    pub atualizado_em: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaTemplates {
+    pub templates: Vec<Template>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -291,6 +310,14 @@ pub enum Evento {
     AprovacaoResolvida {
         aprovacao: Aprovacao,
     },
+    #[serde(rename = "template_salvo", rename_all = "camelCase")]
+    TemplateSalvo {
+        template: Template,
+    },
+    #[serde(rename = "template_apagado", rename_all = "camelCase")]
+    TemplateApagado {
+        template_id: String,
+    },
     #[serde(rename = "ressincronizar")]
     Ressincronizar,
 }
@@ -332,6 +359,8 @@ pub struct BotEntrada {
     pub esforco: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cor: Option<CorDeBot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acesso: Option<ModoDeAcesso>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -347,6 +376,25 @@ pub struct BotEdicao {
     pub esforco: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::opcional_nulo")]
     pub cor: Option<Option<CorDeBot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::opcional_nulo")]
+    pub acesso: Option<Option<ModoDeAcesso>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateEntrada {
+    pub nome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrucoes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateEdicao {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrucoes: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

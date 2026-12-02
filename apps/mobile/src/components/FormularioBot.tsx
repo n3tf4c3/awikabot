@@ -24,7 +24,7 @@ import {
   type EstadoDoFormulario,
 } from '@/lib/catalogo';
 import { mensagemDeErro } from '@/lib/erros';
-import { errosAposMudanca, validarBot, type CamposBot, type ErrosBot } from '@/lib/formulario-bot';
+import { OPCOES_DE_ACESSO, errosAposMudanca, validarBot, type CamposBot, type ErrosBot } from '@/lib/formulario-bot';
 import { cores, espaco } from '@/tema';
 
 interface Props {
@@ -162,6 +162,15 @@ export function FormularioBot({ inicial, motorFixo = false, aoSalvar }: Props) {
             desativado={salvando}
           />
         ) : null}
+        <Lista
+          rotulo="Acesso"
+          opcoes={OPCOES_DE_ACESSO}
+          marcado={campos.acesso}
+          aoEscolher={(acesso) => definirGuardado({ ...estado, campos: { ...campos, acesso } })}
+          erro={erros.acesso}
+          ajuda="Como este bot paga pelo uso do motor. Padrão do motor segue o acesso escolhido para o motor; a chave de API é a guardada para ele."
+          desativado={salvando}
+        />
         <Botao rotulo="Salvar" aoTocar={() => void salvar()} ocupado={salvando} />
       </ScrollView>
     </KeyboardAvoidingView>

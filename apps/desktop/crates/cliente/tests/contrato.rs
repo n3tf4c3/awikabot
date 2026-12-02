@@ -84,6 +84,7 @@ fn cliente_em_rust_contra_o_servidor() {
                 motor: None,
                 esforco: None,
                 cor: None,
+                acesso: None,
             },
         )
         .expect("criar bot");
@@ -206,8 +207,15 @@ impl Aparelho {
     }
 
     fn criar_bot(&self, nome: &str) -> Bot {
-        let entrada =
-            BotEntrada { nome: nome.into(), instrucoes: Some("Seja breve.".into()), modelo: None, motor: None, esforco: None, cor: None };
+        let entrada = BotEntrada {
+            nome: nome.into(),
+            instrucoes: Some("Seja breve.".into()),
+            modelo: None,
+            motor: None,
+            esforco: None,
+            cor: None,
+            acesso: None,
+        };
         let bot = self.api.criar_bot(&self.credencial, &entrada).expect("criar bot");
         assert_eq!(self.bot_salvo(), bot);
         bot
@@ -272,7 +280,7 @@ fn editar_bot_contra_o_servidor() {
     let campos = |bot: &Bot| (bot.nome.clone(), bot.instrucoes.clone(), bot.modelo.clone());
 
     // Só o nome: o resto fica como estava, e o evento do fluxo traz o bot como a resposta.
-    let so_o_nome = BotEdicao { nome: Some("Batedor".into()), instrucoes: None, modelo: None, esforco: None, cor: None };
+    let so_o_nome = BotEdicao { nome: Some("Batedor".into()), instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None };
     let renomeado = api.editar_bot(credencial, &bot.id, &so_o_nome).expect("editar o nome");
     assert_eq!(campos(&renomeado), ("Batedor".into(), "Seja breve.".into(), None));
     assert_eq!((renomeado.id.as_str(), renomeado.criado_em, renomeado.turno_ativo), (bot.id.as_str(), bot.criado_em, false));
@@ -286,13 +294,14 @@ fn editar_bot_contra_o_servidor() {
         modelo: Some(Some("modelo-x".into())),
         esforco: None,
         cor: None,
+        acesso: None,
     };
     let editado = api.editar_bot(credencial, &bot.id, &com_modelo).expect("editar instruções e modelo");
     assert_eq!(campos(&editado), ("Batedor".into(), "Responda em uma linha.".into(), Some("modelo-x".into())));
     assert_eq!(aparelho.bot_salvo(), editado);
 
     // `Some(None)` vai como `null`: o bot volta ao modelo padrão do motor.
-    let sem_modelo = BotEdicao { nome: None, instrucoes: None, modelo: Some(None), esforco: None, cor: None };
+    let sem_modelo = BotEdicao { nome: None, instrucoes: None, modelo: Some(None), esforco: None, cor: None, acesso: None };
     let no_padrao = api.editar_bot(credencial, &bot.id, &sem_modelo).expect("tirar o modelo");
     assert_eq!(campos(&no_padrao), ("Batedor".into(), "Responda em uma linha.".into(), None));
     assert_eq!(aparelho.bot_salvo(), no_padrao);
@@ -319,14 +328,14 @@ fn editar_bot_contra_o_servidor() {
     let edicao = edicao_do_bot(&do_formulario, &validar_bot(&no_limite).expect("nome no limite")).expect("o nome mudou");
     assert_eq!(api.editar_bot(credencial, &bot.id, &edicao).expect("nome no limite").nome, "😀".repeat(60));
     assert!(validar_bot(&CamposBot { nome: "😀".repeat(61), ..no_limite }).is_err());
-    let acima = BotEdicao { nome: Some("😀".repeat(61)), instrucoes: None, modelo: None, esforco: None, cor: None };
+    let acima = BotEdicao { nome: Some("😀".repeat(61)), instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None };
     assert_eq!(api.editar_bot(credencial, &bot.id, &acima), Err(recusa(400, "dados_invalidos")));
 
     // Recusas: o que o servidor não aceita, e o que nem sai do cliente.
     let opcao_de_linha_de_comando =
-        BotEdicao { nome: None, instrucoes: None, modelo: Some(Some("--flag".into())), esforco: None, cor: None };
+        BotEdicao { nome: None, instrucoes: None, modelo: Some(Some("--flag".into())), esforco: None, cor: None, acesso: None };
     assert_eq!(api.editar_bot(credencial, &bot.id, &opcao_de_linha_de_comando), Err(recusa(400, "dados_invalidos")));
-    let vazia = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: None, cor: None };
+    let vazia = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None };
     assert_eq!(api.editar_bot(credencial, &bot.id, &vazia), Err(recusa(400, "dados_invalidos")));
     assert_eq!(api.editar_bot(credencial, ID_QUE_NAO_EXISTE, &so_o_nome), Err(recusa(404, "nao_encontrado")));
     assert_eq!(api.editar_bot(credencial, "../dispositivo", &so_o_nome), Err(ErroApi::IdInvalido));
@@ -373,7 +382,10 @@ fn catalogo_e_motor_do_bot_contra_o_servidor() {
 
     // O pedido de um cliente anterior ao motor, sem os campos novos: o motor padrão e o esforço padrão.
     let antigo = api
-        .criar_bot(credencial, &BotEntrada { nome: "Antigo".into(), instrucoes: None, modelo: None, motor: None, esforco: None, cor: None })
+        .criar_bot(
+            credencial,
+            &BotEntrada { nome: "Antigo".into(), instrucoes: None, modelo: None, motor: None, esforco: None, cor: None, acesso: None },
+        )
         .expect("criar sem motor");
     assert_eq!((antigo.motor.as_str(), antigo.esforco.as_deref()), (MOTOR_PADRAO, None));
     aparelho.bot_salvo();
@@ -385,13 +397,13 @@ fn catalogo_e_motor_do_bot_contra_o_servidor() {
     assert_eq!(api.criar_bot(credencial, &turbo), Err(recusa(400, "dados_invalidos")));
 
     // A edição muda o esforço e volta ao padrão com nulo; o motor fica o da criação.
-    let baixo = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: Some(Some("low".into())), cor: None };
+    let baixo = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: Some(Some("low".into())), cor: None, acesso: None };
     assert_eq!(api.editar_bot(credencial, &bot.id, &baixo).expect("esforço baixo").esforco.as_deref(), Some("low"));
     aparelho.bot_salvo();
-    let padrao = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: Some(None), cor: None };
+    let padrao = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: Some(None), cor: None, acesso: None };
     let no_padrao = api.editar_bot(credencial, &bot.id, &padrao).expect("esforço padrão");
     assert_eq!((no_padrao.esforco.as_deref(), no_padrao.motor.as_str()), (None, MOTOR_PADRAO));
-    let invalido = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: Some(Some("turbo".into())), cor: None };
+    let invalido = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: Some(Some("turbo".into())), cor: None, acesso: None };
     assert_eq!(api.editar_bot(credencial, &bot.id, &invalido), Err(recusa(400, "dados_invalidos")));
 }
 
@@ -473,6 +485,41 @@ fn acesso_dos_motores_contra_o_servidor() {
     assert_eq!(api.listar_acessos(credencial).expect("lista").acessos[0], apagada);
     // Sem a chave, escolher a assinatura de novo é aceito e não muda nada.
     assert_eq!(api.escolher_acesso(credencial, MOTOR_PADRAO, ModoDeAcesso::Assinatura), Ok(apagada));
+}
+
+#[test]
+fn acesso_do_bot_contra_o_servidor() {
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+
+    // O formulário como abre: o bot nasce seguindo o acesso do motor.
+    let padrao = api.criar_bot(credencial, &validar_bot(&CamposBot { nome: "Padrão".into(), ..CamposBot::default() }).expect("válido"));
+    assert_eq!(padrao.expect("criar sem acesso").acesso, None);
+    aparelho.bot_salvo();
+
+    // A assinatura escolhida na lista chega ao servidor, volta na resposta e no evento, e o formulário
+    // reaberto e salvo sem mexer não gera edição.
+    let campos = CamposBot { nome: "Scout".into(), acesso: "assinatura".into(), ..CamposBot::default() };
+    let bot = api.criar_bot(credencial, &validar_bot(&campos).expect("válido")).expect("criar pela assinatura");
+    assert_eq!(bot.acesso, Some(ModoDeAcesso::Assinatura));
+    assert_eq!(aparelho.bot_salvo(), bot);
+    assert_eq!(campos_do_bot(&bot).acesso, "assinatura");
+    assert_eq!(edicao_do_bot(&bot, &validar_bot(&campos_do_bot(&bot)).expect("válido")), None);
+
+    // A chave que ninguém guardou para o motor é recusada, na criação e na edição, e o bot fica como estava.
+    let pela_chave = CamposBot { nome: "Chave".into(), acesso: "chave".into(), ..CamposBot::default() };
+    assert_eq!(api.criar_bot(credencial, &validar_bot(&pela_chave).expect("válido")), Err(recusa(409, "sem_chave")));
+    let para_a_chave = edicao_do_bot(&bot, &validar_bot(&CamposBot { acesso: "chave".into(), ..campos_do_bot(&bot) }).expect("válido"));
+    assert_eq!(api.editar_bot(credencial, &bot.id, &para_a_chave.expect("há edição")), Err(recusa(409, "sem_chave")));
+
+    // "Padrão do motor" vai como nulo e devolve o bot ao acesso do motor; o resto do bot não muda.
+    let de_volta = edicao_do_bot(&bot, &validar_bot(&CamposBot { acesso: String::new(), ..campos_do_bot(&bot) }).expect("válido"));
+    let no_padrao = api.editar_bot(credencial, &bot.id, &de_volta.expect("há edição")).expect("voltar ao acesso do motor");
+    assert_eq!((no_padrao.acesso, no_padrao.nome.as_str()), (None, "Scout"));
+    assert_eq!(aparelho.bot_salvo(), no_padrao);
+    let lista = api.listar_bots(credencial).expect("listar").bots;
+    assert_eq!(lista.iter().map(|bot| bot.acesso).collect::<Vec<_>>(), [None, None]);
 }
 
 #[test]

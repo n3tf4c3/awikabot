@@ -99,6 +99,8 @@ Um bot executa comandos, então o servidor equivale a um terminal remoto no Pi.
    Verificar: os fluxos 1 a 5 percorridos no Windows e num Mac, com o app instalado pelo pacote assinado.
 7. Papéis, motores e decisores: mais de um motor, escolhido em cada bot; equipes em que um bot orquestra e outros executam; e modelos de decisão que respondem a perguntas fechadas. Em 26/11 foram feitos os passos 1 a 4: a prova dos motores, no Docker local; o catálogo e o motor por bot; o Codex como segundo motor, pronto no catálogo depois do runbook no Pi; e o juiz, primeiro decisor, que passou por teste e com os dois motores num contêiner local e que nenhuma tela usa ainda. Em 27/11 o Antigravity entrou como terceiro motor, ainda em prova: faltam a chave de API e o Pi. Não estão feitos a equipe, que depende do aviso push da etapa 3, nem o decisor rápido. Ver "Etapa 7: plano dos papéis, dos motores e dos decisores" e os resultados: "Etapa 7, passo 1: resultado da prova", "Etapa 7, passo 2: resultado do catálogo e do motor por bot", "Etapa 7, passo 3: resultado do segundo motor", "Etapa 7, passo 4: resultado do juiz" e "Etapa 7: resultado do driver do Antigravity".
    Verificar: um pedido feito a uma equipe, no aparelho, com dois motores diferentes, cada ação aprovada pela pessoa e a entrega conferida por um decisor.
+8. Esteira de tarefas, pedida em 02/12: ambientes com mais de um bot, templates, tarefas que andam por colunas e o acesso (assinatura ou chave de API) escolhido em cada bot. Ver "Etapa 8: plano da esteira de tarefas".
+   Verificar: num ambiente com dois bots, uma tarefa criada no quadro, rodada por um bot, revisada e concluída, com cada ação aprovada pela pessoa.
 
 ## Etapa 0: resultado (2026-11-23)
 
@@ -1619,6 +1621,108 @@ Não coberto:
 - as ferramentas que não apareceram nas provas (ler endereço, navegador, servidor MCP): o gancho as nega pelo nome, e isso só foi visto com a busca, o subagente e o agendamento;
 - o backup: as conversas do Antigravity não entram no arquivo, e um bot dele, restaurado, recomeça a conversa;
 - o Antigravity num aparelho e no desktop, turnos simultâneos, memória por turno no produto e espera de aprovação longa.
+
+## Etapa 8: plano da esteira de tarefas (2026-12-02)
+
+Pedido do titular em 02/12, com a tela de um quadro de tarefas de outro produto como referência: escolher o modelo que o bot vai ser, criar uma tarefa, escolher o template dela e ver a tarefa andar por uma esteira de colunas; escolher assinatura ou chave de API; e ter um ambiente com mais de um bot, com templates diferentes. Nas palavras dele, o awikabot "ficou engessado".
+
+Hoje um bot é uma conversa só, numa pasta só dele, e o acesso (assinatura ou chave) vale para o motor inteiro. Não existe tarefa, fila nem estado além de "respondendo".
+
+### Conceitos
+
+| Conceito | O que é | O que muda |
+|---|---|---|
+| Ambiente | Um projeto: uma pasta no volume, os bots dele e um quadro. | Novo. A pasta de trabalho passa a ser do ambiente; um bot fora de ambiente continua com a pasta dele. |
+| Bot | Quem executa: motor, modelo, esforço e acesso. | O acesso passa a poder ser escolhido em cada bot. |
+| Template | O papel numa tarefa: as instruções desse tipo de trabalho. | Novo. Escolhido ao criar a tarefa, não ao criar o bot. |
+| Tarefa | Título, descrição, bot, template e prioridade, com conversa e sessão próprias. | Novo. |
+
+### Premissas
+
+| Premissa | Base |
+|---|---|
+| O template é da tarefa, não do bot. | Leitura do pedido: "crio a tarefa, escolho o template para aquele bot". O mesmo bot programa numa tarefa e revisa em outra. Se o titular quiser o template fixo no bot, muda só onde o campo mora. |
+| O acesso do bot é opcional, e sem ele vale o do motor. | Os bots de antes continuam como estão, e a tela "Motores" passa a ser o padrão de cada motor. O juiz segue o padrão do motor. |
+| Um bot com "chave" e sem chave guardada falha o turno; não cai para a assinatura. | Quem põe um bot na chave pode estar tirando esse uso da assinatura, por custo ou pelos termos. Trocar de acesso calado desfaz essa escolha. |
+| O acesso do bot pode ser editado. | Só o Codex guarda a conversa numa pasta que depende do acesso: nele, a troca começa conversa nova naquele bot, e é recusada enquanto ele responde. Nos outros motores nada se perde. |
+| A sessão do motor é da tarefa. | Cada tarefa começa uma conversa nova com o modelo e a retoma quando volta da revisão. O contexto de uma tarefa não entra na seguinte. |
+| Quem aprova uma ação continua sendo só a pessoa. | Decisão do titular em 02/12, para começar: o cartão fica como está, e a tarefa mostra no quadro que espera aprovação. Ver "Decisões que são do titular". |
+| A esteira anda pelo servidor. | Nenhum motor move tarefa. O servidor pega a próxima tarefa pronta, respeita o limite de turnos simultâneos e grava cada passagem. |
+| Depois de uma queda, nada volta a rodar sozinho. | É a regra da etapa 4. A tarefa que rodava fica como falha daquela tentativa, e a esteira espera a pessoa. |
+| A revisão usa a escada da decisão. | O juiz (`juiz.ts`) responde se a entrega atende à tarefa; a resposta fora do esquema, ilegível ou atrasada sobe à pessoa, nunca vira "aprovada". |
+| Tudo entra sem quebrar os apps publicados. | Recursos e eventos novos, campos opcionais. O desktop 0.1.7 e o celular ignoram o evento que não conhecem (conferido no código dos dois em 02/12). |
+
+### A esteira
+
+| Coluna | Como a tarefa entra | Quem a tira |
+|---|---|---|
+| Backlog | A pessoa cria. | A pessoa, ao mover para "Pronta". |
+| Pronta | A pessoa move. | O servidor, pela prioridade, com o bot livre e o limite de turnos respeitado. |
+| Rodando | O servidor começou o turno do bot, na pasta do ambiente. | O fim do turno. |
+| Revisão | O turno terminou completo e o template pede revisão. | O revisor: aprovada, vai a "Concluída"; reprovada, volta a "Rodando" com os comentários. Depois de duas rodadas sem acordo, espera a pessoa. |
+| Falhou | O turno falhou e não há mais tentativas. | A pessoa, que manda de novo ou arquiva. |
+| Concluída | A revisão aprovou, ou o template não pede revisão. | — |
+
+### Passos
+
+1. **Acesso por bot e templates**, ainda sem quadro. O bot ganha o campo `acesso`, opcional, nos formulários do desktop e do celular. O template entra como recurso do servidor, com nome e instruções; os campos de revisão e de tentativas entram junto com a parte da esteira que os usa.
+   Verificar: dois bots do mesmo motor, um na assinatura e outro na chave, cada turno com o ambiente certo; o bot na chave sem chave guardada falha com a frase que diz por quê; trocar o acesso de um bot do Codex começa conversa nova só nele; um bot de antes continua igual; criar, editar e apagar um template pela API.
+   Feito em 02/12: o acesso por bot e os templates passaram por teste, sem motor real e sem ver a tela. Ver "Etapa 8, passo 1: resultado do acesso por bot e dos templates".
+2. **Ambiente e tarefas no servidor**: as tabelas, as rotas, a pasta do ambiente, a fila e a tarefa que roda como turno, com a sessão dela. Colunas Backlog, Pronta, Rodando, Falhou e Concluída.
+   Verificar: por teste e pelo `pnpm verificar`, com o motor simulado: uma tarefa criada, movida e rodada até o fim; duas tarefas do mesmo bot em ordem de prioridade; o limite de turnos respeitado; a queda no meio marca a tentativa como falha e nada volta sozinho; "Parar" na tarefa.
+3. **Quadro no desktop**, depois no celular: as colunas, o cartão da tarefa, criar e mover, a conversa da tarefa e o aviso de aprovação pendente no cartão.
+   Verificar: os botões novos com teste que clica, e a prova visual no Windows e no macOS.
+4. **Revisão**: o juiz e, depois, um bot com o template de revisor; as rodadas e a volta ao executor.
+   Verificar: entrega aprovada e reprovada; a resposta do juiz fora do esquema sobe à pessoa; duas rodadas sem acordo param na pessoa.
+5. **Tentativas e custo por tarefa**: quantas vezes rodou e quanto gastou, onde o motor informar.
+
+### Decisões que são do titular
+
+- **Aprovação na esteira**: decidido em 02/12 manter o cartão. As outras duas saídas ficam registradas. A confiança por ambiente deixaria a gravação dentro da pasta do ambiente passar sem cartão, com o comando ainda pedindo. O piloto automático deixaria o comando passar também, e pede antes uma caixa de areia por ambiente: hoje um comando aprovado alcança o volume inteiro, com as chaves de API e o banco.
+- **Template na tarefa ou no bot**: este plano assume na tarefa.
+- **A pasta do ambiente**: uma só, com uma tarefa por vez em cada ambiente, ou uma cópia por tarefa. É a decisão "a pasta da equipe" da etapa 7, que continua aberta; o passo 2 começa pela pasta única.
+- **O que fica da equipe da etapa 7**: a esteira troca o orquestrador pela pessoa, que cria as tarefas. O plano da equipe e o decisor rápido ficam para depois dela.
+
+### Riscos
+
+- **A esteira parada num cartão**: sem o aviso push num aparelho, o pedido de aprovação expira em 15 minutos e a tarefa falha a tentativa. Com o desktop aberto, o aviso do sistema cobre isso; com tudo fechado, não.
+- **Termos de uso**: uma tarefa que roda sem a pessoa digitar fica mais longe do uso comum de uma assinatura, como a equipe da etapa 7. O acesso por bot deixa os bots da esteira na chave de API.
+- **Memória**: a esteira ocupa turnos seguidos, no limite medido com turnos curtos.
+- **Duas escritas na mesma pasta**: dois bots do mesmo ambiente gravando ao mesmo tempo se atropelam. A pasta única com uma tarefa por vez evita isso e deixa o ambiente mais lento.
+
+## Etapa 8, passo 1: resultado do acesso por bot e dos templates (2026-12-02)
+
+O bot ganhou o campo `acesso`: `assinatura`, `chave` ou nulo, e nulo segue o acesso do motor. A coluna é `bots.acesso` (migração 6), e o campo entrou em `EsquemaBotEntrada`, `EsquemaBotEdicao` e `EsquemaBot`, com o contrato em Rust gerado de novo. O acesso escolhido na tela "Motores" passou a ser o padrão do motor: seguem-no os bots sem acesso próprio e o juiz. A chave continua sendo uma por motor: o bot com `chave` usa a guardada para o motor dele, e não existe chave por bot.
+
+`comAcesso` (`motor.ts`) pergunta a `acessos.ajusteDoTurno(motor, acessoDoBot)`. O bot com `chave` e sem chave guardada não cai para a assinatura: o turno falha com a frase de `avisoDeBotSemChave` e o processo do motor não sobe. Criar ou editar um bot para `chave` sem chave guardada é recusado com 409 `sem_chave`, e `acesso` num motor sem acesso a escolher, com 400 `dados_invalidos`. A edição que muda o acesso efetivo do bot num motor que troca as conversas com o acesso, o Codex, limpa a sessão só daquele bot e é recusada com 409 `turno_em_andamento` enquanto ele responde. A troca do acesso do motor passou a esquecer só a sessão dos bots sem acesso próprio (`esquecerSessoesDoMotor`). Apagar a chave de um motor não muda os bots dele em `chave`: os turnos deles falham com o aviso até a chave ser guardada de novo ou o acesso do bot ser trocado, e a tela "Motores" não avisa disso ao apagar.
+
+Os dois apps ganharam a lista "Acesso" no formulário de bot, com "Padrão do motor", "Assinatura" e "Chave de API", e a frase para `sem_chave`. A regra do formulário segue testada nos dois lados contra `packages/core/casos/bot-entrada.json`, que ganhou casos de `acesso`. As frases da tela "Motores" que diziam "os bots do motor" passaram a dizer "os bots dele sem acesso próprio". O celular continua sem a tela "Motores": a chave só se guarda pelo desktop.
+
+Os templates entraram como recurso do servidor (`apps/server/src/templates.ts`, tabela `templates`, migração 7), com nome e instruções. Três nascem na migração: Programador, Revisor e Pesquisador. As rotas são `GET` e `POST /v1/templates` e `PATCH` e `DELETE /v1/templates/:id`, abaixo da autenticação, com os eventos `template_salvo` e `template_apagado`, e o `/healthz` também lê a tabela. Nenhum app tem tela de templates, os dois recebem os eventos e não fazem nada com eles, e nada usa os templates ainda.
+
+| Verificação | Resultado |
+|---|---|
+| Dois bots do mesmo motor, um na assinatura e outro na chave, cada turno com o ambiente certo | Passa por teste, com um motor de mentira que anota o pedido. `app.test.ts` ("acesso de cada bot"): com o motor na assinatura, só o bot da chave leva a chave guardada ao ambiente do processo, o da assinatura roda sem a variável mesmo com a do servidor no ambiente da partida, e o que não escolheu segue o motor; com o motor na chave, o bot da assinatura continua sem chave. `acessos.test.ts` confere o ajuste, inclusive a pasta do Codex. Nenhum processo de motor real rodou. |
+| O bot na chave sem chave guardada falha com a frase que diz por quê | Passa por teste. `app.test.ts`: a criação e a edição para `chave` sem chave dão 409 `sem_chave`, e a chave de um motor não vale para o bot de outro; com a chave apagada depois, o turno do bot termina como `falhou` com o texto de `avisoDeBotSemChave`, o motor não é chamado e a sessão fica. `motor-claude-code.test.ts` confere que o processo não sobe. A recusa na criação e na edição chega ao cliente do celular com a frase do app (`contrato-app.test.ts`) e ao cliente do desktop como 409 `sem_chave` (`tests/contrato.rs`); o teste da janela do desktop vê o formulário ficar aberto com a frase. |
+| Trocar o acesso de um bot do Codex começa conversa nova só nele | Passa por teste (`app.test.ts`): a sessão do bot que troca é limpa e a de um vizinho, no mesmo motor, fica; num bot do Claude Code, trocar o acesso não limpa a sessão; a troca é recusada com `turno_em_andamento` enquanto ele responde; dizer `assinatura` a um bot que já rodava por ela, ou devolver ao padrão um bot da chave com o motor na chave, não limpa nada. `bots.test.ts` confere que a troca do acesso do motor esquece só a sessão dos bots que o seguem. Sem Codex de verdade. |
+| Um bot de antes continua igual | Passa por teste (`bots.test.ts`): um banco da versão 5 do esquema, aberto por esta versão, mantém o bot com o motor, o esforço e a sessão, com `acesso` nulo, e o turno dele chega ao motor sem acesso. `templates.test.ts` confere que um banco de versão anterior ganha os templates ao abrir, sem perder os bots. |
+| Criar, editar e apagar um template pela API | Passa por teste (`app.test.ts` e `templates.test.ts`): os três de fábrica, na ordem; criar, editar um campo e apagar, com um evento de cada; corpo fora do contrato com 400 e id que não existe com 404; as quatro rotas na lista das protegidas; o `/healthz` lendo a tabela. |
+
+Provas que rodaram em 02/12, nesta árvore:
+
+- `pnpm lint` e `pnpm typecheck`: limpos. `pnpm test`: 101 testes no `core`, 1166 no celular e 693 no servidor, todos passaram.
+- Desktop: `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` limpos; `cargo test --workspace` com 199, 17, 8, 13 e 155 testes, todos passaram.
+- `pnpm verificar`: 35 de 35, com o motor simulado, nos fluxos F0 a F5, O1, O2 e O4. O roteiro (`scripts/verificar.mjs`) não cria bot com `acesso` nem fala de templates: o que ele cobre aqui é o servidor de produção subindo com as migrações novas e o `/healthz` respondendo.
+
+Não feito nem visto:
+
+- nenhum turno com motor de verdade rodou pelo acesso de um bot, nem pela chave de API; só motores de mentira e o simulado;
+- a lista "Acesso" não foi vista numa janela nem num aparelho. As provas visuais do desktop (`scripts/desktop-prova-visual.ps1` e `scripts/macos/prova-visual.sh`) não rodaram depois de o formulário ganhar mais uma lista, e elas clicam por coordenada. As frases mais longas da tela "Motores" também não foram vistas;
+- os templates não têm tela nem uso, e nenhum teste do desktop nem do celular envia os eventos novos;
+- num servidor anterior a esta mudança, a escolha do acesso do bot não vale: os esquemas de criação e edição do bot eram objetos comuns do zod, que descartam o campo desconhecido, e o app não avisa. A criação e a edição com outros campos passam sem o acesso, e a edição só com `acesso` volta como `dados_invalidos`. Isso vem da leitura do esquema, não de um teste;
+- a tela "Motores" não avisa, ao apagar a chave, que os bots em `chave` vão falhar.
+
+O trabalho está no branch `esteira-acesso-por-bot`, sem commit, em cima de `e438b21`, o commit da tela "Motores".
 
 ## Riscos
 

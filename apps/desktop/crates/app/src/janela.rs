@@ -26,7 +26,7 @@ use awikabot_cliente::cor_do_bot::{ORDEM, cor_do_bot, nome_da_cor, nome_no_contr
 use awikabot_cliente::despareamento::Despareamento;
 use awikabot_cliente::endereco::normalizar_endereco;
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
-use awikabot_cliente::formulario_bot::{CamposBot, ErrosBot, campos_do_bot, edicao_do_bot, validar_bot};
+use awikabot_cliente::formulario_bot::{CamposBot, ErrosBot, OPCOES_DE_ACESSO, campos_do_bot, edicao_do_bot, validar_bot};
 use awikabot_cliente::guarda_de_rascunhos::{Dona, GuardaDeRascunhos};
 use awikabot_cliente::lista_de_bots::ListaDeBots;
 use awikabot_cliente::motores::{self, Lista, Motores, Operacao, rotulo_da_assinatura, rotulo_do_modo};
@@ -182,6 +182,8 @@ struct Formulario {
     esforco: String,
     /// Escolhida na linha de cores; `None` é a automática.
     cor: Option<CorDeBot>,
+    /// Escolhido na lista; vazio segue o acesso escolhido para o motor.
+    acesso: String,
     erros: ErrosBot,
     ocupado: bool,
     aviso: Option<SharedString>,
@@ -333,6 +335,7 @@ fn mensagem_do_erro(erro: &ErroApi) -> SharedString {
             "limite_de_turnos" => "O servidor já está com o máximo de respostas em andamento.",
             "nao_encontrado" => "Este bot não existe mais no servidor.",
             "dados_invalidos" => "O servidor não aceitou os dados enviados.",
+            "sem_chave" => "Não há chave de API guardada para o motor deste bot. Guarde a chave do motor ou escolha outro acesso.",
             _ => return None,
         })
     };
@@ -1246,6 +1249,7 @@ impl Janela {
             motor: campos.motor,
             esforco: campos.esforco,
             cor: campos.cor,
+            acesso: campos.acesso,
             erros: ErrosBot::default(),
             ocupado: false,
             aviso: None,
@@ -1334,6 +1338,14 @@ impl Janela {
         cx.notify();
     }
 
+    /// Vale para qualquer motor, ao criar e ao editar: quem diz se a chave existe é o servidor, ao salvar.
+    fn escolher_acesso_do_bot(&mut self, valor: &str, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        let Some(formulario) = &mut sessao.formulario else { return };
+        formulario.acesso = valor.to_owned();
+        cx.notify();
+    }
+
     fn editar_selecionado(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &self.tela else { return };
         let bot = sessao.selecionado.as_ref().and_then(|id| sessao.bots.iter().find(|bot| &bot.id == id)).cloned();
@@ -1363,6 +1375,7 @@ impl Janela {
             motor: formulario.motor.clone(),
             esforco: formulario.esforco.clone(),
             cor: formulario.cor,
+            acesso: formulario.acesso.clone(),
         };
         formulario.aviso = None;
         let entrada = match validar_bot(&campos) {
@@ -1642,7 +1655,8 @@ impl Janela {
                     Evento::AprovacaoPedida { aprovacao } | Evento::AprovacaoResolvida { aprovacao } => {
                         sessao.aprovacoes.aplicar_evento(aprovacao.clone());
                     }
-                    Evento::Texto { .. } | Evento::Ressincronizar => {}
+                    // O desktop ainda não tem tela de templates: o evento chega e não muda nada.
+                    Evento::Texto { .. } | Evento::Ressincronizar | Evento::TemplateSalvo { .. } | Evento::TemplateApagado { .. } => {}
                 }
                 let recarregar = match sessao.selecionado.clone() {
                     Some(bot_id) => (sessao.conversa.aplicar(&bot_id, &evento) == Efeito::Recarregar).then_some(bot_id),
@@ -1814,7 +1828,7 @@ fn do_bot(evento: &Evento) -> Option<&str> {
         Evento::BotSalvo { bot } => Some(&bot.id),
         Evento::TurnoIniciado { bot_id, .. } | Evento::Texto { bot_id, .. } | Evento::TurnoTerminado { bot_id, .. } => Some(bot_id),
         Evento::AprovacaoPedida { aprovacao } | Evento::AprovacaoResolvida { aprovacao } => Some(&aprovacao.bot_id),
-        Evento::Ressincronizar => None,
+        Evento::Ressincronizar | Evento::TemplateSalvo { .. } | Evento::TemplateApagado { .. } => None,
     }
 }
 
@@ -2565,7 +2579,7 @@ impl Janela {
     }
 
     /// Uma lista de escolha única, em botões: o marcado tem a cor de destaque. Cada item tem o nome de
-    /// teste `{lista}-{valor}`, com `vazio` no lugar do valor vazio ("Auto" e "Padrão").
+    /// teste `{lista}-{valor}`, com `vazio` no lugar do valor vazio ("Auto", "Padrão" e "Padrão do motor").
     fn lista_do_formulario(
         &self,
         lista: &'static str,
@@ -2666,6 +2680,25 @@ impl Janela {
                 },
                 tema::texto_apagado(),
             ));
+        let opcoes_do_acesso =
+            OPCOES_DE_ACESSO.iter().map(|(valor, rotulo)| Opcao { valor: (*valor).to_owned(), rotulo: (*rotulo).to_owned() }).collect();
+        let acesso = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(rotulo_do_campo("Acesso"))
+            .child(self.lista_do_formulario(
+                "acesso",
+                opcoes_do_acesso,
+                Some(formulario.acesso.as_str()),
+                Self::escolher_acesso_do_bot,
+                cx,
+            ))
+            .child(texto_pequeno(
+                "Como este bot paga pelo uso do motor. Padrão do motor segue o acesso escolhido para o motor; a chave de API é a guardada para ele.",
+                tema::texto_apagado(),
+            ))
+            .children(formulario.erros.acesso.clone().map(|erro| texto_pequeno(erro, tema::estado_de_erro())));
         let titulo: SharedString = match &formulario.bot {
             Some(bot) => format!("Editar {}", bot.nome).into(),
             None => "Novo bot".into(),
@@ -2706,6 +2739,7 @@ impl Janela {
                         ))
                         .children(esforco)
                         .child(cor)
+                        .child(acesso)
                         .child(campo_do_formulario(
                             "Instruções",
                             &formulario.instrucoes,
@@ -2872,7 +2906,7 @@ impl Janela {
                         .flex_col()
                         .gap_3()
                         .child(div().text_color(tema::texto_secundario()).child(
-                            "O acesso de cada motor vale para todos os bots dele. A chave de API fica guardada no servidor: depois de guardada, ela não volta ao app.",
+                            "O acesso de cada motor vale para os bots dele sem acesso próprio. A chave de API fica guardada no servidor: depois de guardada, ela não volta ao app.",
                         ))
                         .child(conteudo),
                 ),
@@ -2954,7 +2988,7 @@ mod testes {
     use std::sync::atomic::AtomicUsize;
     use std::time::{Duration, Instant};
 
-    use awikabot_cliente::contrato::{AcessoDoMotorAssinatura, BotEdicao, BotEntrada};
+    use awikabot_cliente::contrato::{AcessoDoMotorAssinatura, BotEdicao, BotEntrada, ModoDeAcesso};
     use awikabot_cliente::despareamento::Revogacao;
     use awikabot_cliente::servidor_de_teste::{RespostaFalsa, ServidorDeTeste, ServidorFalso};
     use awikabot_cliente::sessao::CofreEmMemoria;
@@ -3094,7 +3128,7 @@ mod testes {
         Api::new()
             .criar_bot(
                 &sessao.credencial(),
-                &BotEntrada { nome: nome.into(), instrucoes: None, modelo: None, motor: None, esforco: None, cor: None },
+                &BotEntrada { nome: nome.into(), instrucoes: None, modelo: None, motor: None, esforco: None, cor: None, acesso: None },
             )
             .expect("criar bot pela API")
     }
@@ -3381,7 +3415,8 @@ mod testes {
 
         // Enquanto ela não chega, outro aparelho cria um bot e renomeia o primeiro, e o fluxo traz as duas mudanças.
         let novo = criar_bot_pela_api(&guardada, "Vigia");
-        let edicao = BotEdicao { nome: Some("Scout editado".into()), instrucoes: None, modelo: None, esforco: None, cor: None };
+        let edicao =
+            BotEdicao { nome: Some("Scout editado".into()), instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None };
         Api::new().editar_bot(&credencial, &scout.id, &edicao).expect("editar pela API");
         esperar(&mut cx, &janela, "o bot novo e a edição pelo fluxo", |janela| {
             aberta(janela).is_some_and(|sessao| {
@@ -3627,6 +3662,52 @@ mod testes {
         clicar(&mut cx, "cor-automatica");
         clicar(&mut cx, "salvar-bot");
         esperar_fora(&mut cx, "cor automática no servidor", || listar()[0].cor.is_none());
+        esperar(&mut cx, &janela, "formulário fechado", formulario_fechado);
+    }
+
+    #[gpui::test]
+    fn escolhe_o_acesso_do_bot_pela_lista_e_mostra_a_recusa_da_chave_que_nao_existe(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let servidor = ServidorDeTeste::subir();
+        let guardada = parear_pela_api(&servidor, "Computador de teste");
+        let (janela, mut cx) = abrir(&cofre_com(&guardada), cx);
+        esperar(&mut cx, &janela, "sessão conectada", conectada);
+        let listar = || Api::new().listar_bots(&guardada.credencial()).expect("listar").bots;
+        let acesso_no_formulario =
+            |janela: &Janela| aberta(janela).and_then(|sessao| sessao.formulario.as_ref()).map(|formulario| formulario.acesso.clone());
+
+        // O formulário abre seguindo o acesso do motor, com as três opções na tela.
+        clicar(&mut cx, "novo-bot");
+        for seletor in ["acesso-vazio", "acesso-assinatura", "acesso-chave"] {
+            assert!(na_tela(&mut cx, seletor), "falta na tela: {seletor}");
+        }
+        janela.read_with(&cx, |janela, _| assert_eq!(acesso_no_formulario(janela).as_deref(), Some("")));
+        cx.simulate_input("Scout");
+        clicar(&mut cx, "acesso-assinatura");
+        clicar(&mut cx, "salvar-bot");
+        esperar(&mut cx, &janela, "bot criado e formulário fechado", |janela| {
+            formulario_fechado(janela) && aberta(janela).is_some_and(|sessao| sessao.bots.len() == 1)
+        });
+        assert_eq!(listar()[0].acesso, Some(ModoDeAcesso::Assinatura));
+
+        // A edição abre com o acesso do bot. A chave que ninguém guardou para o motor é recusada pelo
+        // servidor: o formulário fica aberto, com a escolha e a frase, e o bot continua como estava.
+        clicar(&mut cx, "editar-bot");
+        janela.read_with(&cx, |janela, _| assert_eq!(acesso_no_formulario(janela).as_deref(), Some("assinatura")));
+        clicar(&mut cx, "acesso-chave");
+        clicar(&mut cx, "salvar-bot");
+        esperar(&mut cx, &janela, "recusa da chave no formulário", |janela| {
+            aberta(janela).and_then(|sessao| sessao.formulario.as_ref()).is_some_and(|formulario| {
+                !formulario.ocupado && formulario.aviso.as_ref().is_some_and(|aviso| aviso.contains("chave de API guardada"))
+            })
+        });
+        janela.read_with(&cx, |janela, _| assert_eq!(acesso_no_formulario(janela).as_deref(), Some("chave")));
+        assert_eq!(listar()[0].acesso, Some(ModoDeAcesso::Assinatura));
+
+        // "Padrão do motor" devolve o bot ao acesso do motor.
+        clicar(&mut cx, "acesso-vazio");
+        clicar(&mut cx, "salvar-bot");
+        esperar_fora(&mut cx, "acesso de volta ao do motor no servidor", || listar()[0].acesso.is_none());
         esperar(&mut cx, &janela, "formulário fechado", formulario_fechado);
     }
 

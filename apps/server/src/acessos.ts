@@ -3,11 +3,13 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import path from 'node:path';
 import { MOTOR_PADRAO, type AcessoDoMotor, type Catalogo, type ModoDeAcesso } from '@awikabot/core';
 import { MOTOR_ANTIGRAVITY, MOTOR_CODEX } from './catalogo';
-import type { AjusteDeAmbiente } from './motor';
+import type { AjusteDeAmbiente, AjusteDoTurno } from './motor';
 
 /**
  * O acesso de cada motor de agente: a assinatura, com o login feito no servidor pela ferramenta do
- * próprio motor, ou uma chave de API, que a pessoa guarda pelo app. Vale para todos os bots do motor.
+ * próprio motor, ou uma chave de API, que a pessoa guarda pelo app. Vale para o juiz e para todo bot
+ * do motor que não escolheu o próprio acesso; o bot que escolheu roda com o dele, com a mesma chave
+ * guardada para o motor.
  *
  * Tudo fica em `<AWIKA_DADOS>/acessos`, fora do banco e do backup, só para o dono:
  *   - `modos.json`: o modo escolhido de cada motor. Sem escolha, o motor roda com o ambiente da
@@ -111,9 +113,18 @@ export class AcessosDosMotores {
     return depois ? { acesso: depois, mudou: depois.modo !== antes.modo } : 'nao_encontrado';
   }
 
-  /** O ajuste do ambiente do processo do motor num turno, conforme o acesso escolhido. */
-  ajusteDoTurno(motor: string): AjusteDeAmbiente | undefined {
-    const escolhido = this.modos()[motor];
+  /**
+   * O ajuste do ambiente do processo do motor num turno. Vale o acesso do bot, se ele escolheu um;
+   * sem escolha do bot (`null`, e o juiz), vale o do motor.
+   *
+   * A diferença entre os dois está na chave que sumiu: o motor que a perdeu volta para a assinatura,
+   * e a tela "Motores" diz isso; o bot que pediu a chave não roda pela assinatura sem a pessoa saber,
+   * e o turno dele recebe `sem_chave`.
+   */
+  ajusteDoTurno(motor: string): AjusteDeAmbiente | undefined;
+  ajusteDoTurno(motor: string, acessoDoBot: ModoDeAcesso | null): AjusteDoTurno;
+  ajusteDoTurno(motor: string, acessoDoBot: ModoDeAcesso | null = null): AjusteDoTurno {
+    const escolhido = acessoDoBot ?? this.modos()[motor];
     // Nada escolhido: o motor roda com o ambiente da partida, como antes desta escolha existir.
     if (escolhido === undefined) return undefined;
     if (escolhido === 'chave') {
@@ -123,10 +134,21 @@ export class AcessosDosMotores {
       const variavel = VARIAVEL_DA_CHAVE[motor];
       const chave = variavel === undefined ? null : this.lerChave(motor);
       if (variavel !== undefined && chave !== null) return { definir: { [variavel]: chave }, tirar: [] };
+      if (acessoDoBot === 'chave') return 'sem_chave';
     }
-    // A assinatura, ou a chave que sumiu do disco: nenhuma chave chega ao motor, e vale o login da conta.
+    // A assinatura, ou a chave do motor que sumiu do disco: nenhuma chave chega ao motor, e vale o login da conta.
     const variavel = VARIAVEL_DA_CHAVE[motor];
     return { definir: {}, tirar: variavel !== undefined ? [variavel] : motor === MOTOR_CODEX ? VARIAVEIS_DE_CHAVE_DO_CODEX : [] };
+  }
+
+  /**
+   * O acesso que vale para um bot: o dele, ou o do motor. `null` para um motor fora do catálogo.
+   * Serve para saber se uma edição do bot muda o lugar onde o motor guarda as conversas. O bot que
+   * pede a chave conta como chave mesmo sem ela guardada: a última conversa dele ficou na pasta dela.
+   */
+  acessoEfetivo(motor: string, acessoDoBot: ModoDeAcesso | null): ModoDeAcesso | null {
+    const doMotor = this.acesso(motor);
+    return doMotor ? (acessoDoBot ?? doMotor.modo) : null;
   }
 
   private motores(): Catalogo['motores'] {

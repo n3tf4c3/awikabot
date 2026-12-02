@@ -14,9 +14,11 @@ import {
   EsquemaListaAcessos,
   EsquemaListaBots,
   EsquemaListaMensagens,
+  EsquemaListaTemplates,
   EsquemaRespostaPareamento,
   EsquemaRespostaTurno,
   EsquemaSaude,
+  EsquemaTemplate,
   MOTOR_PADRAO,
   VERSAO_PROTOCOLO,
   type Evento,
@@ -29,7 +31,7 @@ import { gravarSessaoMotor, obterBot } from './bots';
 import { CATALOGO, MOTOR_ANTIGRAVITY, MOTOR_CODEX } from './catalogo';
 import { criarCodigo, enderecosDeAviso, LimitadorDeTentativas, revogar, VALIDADE_CODIGO_MS } from './dispositivos';
 import { Barramento } from './eventos';
-import type { Motor, PedidoMotor, ResultadoMotor } from './motor';
+import { ajustarAmbiente, avisoDeBotSemChave, comAcesso, type Motor, type PedidoMotor, type ResultadoMotor } from './motor';
 import { criarMotorSimulado } from './motor-simulado';
 import { GestorDeTurnos } from './turnos';
 
@@ -63,13 +65,6 @@ function montar(
 ) {
   const banco = abrirBanco(':memory:');
   const barramento = new Barramento();
-  const turnos = new GestorDeTurnos({
-    banco,
-    barramento,
-    motor: opcoes.motor ?? criarMotorSimulado({ atrasoMs: opcoes.atrasoMs ?? 1 }),
-    limite: opcoes.limite ?? 4,
-    pastaDosBots: pastaTemporaria,
-  });
   pastasDeAcessos += 1;
   const casa = path.join(pastaTemporaria, `casa-${pastasDeAcessos}`);
   const acessos = new AcessosDosMotores({
@@ -77,6 +72,16 @@ function montar(
     catalogo: CATALOGO,
     ambientes: { [MOTOR_PADRAO]: { HOME: casa }, [MOTOR_CODEX]: { HOME: casa, CODEX_HOME: path.join(casa, 'codex') }, [MOTOR_ANTIGRAVITY]: { HOME: casa } },
     codex: { binario: process.execPath, prefixo: [loginDoCodexDeMentira] },
+  });
+  const turnos = new GestorDeTurnos({
+    banco,
+    barramento,
+    // Como em produção: cada turno leva o ajuste do acesso que vale para o bot.
+    motor: comAcesso(opcoes.motor ?? criarMotorSimulado({ atrasoMs: opcoes.atrasoMs ?? 1 }), (motor, acesso) =>
+      acessos.ajusteDoTurno(motor, acesso),
+    ),
+    limite: opcoes.limite ?? 4,
+    pastaDosBots: pastaTemporaria,
   });
   const app = criarApp({
     versao: '9.9.9-teste',
@@ -129,7 +134,7 @@ function montar(
     expect(turnos.ativo(botId)).toBe(false);
   };
 
-  return { app, banco, barramento, turnos, pedir, parearAparelho, esperarFimDoTurno };
+  return { app, banco, barramento, turnos, acessos, pedir, parearAparelho, esperarFimDoTurno };
 }
 
 let ambiente: ReturnType<typeof montar>;
@@ -170,7 +175,7 @@ describe('saúde', () => {
     expect(await erroDe(resposta)).toBe('banco_indisponivel');
   });
 
-  it.each(['dispositivos', 'codigos_pareamento', 'bots', 'mensagens', 'aprovacoes'])(
+  it.each(['dispositivos', 'codigos_pareamento', 'bots', 'mensagens', 'aprovacoes', 'templates'])(
     'responde 503 quando falta a tabela %s, e ok com ela vazia',
     async (tabela) => {
       ambiente.banco.exec(`DELETE FROM aprovacoes; DELETE FROM mensagens; DELETE FROM ${tabela}`);
@@ -333,6 +338,10 @@ describe('autenticação', () => {
       ['GET', '/v1/bots/abcdefgh12345678/mensagens'],
       ['POST', '/v1/bots/abcdefgh12345678/turnos'],
       ['POST', '/v1/bots/abcdefgh12345678/turnos/atual/parar'],
+      ['GET', '/v1/templates'],
+      ['POST', '/v1/templates'],
+      ['PATCH', '/v1/templates/abcdefgh12345678'],
+      ['DELETE', '/v1/templates/abcdefgh12345678'],
       ['GET', '/v1/eventos'],
       ['GET', '/v1/rota-que-nao-existe'],
     ];
@@ -360,7 +369,7 @@ describe('bots (F2)', () => {
   it('não expõe a sessão do motor', async () => {
     const criado = await ambiente.pedir('/v1/bots', { token, corpo: { nome: 'Scout' } });
     expect(Object.keys((await criado.json()) as object).sort()).toEqual(
-      ['atualizadoEm', 'cor', 'criadoEm', 'esforco', 'id', 'instrucoes', 'modelo', 'motor', 'nome', 'turnoAtivo'].sort(),
+      ['acesso', 'atualizadoEm', 'cor', 'criadoEm', 'esforco', 'id', 'instrucoes', 'modelo', 'motor', 'nome', 'turnoAtivo'].sort(),
     );
   });
 
@@ -595,6 +604,238 @@ describe('acesso dos motores', () => {
     const deVolta = await ambiente.pedir(`/v1/motores/${MOTOR_CODEX}/chave`, { token, metodo: 'DELETE' });
     expect(EsquemaAcessoDoMotor.parse(await deVolta.json())).toMatchObject({ modo: 'assinatura', chaveGuardada: false });
     expect(obterBot(ambiente.banco, doCodex.id)?.sessaoMotor).toBeNull();
+  });
+});
+
+describe('acesso de cada bot', () => {
+  const CHAVE = 'sk-ant-chave-de-teste-0123456789';
+  const AMBIENTE_DA_PARTIDA = { HOME: '/casa', ANTHROPIC_API_KEY: 'chave-do-ambiente-do-servidor' };
+
+  /** Um motor que guarda cada pedido que recebe e termina o turno na hora. */
+  function montarComMotorQueAnota() {
+    const pedidos: PedidoMotor[] = [];
+    const motor: Motor = (pedido) => {
+      pedidos.push(pedido);
+      return { parar: () => {}, fim: Promise.resolve({ estado: 'completa', texto: 'ok', sessao: pedido.sessao ?? 'sessao-nova' }) };
+    };
+    ambiente = montar({ motor });
+    return pedidos;
+  }
+  const criar = (corpo: unknown) => ambiente.pedir('/v1/bots', { token, corpo });
+  const editar = (id: string, corpo: unknown) => ambiente.pedir(`/v1/bots/${id}`, { token, metodo: 'PATCH', corpo });
+  const guardarChave = (motor: string, chave = CHAVE) => ambiente.pedir(`/v1/motores/${motor}/chave`, { token, metodo: 'PUT', corpo: { chave } });
+  const rodar = async (botId: string) => {
+    expect((await ambiente.pedir(`/v1/bots/${botId}/turnos`, { token, corpo: { texto: 'oi' } })).status).toBe(201);
+    await ambiente.esperarFimDoTurno(botId);
+  };
+
+  it('o bot nasce seguindo o acesso do motor, e pode escolher o dele na criação e na edição', async () => {
+    const semEscolha = EsquemaBot.parse(await (await criar({ nome: 'Padrão' })).json());
+    expect(semEscolha.acesso).toBeNull();
+
+    const criado = await criar({ nome: 'Assinatura', acesso: 'assinatura' });
+    expect(criado.status).toBe(201);
+    const bot = EsquemaBot.parse(await criado.json());
+    expect(bot.acesso).toBe('assinatura');
+
+    // A edição que não fala do acesso não o muda; `null` volta a seguir o motor.
+    expect(EsquemaBot.parse(await (await editar(bot.id, { nome: 'Outro nome' })).json()).acesso).toBe('assinatura');
+    expect(EsquemaBot.parse(await (await editar(bot.id, { acesso: null })).json()).acesso).toBeNull();
+    const lista = EsquemaListaBots.parse(await (await ambiente.pedir('/v1/bots', { token })).json());
+    expect(lista.bots.map((item) => [item.nome, item.acesso])).toEqual([
+      ['Padrão', null],
+      ['Outro nome', null],
+    ]);
+
+    for (const resposta of [await criar({ nome: 'X', acesso: 'gratis' }), await editar(bot.id, { acesso: 'gratis' })]) {
+      expect([resposta.status, await erroDe(resposta)]).toEqual([400, 'dados_invalidos']);
+    }
+  });
+
+  it('a chave só vale para o bot depois de guardada para o motor dele', async () => {
+    const recusado = await criar({ nome: 'Chave', acesso: 'chave' });
+    expect([recusado.status, await erroDe(recusado)]).toEqual([409, 'sem_chave']);
+    expect(EsquemaListaBots.parse(await (await ambiente.pedir('/v1/bots', { token })).json()).bots).toEqual([]);
+
+    const bot = EsquemaBot.parse(await (await criar({ nome: 'Scout' })).json());
+    const edicao = await editar(bot.id, { acesso: 'chave' });
+    expect([edicao.status, await erroDe(edicao)]).toEqual([409, 'sem_chave']);
+    expect(obterBot(ambiente.banco, bot.id)?.acesso).toBeNull();
+
+    // A chave de um motor não serve ao bot de outro.
+    await guardarChave(MOTOR_CODEX, 'sk-proj-chave-de-teste-0123456789');
+    expect((await editar(bot.id, { acesso: 'chave' })).status).toBe(409);
+
+    await guardarChave(MOTOR_PADRAO);
+    const criado = await criar({ nome: 'Chave', acesso: 'chave' });
+    expect(criado.status).toBe(201);
+    const texto = await criado.text();
+    expect(texto).not.toContain(CHAVE);
+    expect(EsquemaBot.parse(JSON.parse(texto)).acesso).toBe('chave');
+    expect(EsquemaBot.parse(await (await editar(bot.id, { acesso: 'chave' })).json()).acesso).toBe('chave');
+  });
+
+  it('cada turno roda com o acesso do bot, e o que não escolheu segue o do motor', async () => {
+    const pedidos = montarComMotorQueAnota();
+    token = (await ambiente.parearAparelho()).token;
+    await guardarChave(MOTOR_PADRAO);
+    const padrao = EsquemaBot.parse(await (await criar({ nome: 'Padrão' })).json());
+    const pelaChave = EsquemaBot.parse(await (await criar({ nome: 'Chave', acesso: 'chave' })).json());
+    const pelaAssinatura = EsquemaBot.parse(await (await criar({ nome: 'Assinatura', acesso: 'assinatura' })).json());
+    const ambienteDoTurno = async (botId: string) => {
+      await rodar(botId);
+      const pedido = pedidos.at(-1);
+      return ajustarAmbiente(AMBIENTE_DA_PARTIDA, pedido?.ajusteDeAmbiente);
+    };
+
+    // Com o motor na assinatura, só o bot da chave leva a chave guardada ao processo.
+    expect(await ambienteDoTurno(padrao.id)).toEqual(AMBIENTE_DA_PARTIDA);
+    expect(await ambienteDoTurno(pelaChave.id)).toEqual({ HOME: '/casa', ANTHROPIC_API_KEY: CHAVE });
+    expect(await ambienteDoTurno(pelaAssinatura.id)).toEqual({ HOME: '/casa' });
+
+    // Com o motor na chave, o bot da assinatura continua sem chave nenhuma no ambiente.
+    await ambiente.pedir(`/v1/motores/${MOTOR_PADRAO}/acesso`, { token, metodo: 'PUT', corpo: { modo: 'chave' } });
+    expect(await ambienteDoTurno(padrao.id)).toEqual({ HOME: '/casa', ANTHROPIC_API_KEY: CHAVE });
+    expect(await ambienteDoTurno(pelaAssinatura.id)).toEqual({ HOME: '/casa' });
+    expect(await ambienteDoTurno(pelaChave.id)).toEqual({ HOME: '/casa', ANTHROPIC_API_KEY: CHAVE });
+
+    // A chave não aparece na conversa nem na lista de bots.
+    for (const caminho of ['/v1/bots', `/v1/bots/${pelaChave.id}/mensagens`]) {
+      expect(await (await ambiente.pedir(caminho, { token })).text()).not.toContain(CHAVE);
+    }
+  });
+
+  it('o bot da chave não roda pela assinatura quando a chave some: o turno falha e diz por quê', async () => {
+    const pedidos = montarComMotorQueAnota();
+    token = (await ambiente.parearAparelho()).token;
+    await guardarChave(MOTOR_PADRAO);
+    const bot = EsquemaBot.parse(await (await criar({ nome: 'Chave', acesso: 'chave' })).json());
+    await rodar(bot.id);
+    expect(pedidos).toHaveLength(1);
+
+    await ambiente.pedir(`/v1/motores/${MOTOR_PADRAO}/chave`, { token, metodo: 'DELETE' });
+    await rodar(bot.id);
+    // O motor não subiu de novo, e a sessão do turno anterior continua no bot.
+    expect(pedidos).toHaveLength(1);
+    expect(obterBot(ambiente.banco, bot.id)?.sessaoMotor).toBe('sessao-nova');
+    const lista = EsquemaListaMensagens.parse(await (await ambiente.pedir(`/v1/bots/${bot.id}/mensagens`, { token })).json());
+    expect(lista.mensagens.at(-1)).toMatchObject({ papel: 'bot', estado: 'falhou', texto: avisoDeBotSemChave(MOTOR_PADRAO) });
+
+    // É pela edição que o bot sai da chave que não existe mais.
+    expect(EsquemaBot.parse(await (await editar(bot.id, { acesso: null })).json()).acesso).toBeNull();
+    await rodar(bot.id);
+    expect(pedidos).toHaveLength(2);
+  });
+
+  it('no Codex, o bot que troca de acesso começa conversa nova, e só ele', async () => {
+    const terminar: (() => void)[] = [];
+    const motor: Motor = (pedido) => ({
+      parar: () => {},
+      fim: new Promise<ResultadoMotor>((ok) => {
+        terminar.push(() => ok({ estado: 'completa', texto: 'ok', sessao: pedido.sessao ?? 'sessao-nova' }));
+      }),
+    });
+    ambiente = montar({ motor });
+    token = (await ambiente.parearAparelho()).token;
+    await guardarChave(MOTOR_CODEX, 'sk-proj-chave-de-teste-0123456789');
+    await guardarChave(MOTOR_PADRAO);
+    const novo = async (corpo: object) => EsquemaBot.parse(await (await criar({ motor: MOTOR_CODEX, ...corpo })).json());
+    const bot = await novo({ nome: 'Troca' });
+    const vizinho = await novo({ nome: 'Vizinho' });
+    const comChave = await novo({ nome: 'Com chave', acesso: 'chave' });
+    const doClaude = EsquemaBot.parse(await (await criar({ nome: 'Claude' })).json());
+    for (const item of [bot, vizinho, comChave, doClaude]) gravarSessaoMotor(ambiente.banco, item.id, `sessao-de-${item.nome}`);
+    const sessao = (id: string) => obterBot(ambiente.banco, id)?.sessaoMotor;
+
+    // Dizer "assinatura" a um bot que já rodava por ela, pelo motor, não muda a pasta das conversas.
+    expect((await editar(bot.id, { acesso: 'assinatura' })).status).toBe(200);
+    expect(sessao(bot.id)).toBe('sessao-de-Troca');
+
+    // A troca espera o turno do bot terminar: ele ainda grava a sessão da pasta de antes.
+    expect((await ambiente.pedir(`/v1/bots/${bot.id}/turnos`, { token, corpo: { texto: 'oi' } })).status).toBe(201);
+    const respondendo = await editar(bot.id, { acesso: 'chave' });
+    expect([respondendo.status, await erroDe(respondendo)]).toEqual([409, 'turno_em_andamento']);
+    // O resto do bot continua editável no meio do turno.
+    expect((await editar(bot.id, { nome: 'Troca 2' })).status).toBe(200);
+    for (const fim of terminar) fim();
+    await ambiente.esperarFimDoTurno(bot.id);
+
+    expect(EsquemaBot.parse(await (await editar(bot.id, { acesso: 'chave' })).json()).acesso).toBe('chave');
+    expect(sessao(bot.id)).toBeNull();
+    expect(sessao(vizinho.id)).toBe('sessao-de-Vizinho');
+
+    // A troca do acesso do motor leva os bots que o seguem, não o que tem o próprio acesso.
+    gravarSessaoMotor(ambiente.banco, bot.id, 'sessao-da-pasta-da-chave');
+    const doMotor = await ambiente.pedir(`/v1/motores/${MOTOR_CODEX}/acesso`, { token, metodo: 'PUT', corpo: { modo: 'chave' } });
+    expect(doMotor.status).toBe(200);
+    expect(sessao(vizinho.id)).toBeNull();
+    expect(sessao(bot.id)).toBe('sessao-da-pasta-da-chave');
+    expect(sessao(comChave.id)).toBe('sessao-de-Com chave');
+
+    // Voltar a seguir o motor, que agora roda pela chave, deixa o bot na mesma pasta.
+    expect((await editar(bot.id, { acesso: null })).status).toBe(200);
+    expect(sessao(bot.id)).toBe('sessao-da-pasta-da-chave');
+
+    // Em motor que guarda as conversas num lugar só, trocar o acesso do bot não perde a conversa.
+    expect((await editar(doClaude.id, { acesso: 'chave' })).status).toBe(200);
+    expect(sessao(doClaude.id)).toBe('sessao-de-Claude');
+  });
+});
+
+describe('templates', () => {
+  const listar = async () => EsquemaListaTemplates.parse(await (await ambiente.pedir('/v1/templates', { token })).json()).templates;
+
+  it('o banco novo traz três templates, na ordem em que nasceram', async () => {
+    const templates = await listar();
+    expect(templates.map((template) => template.nome)).toEqual(['Programador', 'Revisor', 'Pesquisador']);
+    for (const template of templates) expect(template.instrucoes.length).toBeGreaterThan(50);
+  });
+
+  it('cria, edita e apaga um template, e avisa os apps de cada mudança', async () => {
+    const eventos: Evento[] = [];
+    ambiente.barramento.assinar(undefined, (item) => eventos.push(item.evento));
+
+    const criado = await ambiente.pedir('/v1/templates', { token, corpo: { nome: ' Testador ', instrucoes: 'Escreva o teste antes.' } });
+    expect(criado.status).toBe(201);
+    const template = EsquemaTemplate.parse(await criado.json());
+    expect(template).toMatchObject({ nome: 'Testador', instrucoes: 'Escreva o teste antes.' });
+    expect((await listar()).map((item) => item.nome)).toEqual(['Programador', 'Revisor', 'Pesquisador', 'Testador']);
+
+    const editado = await ambiente.pedir(`/v1/templates/${template.id}`, { token, metodo: 'PATCH', corpo: { nome: 'Testador 2' } });
+    expect(EsquemaTemplate.parse(await editado.json())).toMatchObject({ id: template.id, nome: 'Testador 2', instrucoes: 'Escreva o teste antes.' });
+
+    const apagado = await ambiente.pedir(`/v1/templates/${template.id}`, { token, metodo: 'DELETE' });
+    expect(apagado.status).toBe(204);
+    expect((await listar()).map((item) => item.nome)).toEqual(['Programador', 'Revisor', 'Pesquisador']);
+
+    expect(eventos.map((evento) => evento.tipo)).toEqual(['template_salvo', 'template_salvo', 'template_apagado']);
+    expect(eventos.at(-1)).toEqual({ tipo: 'template_apagado', templateId: template.id });
+    for (const evento of eventos) EsquemaEvento.parse(evento);
+  });
+
+  it('os templates de fábrica são linhas como as outras: a pessoa edita e apaga', async () => {
+    const [programador] = await listar();
+    const editado = await ambiente.pedir(`/v1/templates/${programador!.id}`, { token, metodo: 'PATCH', corpo: { instrucoes: '' } });
+    expect(EsquemaTemplate.parse(await editado.json())).toMatchObject({ nome: 'Programador', instrucoes: '' });
+    expect((await ambiente.pedir(`/v1/templates/${programador!.id}`, { token, metodo: 'DELETE' })).status).toBe(204);
+    expect((await listar()).map((item) => item.nome)).toEqual(['Revisor', 'Pesquisador']);
+  });
+
+  it('recusa template fora do contrato e responde 404 ao que não existe', async () => {
+    const invalidos: unknown[] = [{ nome: '  ' }, { nome: 'x'.repeat(61) }, { nome: 'Ok', instrucoes: 'x'.repeat(8001) }, { instrucoes: 'sem nome' }];
+    for (const corpo of invalidos) {
+      const resposta = await ambiente.pedir('/v1/templates', { token, corpo });
+      expect([resposta.status, await erroDe(resposta)]).toEqual([400, 'dados_invalidos']);
+    }
+    const [programador] = await listar();
+    const vazia = await ambiente.pedir(`/v1/templates/${programador!.id}`, { token, metodo: 'PATCH', corpo: {} });
+    expect([vazia.status, await erroDe(vazia)]).toEqual([400, 'dados_invalidos']);
+
+    const edicao = await ambiente.pedir('/v1/templates/abcdefgh12345678', { token, metodo: 'PATCH', corpo: { nome: 'X' } });
+    expect(edicao.status).toBe(404);
+    const apagar = await ambiente.pedir('/v1/templates/abcdefgh12345678', { token, metodo: 'DELETE' });
+    expect([apagar.status, await erroDe(apagar)]).toEqual([404, 'nao_encontrado']);
+    expect(await listar()).toHaveLength(3);
   });
 });
 

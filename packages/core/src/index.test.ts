@@ -8,10 +8,14 @@ import {
   EsquemaBotEntrada,
   EsquemaCatalogo,
   EsquemaEvento,
+  EsquemaListaTemplates,
   EsquemaPedidoPareamento,
   EsquemaPedidoTurno,
   EsquemaInfoDoServidor,
   EsquemaSaude,
+  EsquemaTemplate,
+  EsquemaTemplateEdicao,
+  EsquemaTemplateEntrada,
   LIMITES,
   MOTOR_PADRAO,
   VERSAO_PROTOCOLO,
@@ -76,7 +80,28 @@ describe('pareamento', () => {
 
 describe('bots', () => {
   it('preenche instruções e modelo quando não vêm', () => {
-    expect(EsquemaBotEntrada.parse({ nome: ' Scout ' })).toEqual({ nome: 'Scout', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null });
+    expect(EsquemaBotEntrada.parse({ nome: ' Scout ' })).toEqual({
+      nome: 'Scout',
+      instrucoes: '',
+      modelo: null,
+      motor: 'claude-code',
+      esforco: null,
+      acesso: null,
+    });
+  });
+
+  it('o acesso do bot é a assinatura, a chave ou nulo, que segue o do motor', () => {
+    expect(EsquemaBotEntrada.parse({ nome: 'Scout', acesso: 'chave' }).acesso).toBe('chave');
+    expect(EsquemaBotEntrada.parse({ nome: 'Scout', acesso: 'assinatura' }).acesso).toBe('assinatura');
+    expect(EsquemaBotEntrada.parse({ nome: 'Scout', acesso: null }).acesso).toBeNull();
+    for (const acesso of ['api', 'Chave', '', 1, true]) {
+      expect(EsquemaBotEntrada.safeParse({ nome: 'Scout', acesso }).success, String(acesso)).toBe(false);
+      expect(EsquemaBotEdicao.safeParse({ acesso }).success, String(acesso)).toBe(false);
+    }
+    // Na edição, ausente é "não mexer" e nulo é "voltar a seguir o motor".
+    expect(EsquemaBotEdicao.parse({ acesso: 'chave' })).toEqual({ acesso: 'chave' });
+    expect(EsquemaBotEdicao.parse({ acesso: null })).toEqual({ acesso: null });
+    expect(EsquemaBotEdicao.parse({ nome: 'Novo' })).toEqual({ nome: 'Novo' });
   });
 
   it.each([['--dangerously-skip-permissions'], ['-p'], ['modelo com espaço'], ['a;b'], ['']])(
@@ -129,7 +154,7 @@ describe('bots', () => {
       atualizadoEm: 1,
       turnoAtivo: false,
     };
-    expect(EsquemaBot.parse(antigo)).toEqual({ ...antigo, motor: MOTOR_PADRAO, esforco: null, cor: null });
+    expect(EsquemaBot.parse(antigo)).toEqual({ ...antigo, motor: MOTOR_PADRAO, esforco: null, cor: null, acesso: null });
   });
 
   it('aceita só as cores da lista, ou a automática', () => {
@@ -234,5 +259,37 @@ describe('aprovações', () => {
     expect(EsquemaDecisaoAprovacao.parse({ decisao: 'negar' })).toEqual({ decisao: 'negar' });
     expect(EsquemaDecisaoAprovacao.safeParse({ decisao: 'allow' }).success).toBe(false);
     expect(EsquemaDecisaoAprovacao.safeParse({}).success).toBe(false);
+  });
+});
+
+describe('templates', () => {
+  const template = { id: 'abcdefgh12345678', nome: 'Revisor', instrucoes: 'Leia o que mudou.', criadoEm: 1, atualizadoEm: 2 };
+
+  it('apara o nome e preenche as instruções que não vêm', () => {
+    expect(EsquemaTemplateEntrada.parse({ nome: ' Revisor ' })).toEqual({ nome: 'Revisor', instrucoes: '' });
+  });
+
+  it('recusa nome vazio ou acima do limite e instruções acima do limite', () => {
+    expect(EsquemaTemplateEntrada.safeParse({ nome: '   ' }).success).toBe(false);
+    expect(EsquemaTemplateEntrada.safeParse({ nome: 'n'.repeat(LIMITES.nomeTemplate) }).success).toBe(true);
+    expect(EsquemaTemplateEntrada.safeParse({ nome: 'n'.repeat(LIMITES.nomeTemplate + 1) }).success).toBe(false);
+    expect(EsquemaTemplateEntrada.safeParse({ nome: 'Revisor', instrucoes: 'x'.repeat(LIMITES.instrucoes + 1) }).success).toBe(false);
+  });
+
+  it('recusa edição vazia e aceita mudar um campo só', () => {
+    expect(EsquemaTemplateEdicao.safeParse({}).success).toBe(false);
+    expect(EsquemaTemplateEdicao.parse({ instrucoes: '' })).toEqual({ instrucoes: '' });
+    expect(EsquemaTemplateEdicao.parse({ nome: ' Programador ' })).toEqual({ nome: 'Programador' });
+  });
+
+  it('aceita o template e os eventos que o carregam', () => {
+    expect(EsquemaTemplate.parse(template)).toEqual(template);
+    expect(EsquemaListaTemplates.parse({ templates: [template] }).templates).toHaveLength(1);
+    expect(EsquemaEvento.parse({ tipo: 'template_salvo', template }).tipo).toBe('template_salvo');
+    expect(EsquemaEvento.parse({ tipo: 'template_apagado', templateId: template.id })).toEqual({
+      tipo: 'template_apagado',
+      templateId: template.id,
+    });
+    expect(EsquemaEvento.safeParse({ tipo: 'template_apagado', templateId: 'curto' }).success).toBe(false);
   });
 });

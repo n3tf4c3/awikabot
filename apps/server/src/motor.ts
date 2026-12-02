@@ -1,7 +1,14 @@
+import type { ModoDeAcesso } from '@awikabot/core';
+
 /** O que o servidor entrega a um motor para rodar um turno. */
 export interface PedidoMotor {
   /** O motor gravado no bot, que escolhe o driver. */
   motor: string;
+  /**
+   * O acesso gravado no bot. Sem ele, ou com `null`, o turno segue o acesso escolhido para o motor:
+   * é o caso do bot que não escolheu e o do juiz.
+   */
+  acesso?: ModoDeAcesso | null;
   /** Pasta de trabalho do bot. */
   pasta: string;
   texto: string;
@@ -44,11 +51,32 @@ export function ajustarAmbiente(base: Readonly<Record<string, string>>, ajuste: 
 }
 
 /**
- * Um motor que leva a cada turno o ajuste de ambiente do acesso escolhido para o motor do pedido.
- * Os turnos dos bots e os do juiz passam por ele: ninguém monta o pedido sem o acesso.
+ * O ajuste de um turno: o do acesso que vale para ele, nenhum (o ambiente da partida), ou
+ * `sem_chave`, quando o bot pede a chave de API e não há chave guardada para o motor dele.
  */
-export function comAcesso(motor: Motor, ajusteDoMotor: (motor: string) => AjusteDeAmbiente | undefined): Motor {
-  return (pedido) => motor({ ...pedido, ajusteDeAmbiente: ajusteDoMotor(pedido.motor) });
+export type AjusteDoTurno = AjusteDeAmbiente | undefined | 'sem_chave';
+
+/** O que a conversa mostra quando o bot roda pela chave de API e a chave do motor dele não está guardada. */
+export function avisoDeBotSemChave(motor: string): string {
+  return `Este bot roda pela chave de API, e não há chave guardada para o motor "${motor}". Guarde a chave do motor ou troque o acesso do bot.`;
+}
+
+/**
+ * Um motor que leva a cada turno o ajuste de ambiente do acesso que vale para ele: o do bot, se ele
+ * escolheu um, ou o do motor. Os turnos dos bots e os do juiz passam por ele: ninguém monta o pedido
+ * sem o acesso. O bot que pede a chave sem chave guardada não roda pela assinatura no lugar dela:
+ * o turno falha, com a resposta dizendo por quê, e nada sobe.
+ */
+export function comAcesso(motor: Motor, ajusteDoTurno: (motor: string, acesso: ModoDeAcesso | null) => AjusteDoTurno): Motor {
+  return (pedido) => {
+    const ajuste = ajusteDoTurno(pedido.motor, pedido.acesso ?? null);
+    if (ajuste === 'sem_chave') {
+      const texto = avisoDeBotSemChave(pedido.motor);
+      pedido.aoTexto(texto);
+      return { parar: () => {}, fim: Promise.resolve({ estado: 'falhou', texto, sessao: pedido.sessao }) };
+    }
+    return motor({ ...pedido, ajusteDeAmbiente: ajuste });
+  };
 }
 
 export interface Gancho {

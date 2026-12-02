@@ -118,6 +118,10 @@ function aplicarEventoAosDados(estado: EstadoDados, evento: Evento): EstadoDados
       );
       return { ...estado, conversas };
     }
+    // O celular ainda não tem tela de templates: o evento chega e não muda nada.
+    case 'template_salvo':
+    case 'template_apagado':
+      return estado;
   }
 }
 

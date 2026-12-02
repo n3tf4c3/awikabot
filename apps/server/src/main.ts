@@ -96,9 +96,9 @@ function criarAcessos(env: Env): AcessosDosMotores {
   });
 }
 
-/** Os motores com o acesso escolhido aplicado a cada turno, dos bots e do juiz. */
+/** Os motores com o acesso aplicado a cada turno: o do bot, se ele escolheu um, ou o do motor, que é também o do juiz. */
 function criarMotoresComAcesso(env: Env, acessos: AcessosDosMotores): Motor {
-  return comAcesso(criarMotores(env), (motor) => acessos.ajusteDoTurno(motor));
+  return comAcesso(criarMotores(env), (motor, acesso) => acessos.ajusteDoTurno(motor, acesso));
 }
 
 function servir(env: Env, banco: Banco): void {

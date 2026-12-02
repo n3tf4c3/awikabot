@@ -10,6 +10,7 @@ export const INTERVALO_PING_MS = 15_000;
 export const LIMITES = {
   nomeDispositivo: 60,
   nomeBot: 60,
+  nomeTemplate: 60,
   instrucoes: 8000,
   modelo: 80,
   texto: 20_000,
@@ -122,7 +123,8 @@ export type Catalogo = z.infer<typeof EsquemaCatalogo>;
 
 /**
  * Como o servidor roda um motor: pela assinatura, com o login feito no servidor pela ferramenta do
- * próprio motor, ou por uma chave de API que a pessoa guardou pelo app. Vale para todos os bots do motor.
+ * próprio motor, ou por uma chave de API que a pessoa guardou pelo app. Vale para o juiz e para os
+ * bots do motor que não escolheram o próprio acesso.
  */
 export const EsquemaModoDeAcesso = z.enum(['assinatura', 'chave']);
 export type ModoDeAcesso = z.infer<typeof EsquemaModoDeAcesso>;
@@ -190,6 +192,11 @@ export const EsquemaBotEntrada = z.object({
   esforco: Esforco.nullable().default(null),
   /** Sem o campo, a cor automática, que o app tira do id do bot. */
   cor: EsquemaCorDeBot.optional(),
+  /**
+   * Como este bot roda o motor dele: pela assinatura ou pela chave de API guardada para o motor.
+   * `null` segue o acesso escolhido para o motor inteiro. A chave só vale com uma guardada.
+   */
+  acesso: EsquemaModoDeAcesso.nullable().default(null),
 });
 export type BotEntrada = z.infer<typeof EsquemaBotEntrada>;
 
@@ -201,6 +208,11 @@ export const EsquemaBotEdicao = z
     modelo: Modelo.nullable().optional(),
     esforco: Esforco.nullable().optional(),
     cor: EsquemaCorDeBot.nullable().optional(),
+    /**
+     * `null` volta a seguir o acesso do motor. Num motor que guarda a conversa junto do acesso, a
+     * troca começa uma conversa nova com o modelo.
+     */
+    acesso: EsquemaModoDeAcesso.nullable().optional(),
   })
   .refine((edicao) => Object.values(edicao).some((valor) => valor !== undefined), { message: 'edição vazia' });
 export type BotEdicao = z.infer<typeof EsquemaBotEdicao>;
@@ -217,6 +229,8 @@ export const EsquemaBot = z.object({
   esforco: Esforco.nullable().default(null),
   /** `null` é a cor automática. Um servidor anterior a este campo não o manda. */
   cor: CorGravada.nullable().default(null),
+  /** `null` segue o acesso do motor. Um servidor anterior a este campo não o manda. */
+  acesso: EsquemaModoDeAcesso.nullable().default(null),
   criadoEm: Instante,
   atualizadoEm: Instante,
   turnoAtivo: z.boolean(),
@@ -225,6 +239,41 @@ export type Bot = z.infer<typeof EsquemaBot>;
 
 export const EsquemaListaBots = z.object({ bots: z.array(EsquemaBot) });
 export type ListaBots = z.infer<typeof EsquemaListaBots>;
+
+// --- Templates --------------------------------------------------------------
+
+const NomeTemplate = z.string().trim().min(1).max(LIMITES.nomeTemplate);
+
+/**
+ * O papel de um bot numa tarefa: as instruções desse tipo de trabalho, como "Programador" ou
+ * "Revisor". É escolhido na tarefa, não no bot: o mesmo bot programa numa e revisa em outra.
+ */
+export const EsquemaTemplateEntrada = z.object({
+  nome: NomeTemplate,
+  instrucoes: Instrucoes.default(''),
+});
+export type TemplateEntrada = z.infer<typeof EsquemaTemplateEntrada>;
+
+export const EsquemaTemplateEdicao = z
+  .object({
+    nome: NomeTemplate.optional(),
+    instrucoes: Instrucoes.optional(),
+  })
+  .refine((edicao) => Object.values(edicao).some((valor) => valor !== undefined), { message: 'edição vazia' });
+export type TemplateEdicao = z.infer<typeof EsquemaTemplateEdicao>;
+
+export const EsquemaTemplate = z.object({
+  id: Id,
+  nome: NomeTemplate,
+  instrucoes: Instrucoes,
+  criadoEm: Instante,
+  atualizadoEm: Instante,
+});
+export type Template = z.infer<typeof EsquemaTemplate>;
+
+/** Resposta de `GET /v1/templates`, do mais antigo para o mais novo. */
+export const EsquemaListaTemplates = z.object({ templates: z.array(EsquemaTemplate) });
+export type ListaTemplates = z.infer<typeof EsquemaListaTemplates>;
 
 // --- Conversa ---------------------------------------------------------------
 
@@ -320,6 +369,8 @@ export const EsquemaEvento = z.discriminatedUnion('tipo', [
   z.object({ tipo: z.literal('aprovacao_pedida'), aprovacao: EsquemaAprovacao }),
   /** A aprovação saiu de `pendente`: alguém decidiu, o prazo venceu ou o turno acabou. */
   z.object({ tipo: z.literal('aprovacao_resolvida'), aprovacao: EsquemaAprovacao }),
+  z.object({ tipo: z.literal('template_salvo'), template: EsquemaTemplate }),
+  z.object({ tipo: z.literal('template_apagado'), templateId: Id }),
   z.object({ tipo: z.literal('ressincronizar') }),
 ]);
 export type Evento = z.infer<typeof EsquemaEvento>;

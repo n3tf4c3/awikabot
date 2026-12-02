@@ -70,6 +70,7 @@ mod testes {
             motor: "claude-code".into(),
             esforco: None,
             cor: cor.map(Into::into),
+            acesso: None,
             criado_em: 1,
             atualizado_em: 1,
             turno_ativo: false,

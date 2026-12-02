@@ -79,6 +79,45 @@ const MIGRACOES: string[] = [
   `
   ALTER TABLE bots ADD COLUMN cor TEXT;
   `,
+  // O acesso de cada bot: a assinatura ou a chave de API guardada para o motor dele. Bot de antes
+  // fica sem escolha e segue o acesso do motor, que é como ele já rodava.
+  `
+  ALTER TABLE bots ADD COLUMN acesso TEXT CHECK (acesso IN ('assinatura', 'chave'));
+  `,
+  // Os templates: o papel de um bot numa tarefa. Nascem três, que a pessoa pode editar ou apagar.
+  // O texto deles é o desta migração para sempre: mudar o que um banco novo recebe é outra migração.
+  `
+  CREATE TABLE templates (
+    id TEXT PRIMARY KEY,
+    nome TEXT NOT NULL,
+    instrucoes TEXT NOT NULL,
+    criado_em INTEGER NOT NULL,
+    atualizado_em INTEGER NOT NULL
+  ) STRICT;
+
+  INSERT INTO templates (id, nome, instrucoes, criado_em, atualizado_em) VALUES
+    (
+      'tplprogramador01',
+      'Programador',
+      'Faça a tarefa na pasta de trabalho. Antes de mudar algo, leia o que já existe e siga o estilo do projeto. Mude só o que a tarefa pede. Ao terminar, rode os testes que houver e diga o que mudou, em quais arquivos, e o que não foi conferido.',
+      unixepoch() * 1000,
+      unixepoch() * 1000
+    ),
+    (
+      'tplrevisor000001',
+      'Revisor',
+      'Revise a entrega da tarefa sem mudar nenhum arquivo. Leia o que mudou e confira contra o que a tarefa pede. Liste cada problema com o arquivo e o motivo, do mais grave ao menos grave. Se não achar problema, diga isso em uma linha.',
+      unixepoch() * 1000 + 1,
+      unixepoch() * 1000 + 1
+    ),
+    (
+      'tplpesquisador01',
+      'Pesquisador',
+      'Levante o que a tarefa pergunta sem mudar nenhum arquivo. Diga de onde vem cada informação e separe o que foi conferido do que é suposição. Termine com uma recomendação curta.',
+      unixepoch() * 1000 + 2,
+      unixepoch() * 1000 + 2
+    );
+  `,
 ];
 
 /** A versão do esquema que este servidor grava: o `user_version` depois de todas as migrações. */
@@ -107,6 +146,7 @@ const OBJETOS_DO_ESQUEMA: readonly { tipo: 'table' | 'index'; nome: string }[] =
   { tipo: 'table', nome: 'bots' },
   { tipo: 'table', nome: 'mensagens' },
   { tipo: 'table', nome: 'aprovacoes' },
+  { tipo: 'table', nome: 'templates' },
   { tipo: 'index', nome: 'aprovacoes_pendentes' },
   { tipo: 'index', nome: 'aprovacoes_por_mensagem' },
 ];

@@ -187,3 +187,59 @@ describe('acesso dos motores', () => {
     expect(acessos.ajusteDoTurno(MOTOR_PADRAO)).toBeUndefined();
   });
 });
+
+describe('acesso do bot sobre o do motor', () => {
+  it('o bot sem escolha segue o motor; o que escolheu roda com o dele, com a chave guardada para o motor', async () => {
+    const { acessos } = montar();
+    await acessos.guardarChave(MOTOR_PADRAO, CHAVE);
+    // Motor sem escolha nenhuma: o bot sem escolha roda com o ambiente da partida, como sempre.
+    expect(acessos.ajusteDoTurno(MOTOR_PADRAO, null)).toBeUndefined();
+    expect(acessos.ajusteDoTurno(MOTOR_PADRAO, 'chave')).toEqual({ definir: { ANTHROPIC_API_KEY: CHAVE }, tirar: [] });
+    expect(acessos.ajusteDoTurno(MOTOR_PADRAO, 'assinatura')).toEqual({ definir: {}, tirar: ['ANTHROPIC_API_KEY'] });
+
+    // Motor na chave: o bot da assinatura não leva a chave.
+    acessos.escolher(MOTOR_PADRAO, 'chave');
+    expect(acessos.ajusteDoTurno(MOTOR_PADRAO, null)).toEqual({ definir: { ANTHROPIC_API_KEY: CHAVE }, tirar: [] });
+    expect(acessos.ajusteDoTurno(MOTOR_PADRAO, 'assinatura')).toEqual({ definir: {}, tirar: ['ANTHROPIC_API_KEY'] });
+    // A escolha do bot não muda a do motor.
+    expect(acessos.acesso(MOTOR_PADRAO)).toMatchObject({ modo: 'chave' });
+  });
+
+  it('o bot que pede a chave sem chave guardada não recebe o ajuste da assinatura: recebe sem_chave', async () => {
+    const { acessos } = montar();
+    for (const motor of [MOTOR_PADRAO, MOTOR_CODEX, MOTOR_ANTIGRAVITY]) expect(acessos.ajusteDoTurno(motor, 'chave')).toBe('sem_chave');
+    // A chave de um motor não serve ao bot de outro.
+    await acessos.guardarChave(MOTOR_ANTIGRAVITY, 'AIza-chave-do-gemini-de-teste');
+    expect(acessos.ajusteDoTurno(MOTOR_PADRAO, 'chave')).toBe('sem_chave');
+    // O motor que perdeu a chave escolhida volta para a assinatura; o bot que a pede, não.
+    await acessos.guardarChave(MOTOR_PADRAO, CHAVE);
+    acessos.escolher(MOTOR_PADRAO, 'chave');
+    acessos.apagarChave(MOTOR_PADRAO);
+    expect(acessos.ajusteDoTurno(MOTOR_PADRAO, null)).toEqual({ definir: {}, tirar: ['ANTHROPIC_API_KEY'] });
+    expect(acessos.ajusteDoTurno(MOTOR_PADRAO, 'chave')).toBe('sem_chave');
+  });
+
+  it('no Codex, o bot da chave roda na pasta da chave com o motor na assinatura, e o da assinatura na de sempre com o motor na chave', async () => {
+    const { acessos, pasta } = montar({ loginDaConta: true });
+    await acessos.guardarChave(MOTOR_CODEX, 'sk-proj-chave-de-teste-0123456789');
+    const pelaChave = { definir: { CODEX_HOME: path.join(pasta, 'codex') }, tirar: ['CODEX_API_KEY', 'OPENAI_API_KEY'] };
+    const pelaAssinatura = { definir: {}, tirar: ['CODEX_API_KEY', 'OPENAI_API_KEY'] };
+    expect(acessos.ajusteDoTurno(MOTOR_CODEX, 'chave')).toEqual(pelaChave);
+    acessos.escolher(MOTOR_CODEX, 'chave');
+    expect(acessos.ajusteDoTurno(MOTOR_CODEX, 'assinatura')).toEqual(pelaAssinatura);
+    expect(acessos.ajusteDoTurno(MOTOR_CODEX, null)).toEqual(pelaChave);
+  });
+
+  it('o acesso que vale para o bot é o dele, ou o do motor', async () => {
+    const { acessos } = montar();
+    expect(acessos.acessoEfetivo(MOTOR_CODEX, null)).toBe('assinatura');
+    expect(acessos.acessoEfetivo(MOTOR_CODEX, 'assinatura')).toBe('assinatura');
+    // O bot que pede a chave conta como chave mesmo sem ela: a conversa dele ficou na pasta da chave.
+    expect(acessos.acessoEfetivo(MOTOR_CODEX, 'chave')).toBe('chave');
+    await acessos.guardarChave(MOTOR_CODEX, 'sk-proj-chave-de-teste-0123456789');
+    acessos.escolher(MOTOR_CODEX, 'chave');
+    expect(acessos.acessoEfetivo(MOTOR_CODEX, null)).toBe('chave');
+    expect(acessos.acessoEfetivo(MOTOR_CODEX, 'assinatura')).toBe('assinatura');
+    expect(acessos.acessoEfetivo('nao-existe', 'chave')).toBeNull();
+  });
+});

@@ -14,18 +14,22 @@ import { prepararAviso, type Permissao, type RecursosDoAviso } from '../../mobil
 import { motoresParaCriar, opcoesDeModelo } from '../../mobile/src/lib/catalogo';
 import { mensagensVisiveis } from '../../mobile/src/lib/conversa';
 import { criarArmazemDados } from '../../mobile/src/lib/dados';
-import { CODIGOS_DO_APP, ErroApi } from '../../mobile/src/lib/erros';
+import { CODIGOS_DO_APP, ErroApi, mensagemDeErro, temCodigo } from '../../mobile/src/lib/erros';
 import { iniciarFluxoEventos, type BuscarFluxo, type FluxoEventos } from '../../mobile/src/lib/fluxo-eventos';
+import { CAMPOS_BOT_VAZIOS, camposDoBot, edicaoDoBot, validarBot } from '../../mobile/src/lib/formulario-bot';
 import { criarOperacoes } from '../../mobile/src/lib/operacoes';
 import { criarRecarga } from '../../mobile/src/lib/recarga';
 import type { Sessao } from '../../mobile/src/lib/sessao';
+import { AcessosDosMotores } from './acessos';
 import { criarApp } from './app';
 import { GestorDeAprovacoes } from './aprovacoes';
 import { AvisoPush, type MensagemDeAviso } from './aviso';
 import { abrirBanco } from './banco';
+import { CATALOGO } from './catalogo';
 import { criarCodigo, enderecosDeAviso, LimitadorDeTentativas } from './dispositivos';
 import { Barramento } from './eventos';
 import { criarAppDoGancho, Ganchos } from './gancho';
+import { comAcesso } from './motor';
 import { criarMotorSimulado } from './motor-simulado';
 import { GestorDeTurnos } from './turnos';
 
@@ -36,15 +40,24 @@ const aprovacoes = new GestorDeAprovacoes({ banco, barramento });
 const ganchos = new Ganchos();
 const servidorDoGancho = serve({ fetch: criarAppDoGancho({ ganchos, aprovacoes }).fetch, hostname: '127.0.0.1', port: 0 }) as Server;
 await new Promise<void>((pronto) => servidorDoGancho.once('listening', () => pronto()));
+// Os acessos como em produção, numa pasta do teste: a chave de um motor é guardada aqui, e o login da
+// assinatura, que não existe, ficaria na pasta `casa`.
+const casa = path.join(pasta, 'casa');
+const acessos = new AcessosDosMotores({
+  pasta: path.join(pasta, 'acessos'),
+  catalogo: CATALOGO,
+  ambientes: Object.fromEntries(CATALOGO.motores.map((motor) => [motor.id, { HOME: casa, CODEX_HOME: path.join(casa, 'codex') }])),
+  codex: { binario: process.execPath },
+});
 const turnos = new GestorDeTurnos({
   banco,
   barramento,
-  motor: criarMotorSimulado({ atrasoMs: 10 }),
+  motor: comAcesso(criarMotorSimulado({ atrasoMs: 10 }), (motor, acesso) => acessos.ajusteDoTurno(motor, acesso)),
   limite: 4,
   pastaDosBots: pasta,
   aprovacoes: { ganchos, aprovacoes, comando: 'o motor simulado não executa o gancho', porta: (servidorDoGancho.address() as AddressInfo).port },
 });
-const app =criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, aprovacoes, limitador: new LimitadorDeTentativas(), intervaloPingMs: 50 });
+const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, aprovacoes, limitador: new LimitadorDeTentativas(), acessos, intervaloPingMs: 50 });
 
 const buscar: Buscar = (url, pedido) => fetch(url, pedido);
 const buscarFluxo: BuscarFluxo = (url, pedido) => fetch(url, pedido) as unknown as ReturnType<BuscarFluxo>;
@@ -115,6 +128,7 @@ describe('cliente do app contra o servidor', () => {
       esforco: motor.esforcos[0]!.id,
       // O celular não escolhe a cor; o bot vem com uma, como se o desktop o tivesse criado.
       cor: 'lavanda',
+      acesso: null,
     });
     expect(bot).toMatchObject({ motor: 'claude-code', modelo: 'fable', esforco: 'low' });
     // O Codex, pronto, entra na lista de motores do formulário, com os modelos e esforços dele.
@@ -327,6 +341,48 @@ describe('cliente do app contra o servidor', () => {
     await aviso.avisarPedido(pedido('aprovacao0000002'));
     expect(paraEsteAparelho()).toBe(1);
     expect(enderecosDeAviso(banco).map((destino) => destino.endereco)).not.toContain(endereco);
+  });
+
+  it('o formulário escolhe o acesso do bot, e a chave que ninguém guardou é recusada com a frase do app', async () => {
+    const salvosAntes = doTipo('bot_salvo').length;
+    const validar = (campos: Parameters<typeof validarBot>[0]) => {
+      const lido = validarBot(campos);
+      if (!lido.ok) throw new Error('o formulário recusou o que o teste montou');
+      return lido.entrada;
+    };
+
+    // A assinatura escolhida na lista vai ao servidor e volta na resposta, na lista e no evento.
+    const bot = await api.criarBot(validar({ ...CAMPOS_BOT_VAZIOS, nome: 'Com acesso', acesso: 'assinatura' }));
+    expect(bot.acesso).toBe('assinatura');
+    expect(camposDoBot(bot).acesso).toBe('assinatura');
+    // O formulário reaberto e salvo sem mexer não tem o que mandar.
+    expect(edicaoDoBot(bot, validar(camposDoBot(bot)))).toBeNull();
+    await esperar(() => doTipo('bot_salvo').length === salvosAntes + 1);
+    expect(doTipo('bot_salvo').at(-1)!.bot.acesso).toBe('assinatura');
+
+    // Sem chave guardada para o motor, a chave é recusada na criação e na edição, e o bot fica como estava.
+    const semChave = await api.criarBot(validar({ ...CAMPOS_BOT_VAZIOS, nome: 'Pela chave', acesso: 'chave' })).catch((erro: unknown) => erro);
+    expect(temCodigo(semChave, 'sem_chave')).toBe(true);
+    expect(mensagemDeErro(semChave)).toContain('chave de API guardada');
+    const paraAChave = edicaoDoBot(bot, validar({ ...camposDoBot(bot), acesso: 'chave' }))!;
+    expect(paraAChave).toEqual({ acesso: 'chave' });
+    await expect(api.editarBot(bot.id, paraAChave)).rejects.toSatisfy((erro) => temCodigo(erro, 'sem_chave'));
+    expect((await api.listarBots()).bots.find((item) => item.id === bot.id)!.acesso).toBe('assinatura');
+
+    // Com a chave do motor guardada, o bot passa a rodar por ela, e o turno dele termina.
+    expect(await acessos.guardarChave(bot.motor, 'chave-de-teste-0001')).toMatchObject({ chaveGuardada: true });
+    expect((await api.editarBot(bot.id, paraAChave)).acesso).toBe('chave');
+    const turno = await api.enviarTurno(bot.id, { texto: 'oi' });
+    await esperar(() => doTipo('turno_terminado').some((fim) => fim.mensagem.id === turno.bot.id));
+    expect(doTipo('turno_terminado').find((fim) => fim.mensagem.id === turno.bot.id)!.mensagem.estado).toBe('completa');
+
+    // "Padrão do motor" vai como nulo e devolve o bot ao acesso do motor.
+    const atual = (await api.listarBots()).bots.find((item) => item.id === bot.id)!;
+    const deVolta = edicaoDoBot(atual, validar({ ...camposDoBot(atual), acesso: '' }))!;
+    expect(deVolta).toEqual({ acesso: null });
+    expect((await api.editarBot(bot.id, deVolta)).acesso).toBeNull();
+    // A resposta do turno e a chave nunca aparecem em evento nenhum.
+    expect(JSON.stringify(eventos)).not.toContain('chave-de-teste-0001');
   });
 
   it('desparear revoga o token: a API e o fluxo passam a ser recusados', async () => {
