@@ -1,0 +1,9 @@
+# Desktop: pacote do macOS
+
+Para quem vai mexer em `apps/desktop/distribuicao/macos` (`empacotar.sh`, `Info.plist`, o gerador do `.icns`) ou em `.github/workflows/macos-prova.yml`. O resumo desta regra está no [`AGENTS.md`](../AGENTS.md); aqui está o texto completo.
+
+O comando é `bash distribuicao/macos/empacotar.sh [pasta]`, de dentro de `apps/desktop`: ver [`desktop.md`](desktop.md#comandos).
+
+- **Pacote do macOS sem rastro da máquina**: `apps/desktop/distribuicao/macos/empacotar.sh`, num Mac ou na CI (`.github/workflows/macos-prova.yml`), monta o `awikabot.app` universal (arm64 e x86_64) e o `.dmg`, com o `Info.plist` ao lado do script. Os caminhos do Cargo, do rustup e do repositório são trocados por nomes neutros, o executável sai sem os símbolos de depuração, onde o linker do macOS grava o caminho dos arquivos objeto, e o build roda em `/tmp/awikabot-distribuicao`, porque a biblioteca de shaders de Metal da GPUI guarda o caminho da pasta de build. O script confere o identificador, a versão, as duas arquiteturas, a assinatura e os caminhos antes de entregar. O `.dmg` também vai assinado, porque o atualizador confere a assinatura dele antes de abri-lo. Sem a conta de desenvolvedor da Apple, a assinatura é ad hoc e não há notarização: o pacote serve para teste, e o macOS o bloqueia quando vem da internet.
+
+O resto do que é próprio do macOS está no doc de cada assunto: o ícone na barra de menus e o "Abrir ao entrar no Mac", em [`desktop-bandeja.md`](desktop-bandeja.md); a imagem de disco como pacote de atualização e a troca do app, em [`desktop-atualizador.md`](desktop-atualizador.md); a cifra dos rascunhos com a chave nas Chaves, em [`desktop-rascunhos.md`](desktop-rascunhos.md); a prova visual na CI, em [`desktop.md`](desktop.md). O que nunca foi visto num Mac está em [`limitacoes.md`](limitacoes.md).
