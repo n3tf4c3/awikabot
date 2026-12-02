@@ -2,7 +2,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { serve } from '@hono/node-server';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -10,17 +10,23 @@ import {
   EsquemaCatalogo,
   EsquemaErro,
   EsquemaEvento,
+  EsquemaAcessoDoMotor,
+  EsquemaListaAcessos,
   EsquemaListaBots,
   EsquemaListaMensagens,
   EsquemaRespostaPareamento,
   EsquemaRespostaTurno,
   EsquemaSaude,
+  MOTOR_PADRAO,
   VERSAO_PROTOCOLO,
   type Evento,
 } from '@awikabot/core';
+import { AcessosDosMotores } from './acessos';
 import { criarApp } from './app';
 import { GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco } from './banco';
+import { gravarSessaoMotor, obterBot } from './bots';
+import { CATALOGO, MOTOR_ANTIGRAVITY, MOTOR_CODEX } from './catalogo';
 import { criarCodigo, enderecosDeAviso, LimitadorDeTentativas, revogar, VALIDADE_CODIGO_MS } from './dispositivos';
 import { Barramento } from './eventos';
 import type { Motor, PedidoMotor, ResultadoMotor } from './motor';
@@ -31,6 +37,18 @@ const pastaTemporaria = mkdtempSync(path.join(os.tmpdir(), 'awikabot-teste-'));
 afterAll(() => {
   rmSync(pastaTemporaria, { recursive: true, force: true });
 });
+
+/** Um `codex login --with-api-key` de mentira: grava o login por chave em `CODEX_HOME`, como o de verdade. */
+const loginDoCodexDeMentira = path.join(pastaTemporaria, 'codex-login-de-mentira.mjs');
+writeFileSync(
+  loginDoCodexDeMentira,
+  `import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+process.stdin.resume();
+process.stdin.on('end', () => writeFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), JSON.stringify({ auth_mode: 'apikey' })));
+`,
+);
+let pastasDeAcessos = 0;
 
 function montar(
   opcoes: {
@@ -52,6 +70,14 @@ function montar(
     limite: opcoes.limite ?? 4,
     pastaDosBots: pastaTemporaria,
   });
+  pastasDeAcessos += 1;
+  const casa = path.join(pastaTemporaria, `casa-${pastasDeAcessos}`);
+  const acessos = new AcessosDosMotores({
+    pasta: path.join(pastaTemporaria, `acessos-${pastasDeAcessos}`),
+    catalogo: CATALOGO,
+    ambientes: { [MOTOR_PADRAO]: { HOME: casa }, [MOTOR_CODEX]: { HOME: casa, CODEX_HOME: path.join(casa, 'codex') }, [MOTOR_ANTIGRAVITY]: { HOME: casa } },
+    codex: { binario: process.execPath, prefixo: [loginDoCodexDeMentira] },
+  });
   const app = criarApp({
     versao: '9.9.9-teste',
     banco,
@@ -59,6 +85,7 @@ function montar(
     turnos,
     aprovacoes: new GestorDeAprovacoes({ banco, barramento }),
     limitador: new LimitadorDeTentativas(),
+    acessos,
     intervaloPingMs: opcoes.intervaloPingMs ?? 40,
     motoresEmProva: opcoes.motoresEmProva,
     limitesDaFilaDeEventos: opcoes.filaDeEventos,
@@ -296,6 +323,10 @@ describe('autenticação', () => {
       ['GET', '/v1/aprovacoes'],
       ['POST', '/v1/aprovacoes/abcdefgh12345678'],
       ['GET', '/v1/catalogo'],
+      ['GET', '/v1/motores/acessos'],
+      ['PUT', '/v1/motores/claude-code/acesso'],
+      ['PUT', '/v1/motores/claude-code/chave'],
+      ['DELETE', '/v1/motores/claude-code/chave'],
       ['GET', '/v1/bots'],
       ['POST', '/v1/bots'],
       ['PATCH', '/v1/bots/abcdefgh12345678'],
@@ -468,6 +499,102 @@ describe('catálogo (F2)', () => {
     expect(antigravity?.esforcos.map((esforco) => esforco.id)).toEqual(['low', 'medium', 'high']);
     // O motor simulado é só de teste: nunca aparece para a pessoa escolher.
     expect(catalogo.motores.map((motor) => motor.id)).not.toContain('simulado');
+  });
+});
+
+describe('acesso dos motores', () => {
+  const CHAVE = 'sk-ant-chave-de-teste-0123456789';
+
+  it('lista os motores de agente com o acesso de cada um, pela assinatura até alguém escolher', async () => {
+    const resposta = await ambiente.pedir('/v1/motores/acessos', { token });
+    expect(resposta.status).toBe(200);
+    const lista = EsquemaListaAcessos.parse(await resposta.json());
+    expect(lista.acessos.map((acesso) => [acesso.motor, acesso.modo, acesso.chaveGuardada])).toEqual([
+      [MOTOR_PADRAO, 'assinatura', false],
+      [MOTOR_CODEX, 'assinatura', false],
+      [MOTOR_ANTIGRAVITY, 'assinatura', false],
+    ]);
+  });
+
+  it('guarda a chave sem devolvê-la em resposta nenhuma, e só então a deixa ser escolhida', async () => {
+    const semChave = await ambiente.pedir(`/v1/motores/${MOTOR_PADRAO}/acesso`, { token, metodo: 'PUT', corpo: { modo: 'chave' } });
+    expect([semChave.status, await erroDe(semChave)]).toEqual([409, 'sem_chave']);
+
+    const guardada = await ambiente.pedir(`/v1/motores/${MOTOR_PADRAO}/chave`, { token, metodo: 'PUT', corpo: { chave: ` ${CHAVE} ` } });
+    expect(guardada.status).toBe(200);
+    const texto = await guardada.text();
+    expect(texto).not.toContain(CHAVE);
+    expect(EsquemaAcessoDoMotor.parse(JSON.parse(texto))).toMatchObject({ modo: 'assinatura', chaveGuardada: true });
+
+    const escolhida = await ambiente.pedir(`/v1/motores/${MOTOR_PADRAO}/acesso`, { token, metodo: 'PUT', corpo: { modo: 'chave' } });
+    expect(EsquemaAcessoDoMotor.parse(await escolhida.json())).toMatchObject({ modo: 'chave', chaveGuardada: true });
+    const lista = await (await ambiente.pedir('/v1/motores/acessos', { token })).text();
+    expect(lista).not.toContain(CHAVE);
+
+    const apagada = await ambiente.pedir(`/v1/motores/${MOTOR_PADRAO}/chave`, { token, metodo: 'DELETE' });
+    expect(EsquemaAcessoDoMotor.parse(await apagada.json())).toMatchObject({ modo: 'assinatura', chaveGuardada: false });
+  });
+
+  it('recusa chave fora do formato, modo desconhecido e motor que não existe', async () => {
+    for (const chave of ['curta', 'com espaço no meio 0123456789', 'x'.repeat(513), 'acentuação-0123456789']) {
+      const resposta = await ambiente.pedir(`/v1/motores/${MOTOR_PADRAO}/chave`, { token, metodo: 'PUT', corpo: { chave } });
+      expect([resposta.status, await erroDe(resposta)]).toEqual([400, 'dados_invalidos']);
+    }
+    const modo = await ambiente.pedir(`/v1/motores/${MOTOR_PADRAO}/acesso`, { token, metodo: 'PUT', corpo: { modo: 'outro' } });
+    expect(modo.status).toBe(400);
+    const pedidos: [string, string, unknown][] = [
+      ['PUT', '/v1/motores/nao-existe/acesso', { modo: 'assinatura' }],
+      ['PUT', '/v1/motores/nao-existe/chave', { chave: CHAVE }],
+      ['DELETE', '/v1/motores/nao-existe/chave', undefined],
+    ];
+    for (const [metodo, caminho, corpo] of pedidos) {
+      const resposta = await ambiente.pedir(caminho, { token, metodo, corpo });
+      expect(`${metodo} ${caminho} ${resposta.status}`).toBe(`${metodo} ${caminho} 404`);
+    }
+  });
+
+  it('trocar o acesso do Codex esquece as sessões dos bots dele, e espera o turno de um deles terminar', async () => {
+    const terminar: (() => void)[] = [];
+    const motor: Motor = (pedido) => ({
+      parar: () => {},
+      fim: new Promise<ResultadoMotor>((ok) => {
+        terminar.push(() => ok({ estado: 'completa', texto: 'ok', sessao: pedido.sessao ?? 'sessao-nova' }));
+      }),
+    });
+    ambiente = montar({ motor });
+    token = (await ambiente.parearAparelho()).token;
+    const criar = async (motorDoBot: string) =>
+      EsquemaBot.parse(await (await ambiente.pedir('/v1/bots', { token, corpo: { nome: motorDoBot, motor: motorDoBot } })).json());
+    const doCodex = await criar(MOTOR_CODEX);
+    const doClaude = await criar(MOTOR_PADRAO);
+    gravarSessaoMotor(ambiente.banco, doCodex.id, 'sessao-da-pasta-de-sempre');
+    gravarSessaoMotor(ambiente.banco, doClaude.id, 'sessao-do-claude');
+
+    const guardada = await ambiente.pedir(`/v1/motores/${MOTOR_CODEX}/chave`, {
+      token,
+      metodo: 'PUT',
+      corpo: { chave: 'sk-proj-chave-de-teste-0123456789' },
+    });
+    expect(EsquemaAcessoDoMotor.parse(await guardada.json())).toMatchObject({ chaveGuardada: true, modo: 'assinatura' });
+    // Guardar a chave não troca a pasta: a sessão continua.
+    expect(obterBot(ambiente.banco, doCodex.id)?.sessaoMotor).toBe('sessao-da-pasta-de-sempre');
+
+    expect((await ambiente.pedir(`/v1/bots/${doCodex.id}/turnos`, { token, corpo: { texto: 'oi' } })).status).toBe(201);
+    const emUso = await ambiente.pedir(`/v1/motores/${MOTOR_CODEX}/acesso`, { token, metodo: 'PUT', corpo: { modo: 'chave' } });
+    expect([emUso.status, await erroDe(emUso)]).toEqual([409, 'motor_em_uso']);
+    for (const fim of terminar) fim();
+    await ambiente.esperarFimDoTurno(doCodex.id);
+
+    const trocado = await ambiente.pedir(`/v1/motores/${MOTOR_CODEX}/acesso`, { token, metodo: 'PUT', corpo: { modo: 'chave' } });
+    expect(EsquemaAcessoDoMotor.parse(await trocado.json())).toMatchObject({ modo: 'chave' });
+    expect(obterBot(ambiente.banco, doCodex.id)?.sessaoMotor).toBeNull();
+    // O bot de outro motor fica com a conversa dele.
+    expect(obterBot(ambiente.banco, doClaude.id)?.sessaoMotor).toBe('sessao-do-claude');
+
+    gravarSessaoMotor(ambiente.banco, doCodex.id, 'sessao-da-pasta-da-chave');
+    const deVolta = await ambiente.pedir(`/v1/motores/${MOTOR_CODEX}/chave`, { token, metodo: 'DELETE' });
+    expect(EsquemaAcessoDoMotor.parse(await deVolta.json())).toMatchObject({ modo: 'assinatura', chaveGuardada: false });
+    expect(obterBot(ambiente.banco, doCodex.id)?.sessaoMotor).toBeNull();
   });
 });
 

@@ -16,6 +16,7 @@ export const LIMITES = {
   mensagensPorPagina: 50,
   ferramenta: 100,
   resumoAprovacao: 4000,
+  chaveDeApi: 512,
 } as const;
 
 /** Quanto tempo um pedido de aprovação espera pela pessoa antes de ser negado sozinho. */
@@ -116,6 +117,51 @@ export type MotorDoCatalogo = z.infer<typeof EsquemaMotorDoCatalogo>;
 /** Resposta de `GET /v1/catalogo`. */
 export const EsquemaCatalogo = z.object({ motores: z.array(EsquemaMotorDoCatalogo) });
 export type Catalogo = z.infer<typeof EsquemaCatalogo>;
+
+// --- Acesso dos motores -----------------------------------------------------
+
+/**
+ * Como o servidor roda um motor: pela assinatura, com o login feito no servidor pela ferramenta do
+ * próprio motor, ou por uma chave de API que a pessoa guardou pelo app. Vale para todos os bots do motor.
+ */
+export const EsquemaModoDeAcesso = z.enum(['assinatura', 'chave']);
+export type ModoDeAcesso = z.infer<typeof EsquemaModoDeAcesso>;
+
+export const EsquemaAcessoDoMotor = z.object({
+  motor: IdMotor,
+  nome: NomeNoCatalogo,
+  /** Um motor ainda em prova não aparece para criar bot, mas já pode ter o acesso configurado. */
+  pronto: z.boolean(),
+  modo: EsquemaModoDeAcesso,
+  /** Há uma chave de API guardada no servidor para este motor. A chave em si nunca sai dele. */
+  chaveGuardada: z.boolean(),
+  /** O login da assinatura no servidor. `desconhecida`: o servidor não sabe conferir o deste motor. */
+  assinatura: z.enum(['conectada', 'ausente', 'desconhecida']),
+});
+export type AcessoDoMotor = z.infer<typeof EsquemaAcessoDoMotor>;
+
+/** Resposta de `GET /v1/motores/acessos`: os motores de agente do catálogo, na ordem dele. */
+export const EsquemaListaAcessos = z.object({ acessos: z.array(EsquemaAcessoDoMotor) });
+export type ListaAcessos = z.infer<typeof EsquemaListaAcessos>;
+
+/** Corpo de `PUT /v1/motores/:id/acesso`. A chave só vale como modo depois de guardada. */
+export const EsquemaEscolhaDeAcesso = z.object({ modo: EsquemaModoDeAcesso });
+export type EscolhaDeAcesso = z.infer<typeof EsquemaEscolhaDeAcesso>;
+
+/**
+ * Corpo de `PUT /v1/motores/:id/chave`: a chave de API do motor, que o servidor guarda fora do banco
+ * e do backup e só entrega ao processo do motor. Nenhuma resposta a devolve. Caracteres visíveis do
+ * ASCII, sem espaço: é o formato das chaves dos três motores, e nada nela vira opção de comando.
+ */
+export const EsquemaChaveDoMotor = z.object({
+  chave: z
+    .string()
+    .trim()
+    .min(8)
+    .max(LIMITES.chaveDeApi)
+    .regex(/^[\x21-\x7E]+$/),
+});
+export type ChaveDoMotor = z.infer<typeof EsquemaChaveDoMotor>;
 
 // --- Bots -------------------------------------------------------------------
 

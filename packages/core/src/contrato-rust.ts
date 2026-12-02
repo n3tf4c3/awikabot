@@ -17,6 +17,9 @@ const RESPOSTAS: Record<string, ZodType> = {
   EsforcoDoMotor: core.EsquemaEsforcoDoMotor,
   MotorDoCatalogo: core.EsquemaMotorDoCatalogo,
   Catalogo: core.EsquemaCatalogo,
+  ModoDeAcesso: core.EsquemaModoDeAcesso,
+  AcessoDoMotor: core.EsquemaAcessoDoMotor,
+  ListaAcessos: core.EsquemaListaAcessos,
   Bot: core.EsquemaBot,
   ListaBots: core.EsquemaListaBots,
   Mensagem: core.EsquemaMensagem,
@@ -36,6 +39,9 @@ const PEDIDOS: Record<string, ZodType> = {
   PedidoTurno: core.EsquemaPedidoTurno,
   DecisaoAprovacao: core.EsquemaDecisaoAprovacao,
   AvisoDoDispositivo: core.EsquemaAvisoDoDispositivo,
+  ModoDeAcesso: core.EsquemaModoDeAcesso,
+  EscolhaDeAcesso: core.EsquemaEscolhaDeAcesso,
+  ChaveDoMotor: core.EsquemaChaveDoMotor,
 };
 
 const emSnake = (nome: string): string => nome.replace(/[A-Z]/g, (letra) => `_${letra.toLowerCase()}`);
@@ -73,6 +79,8 @@ function valoresDeTexto(esquema: Json): string[] | null {
 
 class Gerador {
   private readonly blocos: string[] = [];
+  /** Um enum de primeiro nível usado por respostas e por pedidos aparece nas duas listas: sai uma vez só. */
+  private readonly enumsDeclarados = new Set<string>();
 
   private enumDeTexto(nome: string, valores: string[]): void {
     const linhas = valores.map((valor) => `    #[serde(rename = "${valor}")]\n    ${emPascal(valor)},`);
@@ -188,10 +196,12 @@ class Gerador {
   declarar(esquemas: Record<string, Json>): void {
     for (const [nome, esquema] of Object.entries(esquemas)) {
       const valores = valoresDeTexto(esquema);
-      if (Array.isArray(esquema.oneOf)) this.uniao(nome, esquema.oneOf.filter(ehObjeto));
+      if (valores) {
+        if (!this.enumsDeclarados.has(nome)) this.enumDeTexto(nome, valores);
+        this.enumsDeclarados.add(nome);
+      } else if (Array.isArray(esquema.oneOf)) this.uniao(nome, esquema.oneOf.filter(ehObjeto));
       else if (esquema.type === 'object') this.estrutura(nome, esquema);
-      else if (valores) this.enumDeTexto(nome, valores);
-      else throw new Error(`contrato-rust: ${nome} não é objeto, união nem lista de textos`);
+      else throw new Error(`contrato-rust: ${nome} não é objeto, união nem enum de texto`);
     }
   }
 

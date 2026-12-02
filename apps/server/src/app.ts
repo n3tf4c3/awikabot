@@ -5,7 +5,9 @@ import {
   EsquemaBotEdicao,
   EsquemaBotEntrada,
   EsquemaAvisoDoDispositivo,
+  EsquemaChaveDoMotor,
   EsquemaDecisaoAprovacao,
+  EsquemaEscolhaDeAcesso,
   EsquemaPedidoPareamento,
   EsquemaPedidoTurno,
   INTERVALO_PING_MS,
@@ -16,9 +18,10 @@ import {
   type Saude,
 } from '@awikabot/core';
 import type { ZodType } from 'zod';
+import { AcessosDosMotores } from './acessos';
 import type { GestorDeAprovacoes } from './aprovacoes';
 import type { Banco } from './banco';
-import { criarBot, editarBot, listarBots, obterBot, paraContrato } from './bots';
+import { criarBot, editarBot, esquecerSessoesDoMotor, listarBots, obterBot, paraContrato } from './bots';
 import { CATALOGO, esforcoValido, motorDoCatalogo, motorParaCriarBot } from './catalogo';
 import { listarMensagens } from './conversa';
 import {
@@ -40,6 +43,8 @@ export interface Dependencias {
   turnos: GestorDeTurnos;
   aprovacoes: GestorDeAprovacoes;
   limitador: LimitadorDeTentativas;
+  /** O acesso de cada motor (`acessos.ts`). Sem ele, as rotas de `/v1/motores` respondem 404. */
+  acessos?: AcessosDosMotores;
   /** Motores ainda não prontos em que este servidor aceita criar bot (`AWIKA_MOTORES_EM_PROVA`). */
   motoresEmProva?: readonly string[];
   /** Intervalo do sinal de vida do fluxo de eventos. Menor nos testes. */
@@ -170,6 +175,60 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
 
   // O que o app oferece nas listas do formulário. O modelo é sugestão; o motor e o esforço, não.
   app.get('/v1/catalogo', (c) => c.json(CATALOGO));
+
+  // O acesso de cada motor: a assinatura ou uma chave de API. A chave entra por aqui e nenhuma
+  // resposta a devolve: todas levam só o acesso, com `chaveGuardada`.
+  app.get('/v1/motores/acessos', (c) => {
+    if (!deps.acessos) return c.json({ erro: 'nao_encontrado' }, 404);
+    return c.json({ acessos: deps.acessos.listar() });
+  });
+
+  // O Codex guarda as conversas numa pasta que depende do acesso: trocá-lo enquanto um bot dele
+  // responde deixaria o turno gravar a sessão de uma pasta que o turno seguinte não lê.
+  const motorEmUso = (motor: string): boolean =>
+    AcessosDosMotores.trocaAsConversas(motor) && listarBots(deps.banco).some((bot) => bot.motor === motor && deps.turnos.ativo(bot.id));
+
+  app.put('/v1/motores/:id/acesso', async (c) => {
+    const acessos = deps.acessos;
+    if (!acessos) return c.json({ erro: 'nao_encontrado' }, 404);
+    const corpo = await lerCorpo(c, EsquemaEscolhaDeAcesso);
+    if ('resposta' in corpo) return corpo.resposta;
+    const motor = c.req.param('id');
+    if (!acessos.acesso(motor)) return c.json({ erro: 'nao_encontrado' }, 404);
+    if (motorEmUso(motor)) return c.json({ erro: 'motor_em_uso' }, 409);
+    const escolhido = acessos.escolher(motor, corpo.dados.modo);
+    if (escolhido === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
+    if (escolhido === 'sem_chave') return c.json({ erro: 'sem_chave' }, 409);
+    // Com o acesso trocado, as conversas do Codex ficam na outra pasta: cada bot dele começa uma nova.
+    if (escolhido.mudou && AcessosDosMotores.trocaAsConversas(motor)) esquecerSessoesDoMotor(deps.banco, motor);
+    return c.json(escolhido.acesso);
+  });
+
+  app.put('/v1/motores/:id/chave', async (c) => {
+    const acessos = deps.acessos;
+    if (!acessos) return c.json({ erro: 'nao_encontrado' }, 404);
+    const corpo = await lerCorpo(c, EsquemaChaveDoMotor);
+    if ('resposta' in corpo) return corpo.resposta;
+    const motor = c.req.param('id');
+    if (!acessos.acesso(motor)) return c.json({ erro: 'nao_encontrado' }, 404);
+    if (motorEmUso(motor)) return c.json({ erro: 'motor_em_uso' }, 409);
+    const guardado = await acessos.guardarChave(motor, corpo.dados.chave);
+    if (guardado === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
+    if (guardado === 'falhou') return c.json({ erro: 'chave_nao_guardada' }, 500);
+    return c.json(guardado);
+  });
+
+  app.delete('/v1/motores/:id/chave', (c) => {
+    const acessos = deps.acessos;
+    if (!acessos) return c.json({ erro: 'nao_encontrado' }, 404);
+    const motor = c.req.param('id');
+    if (!acessos.acesso(motor)) return c.json({ erro: 'nao_encontrado' }, 404);
+    if (motorEmUso(motor)) return c.json({ erro: 'motor_em_uso' }, 409);
+    const apagado = acessos.apagarChave(motor);
+    if (apagado === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
+    if (apagado.mudou && AcessosDosMotores.trocaAsConversas(motor)) esquecerSessoesDoMotor(deps.banco, motor);
+    return c.json(apagado.acesso);
+  });
 
   app.get('/v1/bots', (c) =>
     c.json({ bots: listarBots(deps.banco).map((bot) => paraContrato(bot, deps.turnos.ativo(bot.id))) }),

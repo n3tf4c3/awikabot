@@ -22,6 +22,33 @@ export interface PedidoMotor {
    * Schema). O driver a devolve crua em `estruturada`; quem confere contra o esquema é quem perguntou.
    */
   saida?: { esquema: Record<string, unknown> };
+  /**
+   * O acesso escolhido para o motor (`acessos.ts`), aplicado sobre o ambiente que o driver recebeu
+   * na partida. Sem ele, o motor roda com esse ambiente como está.
+   */
+  ajusteDeAmbiente?: AjusteDeAmbiente;
+}
+
+/** O que muda no ambiente do processo do motor num turno: variáveis postas e variáveis tiradas. */
+export interface AjusteDeAmbiente {
+  definir: Readonly<Record<string, string>>;
+  tirar: readonly string[];
+}
+
+/** O ambiente do processo do motor com o ajuste do turno. O ambiente recebido não muda. */
+export function ajustarAmbiente(base: Readonly<Record<string, string>>, ajuste: AjusteDeAmbiente | undefined): Record<string, string> {
+  const ambiente = { ...base };
+  if (!ajuste) return ambiente;
+  for (const nome of ajuste.tirar) delete ambiente[nome];
+  return { ...ambiente, ...ajuste.definir };
+}
+
+/**
+ * Um motor que leva a cada turno o ajuste de ambiente do acesso escolhido para o motor do pedido.
+ * Os turnos dos bots e os do juiz passam por ele: ninguém monta o pedido sem o acesso.
+ */
+export function comAcesso(motor: Motor, ajusteDoMotor: (motor: string) => AjusteDeAmbiente | undefined): Motor {
+  return (pedido) => motor({ ...pedido, ajusteDeAmbiente: ajusteDoMotor(pedido.motor) });
 }
 
 export interface Gancho {

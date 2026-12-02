@@ -5,6 +5,7 @@ import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { EsquemaBotEntrada, MOTOR_PADRAO } from '@awikabot/core';
 import pacote from '../package.json' with { type: 'json' };
+import { AcessosDosMotores } from './acessos';
 import { criarApp } from './app';
 import { expirarPendentesNaPartida, GestorDeAprovacoes } from './aprovacoes';
 import { AvisoPush } from './aviso';
@@ -14,14 +15,14 @@ import { marcarInterrompidas } from './conversa';
 import { criarCodigo, LimitadorDeTentativas, listarDispositivos, revogar, revogarTodos } from './dispositivos';
 import { ambienteDoMotor, EnvInvalida, lerEnv, lerEnvDoGancho, lerPastaDoBot, type Env } from './env';
 import { Barramento } from './eventos';
-import { esforcoValido, MOTOR_ANTIGRAVITY, MOTOR_CODEX, motorDoCatalogo } from './catalogo';
+import { CATALOGO, esforcoValido, MOTOR_ANTIGRAVITY, MOTOR_CODEX, motorDoCatalogo } from './catalogo';
 import { EsquemaPergunta, subirEscada, type Pergunta } from './decisao';
 import { criarJuiz } from './juiz';
 import { decidirNoGanchoDoAntigravity } from './configuracao-antigravity';
 import { codexGerenciadoInstalado, configuracaoDoCodexToml, requisitosDoCodexToml } from './configuracao-codex';
 import { configuracaoGerenciada, gerenciadaInstalada } from './configuracao-motor';
 import { criarAppDoGancho, executarGancho, Ganchos } from './gancho';
-import { despacharPorMotor, type Motor } from './motor';
+import { comAcesso, despacharPorMotor, type Motor } from './motor';
 import { criarMotorAntigravity } from './motor-antigravity';
 import { criarMotorClaudeCode } from './motor-claude-code';
 import { criarMotorCodex } from './motor-codex';
@@ -78,8 +79,31 @@ function criarMotores(env: Env): Motor {
       });
 }
 
+/**
+ * O acesso de cada motor, escolhido pelo app: a assinatura ou uma chave de API, guardadas em
+ * `acessos/`, fora do banco e do backup.
+ */
+function criarAcessos(env: Env): AcessosDosMotores {
+  return new AcessosDosMotores({
+    pasta: path.join(env.AWIKA_DADOS, 'acessos'),
+    catalogo: CATALOGO,
+    ambientes: {
+      [MOTOR_PADRAO]: ambienteDoMotor(process.env, 'claude-code'),
+      [MOTOR_CODEX]: ambienteDoMotor(process.env, 'codex'),
+      [MOTOR_ANTIGRAVITY]: ambienteDoMotor(process.env, 'antigravity'),
+    },
+    codex: { binario: env.AWIKA_CODEX_BIN },
+  });
+}
+
+/** Os motores com o acesso escolhido aplicado a cada turno, dos bots e do juiz. */
+function criarMotoresComAcesso(env: Env, acessos: AcessosDosMotores): Motor {
+  return comAcesso(criarMotores(env), (motor) => acessos.ajusteDoTurno(motor));
+}
+
 function servir(env: Env, banco: Banco): void {
-  const motor = criarMotores(env);
+  const acessos = criarAcessos(env);
+  const motor = criarMotoresComAcesso(env, acessos);
   const interrompidas = marcarInterrompidas(banco);
   expirarPendentesNaPartida(banco);
 
@@ -115,6 +139,7 @@ function servir(env: Env, banco: Banco): void {
     turnos,
     aprovacoes,
     limitador: new LimitadorDeTentativas(),
+    acessos,
     motoresEmProva: env.AWIKA_MOTORES_EM_PROVA,
   });
 
@@ -198,7 +223,7 @@ async function julgar(env: Env, opcoes: string[]): Promise<void> {
     return;
   }
 
-  const motor = criarMotores(env);
+  const motor = criarMotoresComAcesso(env, criarAcessos(env));
   const ganchos = new Ganchos();
   const servidorDoGancho = serve({ fetch: criarAppDoGancho({ ganchos, aprovacoes: null }).fetch, hostname: '127.0.0.1', port: 0 }) as Server;
   await new Promise<void>((pronto) => servidorDoGancho.once('listening', () => pronto()));

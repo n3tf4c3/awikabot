@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { configuracaoPorOpcao } from './configuracao-motor';
-import type { Motor, PedidoMotor, ResultadoMotor } from './motor';
+import { ajustarAmbiente, type Motor, type PedidoMotor, type ResultadoMotor } from './motor';
 
 /** Reduz a saída do motor a uma classe conhecida de falha, que é o que cabe num log. */
 export function classificarFalha(saida: string): string {
@@ -15,7 +15,7 @@ export function classificarFalha(saida: string): string {
  * da pessoa vai pela entrada padrão: nenhum valor vindo do app é lido como opção.
  */
 export function prepararChamada(
-  pedido: Pick<PedidoMotor, 'instrucoes' | 'modelo' | 'esforco' | 'sessao' | 'gancho' | 'saida'>,
+  pedido: Pick<PedidoMotor, 'instrucoes' | 'modelo' | 'esforco' | 'sessao' | 'gancho' | 'saida' | 'ajusteDeAmbiente'>,
   opcoes: { ambiente: Record<string, string>; ganchoGerenciado: boolean },
 ): { args: string[]; ambiente: Record<string, string> } {
   const args = ['-p', '--output-format=stream-json', '--verbose', '--include-partial-messages', '--permission-mode=default'];
@@ -33,8 +33,9 @@ export function prepararChamada(
   if (pedido.esforco) args.push(`--effort=${pedido.esforco}`);
   if (pedido.sessao) args.push(`--resume=${pedido.sessao}`);
 
-  // Só o que `ambienteDoMotor` deixou passar: a configuração do servidor não chega ao bot.
-  const ambiente = { ...opcoes.ambiente };
+  // Só o que `ambienteDoMotor` deixou passar, com o acesso escolhido para o motor (a chave de API
+  // em `ANTHROPIC_API_KEY`, ou a variável tirada para valer a assinatura).
+  const ambiente = ajustarAmbiente(opcoes.ambiente, pedido.ajusteDeAmbiente);
   if (pedido.gancho) {
     // O gancho roda antes de toda ferramenta. Quem decide é o servidor: leitura dentro da
     // pasta do bot passa, o resto espera a pessoa. O prazo cobre a espera inteira da aprovação.

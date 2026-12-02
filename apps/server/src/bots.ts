@@ -117,6 +117,15 @@ export function editarBot(banco: Banco, id: string, edicao: BotEdicao, agora = D
   return obterBot(banco, id);
 }
 
+/**
+ * Esquece a sessão de todos os bots de um motor: o turno seguinte de cada um começa uma conversa
+ * nova com o modelo. Serve à troca de acesso do Codex, que muda a pasta onde ele guarda as
+ * conversas. As mensagens no banco ficam como estão.
+ */
+export function esquecerSessoesDoMotor(banco: Banco, motor: string): number {
+  return Number(banco.prepare('UPDATE bots SET sessao_motor = NULL WHERE motor = ? AND sessao_motor IS NOT NULL').run(motor).changes);
+}
+
 export function gravarSessaoMotor(banco: Banco, id: string, sessao: string | null): void {
   banco.prepare('UPDATE bots SET sessao_motor = ? WHERE id = ?').run(sessao, id);
 }

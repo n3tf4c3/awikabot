@@ -23,6 +23,7 @@ pub mod limites {
     pub const MENSAGENS_POR_PAGINA: usize = 50;
     pub const FERRAMENTA: usize = 100;
     pub const RESUMO_APROVACAO: usize = 4000;
+    pub const CHAVE_DE_API: usize = 512;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -114,6 +115,41 @@ pub struct MotorDoCatalogo {
 #[serde(rename_all = "camelCase")]
 pub struct Catalogo {
     pub motores: Vec<MotorDoCatalogo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ModoDeAcesso {
+    #[serde(rename = "assinatura")]
+    Assinatura,
+    #[serde(rename = "chave")]
+    Chave,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AcessoDoMotorAssinatura {
+    #[serde(rename = "conectada")]
+    Conectada,
+    #[serde(rename = "ausente")]
+    Ausente,
+    #[serde(rename = "desconhecida")]
+    Desconhecida,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcessoDoMotor {
+    pub motor: String,
+    pub nome: String,
+    pub pronto: bool,
+    pub modo: ModoDeAcesso,
+    pub chave_guardada: bool,
+    pub assinatura: AcessoDoMotorAssinatura,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaAcessos {
+    pub acessos: Vec<AcessoDoMotor>,
 }
 
 fn padrao_bot_motor() -> String {
@@ -337,4 +373,16 @@ pub struct DecisaoAprovacao {
 #[serde(rename_all = "camelCase")]
 pub struct AvisoDoDispositivo {
     pub endereco: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EscolhaDeAcesso {
+    pub modo: ModoDeAcesso,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChaveDoMotor {
+    pub chave: String,
 }
