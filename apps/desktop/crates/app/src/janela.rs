@@ -22,6 +22,7 @@ use awikabot_cliente::contrato::{
     VERSAO_PROTOCOLO, limites,
 };
 use awikabot_cliente::conversa::{Conversa, Efeito, TurnosTerminados};
+use awikabot_cliente::cor_do_bot::cor_do_bot;
 use awikabot_cliente::despareamento::Despareamento;
 use awikabot_cliente::endereco::normalizar_endereco;
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
@@ -34,16 +35,18 @@ use awikabot_cliente::sessao::{self, Cofre, Sessao};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{
-    AnyWindowHandle, App, Context, ElementId, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle, SharedString, Subscription,
-    SystemNotification, SystemNotificationResponse, Task, Window, WindowHandle, actions, div, prelude::*, px,
+    Animation, AnimationExt, AnyElement, AnyView, AnyWindowHandle, App, Context, ElementId, Entity, FocusHandle, Focusable, KeyBinding,
+    ScrollHandle, SharedString, Subscription, SystemNotification, SystemNotificationResponse, Task, Window, WindowHandle, actions, div,
+    prelude::*, px,
 };
 
 use crate::atualizador::{Configuracao, PainelDeAtualizacao};
 use crate::bandeja::{self, DaBandeja};
 use crate::campo::{CampoDeTexto, Confirmado};
+use crate::desenho::{self, Icone, Olhar};
 use crate::tema;
 
-actions!(janela, [ProximoCampo, CampoAnterior, Cancelar, AcionarBotao, FecharAJanela]);
+actions!(janela, [ProximoCampo, CampoAnterior, Cancelar, AcionarBotao, FecharAJanela, AlternarBarra]);
 
 const CONTEXTO: &str = "Janela";
 /// O contexto de um botão de cartão de aprovação com o teclado nele: é só aí que Enter e Espaço decidem.
@@ -67,6 +70,8 @@ pub fn registrar_teclas(cx: &mut App) {
         KeyBinding::new("escape", Cancelar, Some(CONTEXTO)),
         KeyBinding::new("enter", AcionarBotao, Some(CONTEXTO_DA_DECISAO)),
         KeyBinding::new("space", AcionarBotao, Some(CONTEXTO_DA_DECISAO)),
+        // Control+B no Windows, Command+B no macOS: recolhe e abre a barra dos bots.
+        KeyBinding::new("secondary-b", AlternarBarra, Some(CONTEXTO)),
     ]);
     // No macOS, Command+W fecha a janela, como o botão vermelho dela.
     if cfg!(target_os = "macos") {
@@ -267,6 +272,11 @@ pub struct Janela {
     atualizacao: Option<Entity<PainelDeAtualizacao>>,
     /// Onde os rascunhos ficam entre uma abertura e outra. Sem ela, vivem só na memória.
     guarda: Option<GuardaDeRascunhos>,
+    /// A barra dos bots recolhida: só os fantasminhas, numa coluna estreita.
+    barra_recolhida: bool,
+    /// A pessoa já recolheu ou abriu a barra nesta abertura: só então a largura muda aos poucos.
+    /// A barra que abre com o app aparece já na largura dela.
+    barra_alternada: bool,
     _observadores: [Subscription; 3],
 }
 
@@ -367,6 +377,8 @@ impl Janela {
             avisados: HashSet::new(),
             atualizacao: atualizacao.map(|configuracao| cx.new(|cx| PainelDeAtualizacao::new(configuracao, cx))),
             guarda,
+            barra_recolhida: false,
+            barra_alternada: false,
             _observadores: observadores,
         };
         // Quem já pareou este computador abre direto na conversa. Se o token não valer mais, o
@@ -1500,6 +1512,20 @@ impl Janela {
             window.remove_window();
         }
     }
+
+    /// Recolhe a barra dos bots, ou a abre, pelo botão do rodapé dela ou pelo atalho.
+    fn alternar_barra(&mut self, cx: &mut Context<Self>) {
+        self.barra_recolhida = !self.barra_recolhida;
+        self.barra_alternada = true;
+        cx.notify();
+    }
+
+    fn alternar_barra_pelo_teclado(&mut self, _: &AlternarBarra, _: &mut Window, cx: &mut Context<Self>) {
+        // Só há barra com a sessão aberta.
+        if matches!(self.tela, Tela::Sessao(_)) {
+            self.alternar_barra(cx);
+        }
+    }
 }
 
 /// Os pedidos pendentes da conversa aberta cujos botões estão na tela, na ordem em que aparecem.
@@ -1619,6 +1645,71 @@ fn rotulo_do_estado(mensagem: &Mensagem) -> Option<(&'static str, gpui::Rgba)> {
     }
 }
 
+/// A largura da barra dos bots aberta e recolhida.
+const LARGURA_DA_BARRA: f32 = 240.;
+const LARGURA_DA_BARRA_RECOLHIDA: f32 = 56.;
+/// Quanto a barra leva para mudar de largura.
+const TROCA_DA_BARRA: Duration = Duration::from_millis(220);
+
+/// O texto que aparece ao parar o mouse num botão sem rótulo.
+struct Dica(SharedString);
+
+impl Render for Dica {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(tema::elevado())
+            .border_1()
+            .border_color(tema::borda_de_controle())
+            .text_size(px(tema::TAMANHO_PEQUENO))
+            .text_color(tema::texto())
+            .child(self.0.clone())
+    }
+}
+
+fn dica(texto: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let texto = texto.into();
+    move |_, cx| cx.new(|_| Dica(texto.clone())).into()
+}
+
+/// Um botão só com ícone. O nome dele vem na dica.
+fn botao_de_icone(id: impl Into<ElementId>, icone: Icone, nome: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|estilo| estilo.bg(tema::sob_o_mouse()))
+        .child(desenho::icone(icone, tema::texto_secundario(), 16.))
+        .tooltip(dica(nome))
+}
+
+fn cor_de(bot: &Bot) -> gpui::Rgba {
+    tema::cor_de_bot(cor_do_bot(&bot.id))
+}
+
+/// Para onde o fantasminha olha na lista: para a pessoa, quando espera por ela; para a frente,
+/// quando responde.
+fn olhar_na_lista(situacao: Option<Situacao>) -> Olhar {
+    match situacao {
+        Some(Situacao::AguardandoAprovacao) => Olhar::Cima,
+        Some(Situacao::Respondendo) => Olhar::Frente,
+        None => Olhar::Parado,
+    }
+}
+
+/// O fantasminha de um bot, que flutua enquanto ele responde.
+fn fantasminha_do_bot(id: impl Into<ElementId>, bot: &Bot, situacao: Option<Situacao>, largura: f32) -> AnyElement {
+    let figura = desenho::fantasminha(cor_de(bot), largura, olhar_na_lista(situacao));
+    if situacao == Some(Situacao::Respondendo) { desenho::flutuando(id, figura).into_any_element() } else { figura.into_any_element() }
+}
+
 fn cor_do_desfecho(estado: AprovacaoEstado) -> gpui::Rgba {
     match estado {
         AprovacaoEstado::Aprovada => tema::estado_ok(),
@@ -1675,18 +1766,63 @@ impl Janela {
         )
     }
 
-    fn desenhar_lateral(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> gpui::Div {
-        let (estado, cor) = match sessao.conexao {
+    /// A barra dos bots. Aberta, cada linha tem o fantasminha, o nome e o que o bot está fazendo;
+    /// recolhida, só os fantasminhas, com o nome na dica. Os botões e as linhas têm os mesmos nomes
+    /// de teste nas duas, e o clique numa linha faz o mesmo.
+    fn desenhar_lateral(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> AnyElement {
+        let recolhida = self.barra_recolhida;
+        let (antes, largura) =
+            if recolhida { (LARGURA_DA_BARRA, LARGURA_DA_BARRA_RECOLHIDA) } else { (LARGURA_DA_BARRA_RECOLHIDA, LARGURA_DA_BARRA) };
+        let conteudo = if recolhida { self.desenhar_trilho(sessao, cx) } else { self.desenhar_lista(sessao, cx) };
+        // O conteúdo já tem a largura final; a barra o descobre ou o cobre enquanto muda de largura.
+        let barra = div()
+            .debug_selector(|| "barra-de-bots".into())
+            .w(px(largura))
+            .flex_none()
+            .h_full()
+            .overflow_hidden()
+            .bg(tema::painel())
+            .border_r_1()
+            .border_color(tema::divisoria())
+            .child(conteudo.w(px(largura - 1.)).flex_none().h_full());
+        if !self.barra_alternada {
+            return barra.into_any_element();
+        }
+        // Um id por estado: cada troca começa uma animação nova. Com o sistema pedindo menos
+        // movimento, a GPUI desenha direto a largura final.
+        barra
+            .with_animation(
+                ("troca-da-barra", usize::from(recolhida)),
+                Animation::new(TROCA_DA_BARRA).with_easing(gpui::ease_out_quint()).with_max_fps(60.),
+                move |barra, t| barra.w(px(antes + (largura - antes) * t)),
+            )
+            .into_any_element()
+    }
+
+    fn estado_da_conexao(sessao: &SessaoAberta) -> (&'static str, gpui::Rgba) {
+        match sessao.conexao {
             Some(Conexao::Conectada) => ("Conectado", tema::estado_ok()),
             Some(Conexao::Reconectando) => ("Reconectando…", tema::estado_de_aviso()),
             None => ("Conectando…", tema::texto_secundario()),
-        };
+        }
+    }
+
+    fn botao_de_alternar_a_barra(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let (icone, nome) = if self.barra_recolhida { (Icone::Abrir, "Abrir a barra") } else { (Icone::Recolher, "Recolher a barra") };
+        botao_de_icone("recolher-barra", icone, nome)
+            .debug_selector(|| "recolher-barra".into())
+            .on_click(cx.listener(|janela, _, _, cx| janela.alternar_barra(cx)))
+    }
+
+    fn desenhar_lista(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> gpui::Div {
+        let (estado, cor) = Self::estado_da_conexao(sessao);
         let credencial = sessao.credencial.clone();
         let bots = sessao.bots.iter().enumerate().map(|(indice, bot)| {
             let escolhido = sessao.selecionado.as_deref() == Some(bot.id.as_str());
             let (credencial, id) = (credencial.clone(), bot.id.clone());
             // Bot parado à espera da pessoa vem antes de "respondendo": é o que ela precisa saber.
-            let situacao = situacao_do_bot(bot, &sessao.aprovacoes).map(|situacao| {
+            let situacao = situacao_do_bot(bot, &sessao.aprovacoes);
+            let rotulo = situacao.map(|situacao| {
                 let cor = match situacao {
                     Situacao::AguardandoAprovacao => tema::estado_de_aviso(),
                     Situacao::Respondendo => tema::texto_secundario(),
@@ -1704,20 +1840,15 @@ impl Janela {
                 .cursor_pointer()
                 .when(escolhido, |linha| linha.bg(tema::selecionado()).text_color(tema::texto_forte()))
                 .when(!escolhido, |linha| linha.hover(|estilo| estilo.bg(tema::sob_o_mouse())))
+                .child(fantasminha_do_bot(("flutua", indice), bot, situacao, 14.))
                 .child(div().flex_1().min_w_0().truncate().child(bot.nome.clone()))
-                .children(situacao)
+                .children(rotulo)
                 .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_na_lista(&credencial, id.clone(), cx)))
         });
 
         div()
-            .w(px(240.))
-            .flex_none()
-            .h_full()
             .flex()
             .flex_col()
-            .bg(tema::painel())
-            .border_r_1()
-            .border_color(tema::divisoria())
             .child(
                 div()
                     .p_3()
@@ -1726,7 +1857,14 @@ impl Janela {
                     .justify_between()
                     .border_b_1()
                     .border_color(tema::divisoria())
-                    .child(div().text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child("Bots"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(desenho::orquestrador(18.))
+                            .child(div().text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child("Bots")),
+                    )
                     .child(
                         botao("novo-bot", "Novo bot", false)
                             .debug_selector(|| "novo-bot".into())
@@ -1743,7 +1881,15 @@ impl Janela {
                     .border_t_1()
                     .border_color(tema::divisoria())
                     .children(self.atualizacao.clone())
-                    .child(texto_pequeno(estado, cor))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(texto_pequeno(estado, cor).min_w_0().truncate())
+                            .child(self.botao_de_alternar_a_barra(cx)),
+                    )
                     .child(
                         botao("desparear", "Desparear", false)
                             .debug_selector(|| "desparear".into())
@@ -1752,10 +1898,140 @@ impl Janela {
             )
     }
 
-    fn desenhar_mensagem(mensagem: &Mensagem, nome_do_bot: &str) -> gpui::Div {
+    /// A barra recolhida: o orquestrador, o "Novo bot" e um fantasminha por bot, com uma marca no
+    /// que espera pela pessoa. O aviso de versão nova não cabe aqui: aparece quando a barra abre.
+    fn desenhar_trilho(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> gpui::Div {
+        let (estado, cor) = Self::estado_da_conexao(sessao);
+        let credencial = sessao.credencial.clone();
+        let bots = sessao.bots.iter().enumerate().map(|(indice, bot)| {
+            let escolhido = sessao.selecionado.as_deref() == Some(bot.id.as_str());
+            let (credencial, id) = (credencial.clone(), bot.id.clone());
+            let situacao = situacao_do_bot(bot, &sessao.aprovacoes);
+            let nome: SharedString = match situacao {
+                Some(situacao) => format!("{} · {}", bot.nome, situacao.rotulo()).into(),
+                None => bot.nome.clone().into(),
+            };
+            // A marca não pisca: um desenho parado não redesenha a janela.
+            let marca = (situacao == Some(Situacao::AguardandoAprovacao)).then(|| {
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .right(px(4.))
+                    .size(px(9.))
+                    .rounded_full()
+                    .bg(tema::estado_de_aviso())
+                    .border_2()
+                    .border_color(tema::painel())
+            });
+            div()
+                .id(("bot", indice))
+                .debug_selector(move || format!("bot-{indice}"))
+                .relative()
+                .flex_none()
+                .size(px(40.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                .when(escolhido, |linha| linha.bg(tema::selecionado()))
+                .when(!escolhido, |linha| linha.hover(|estilo| estilo.bg(tema::sob_o_mouse())))
+                .child(fantasminha_do_bot(("flutua", indice), bot, situacao, 22.))
+                .children(marca)
+                .tooltip(dica(nome))
+                .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_na_lista(&credencial, id.clone(), cx)))
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    .w_full()
+                    .py_3()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(tema::divisoria())
+                    .child(desenho::orquestrador(22.))
+                    .child(
+                        botao_de_icone("novo-bot", Icone::Mais, "Novo bot")
+                            .bg(tema::elevado())
+                            .border_1()
+                            .border_color(tema::borda_de_controle())
+                            .debug_selector(|| "novo-bot".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.abrir_formulario(None, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("lista-de-bots")
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .py_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .children(bots),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py_3()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(tema::divisoria())
+                    .child(
+                        div()
+                            .id("estado-da-conexao")
+                            .size(px(14.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(8.)).rounded_full().bg(cor))
+                            .tooltip(dica(estado)),
+                    )
+                    .child(self.botao_de_alternar_a_barra(cx))
+                    .child(
+                        botao_de_icone("desparear", Icone::Desparear, "Desparear")
+                            .debug_selector(|| "desparear".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.desparear(cx))),
+                    ),
+            )
+    }
+
+    fn desenhar_mensagem(mensagem: &Mensagem, nome_do_bot: &str, cor_do_bot: gpui::Rgba) -> gpui::Div {
         let da_pessoa = mensagem.papel == MensagemPapel::Usuario;
-        let quem: SharedString = if da_pessoa { "Você".into() } else { nome_do_bot.to_owned().into() };
-        let estado = rotulo_do_estado(mensagem).map(|(texto, cor)| texto_pequeno(texto, cor));
+        let quem = if da_pessoa {
+            texto_pequeno("Você", tema::texto_secundario())
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(desenho::fantasminha(cor_do_bot, 10., Olhar::Parado))
+                .child(texto_pequeno(nome_do_bot.to_owned(), tema::texto_secundario()))
+        };
+        // Enquanto a resposta chega, o orquestrador vai comendo o caminho com o bot atrás dele.
+        let estado = rotulo_do_estado(mensagem).map(|(texto, cor)| {
+            let linha = div().flex().items_center().gap_2();
+            let linha = if mensagem.estado == MensagemEstado::EmAndamento {
+                let id = SharedString::from(format!("carregando-{}", mensagem.id));
+                linha.child(desenho::trem(id, cor_do_bot, tema::ALTURA_DA_LINHA))
+            } else {
+                linha
+            };
+            linha.child(texto_pequeno(texto, cor))
+        });
         div()
             .w_full()
             .min_w_0()
@@ -1766,7 +2042,7 @@ impl Janela {
             .p_3()
             .rounded_md()
             .when(da_pessoa, |bloco| bloco.bg(tema::elevado()))
-            .child(texto_pequeno(quem, tema::texto_secundario()))
+            .child(quem)
             .when(!mensagem.texto.is_empty(), |bloco| {
                 bloco.child(div().w_full().min_w_0().whitespace_normal().text_color(tema::texto()).child(mensagem.texto.clone()))
             })
@@ -1885,10 +2161,27 @@ impl Janela {
                 .child("Nenhum bot ainda. Crie um em \"Novo bot\".");
         };
 
+        let cor_do_bot = cor_de(bot);
+        // No alto da conversa, o fantasminha conta o que houve por último: espera, responde, falhou
+        // ou foi parado.
+        let situacao = situacao_do_bot(bot, &sessao.aprovacoes);
+        let olhar = match (situacao, sessao.conversa.mensagens.last().map(|ultima| ultima.estado)) {
+            (Some(situacao), _) => olhar_na_lista(Some(situacao)),
+            (None, Some(MensagemEstado::Falhou)) => Olhar::Xis,
+            (None, Some(MensagemEstado::Parada)) => Olhar::Fechados,
+            (None, Some(MensagemEstado::EmAndamento)) => Olhar::Frente,
+            _ => Olhar::Parado,
+        };
+        let figura = desenho::fantasminha(cor_do_bot, 18., olhar);
+        let figura = if olhar == Olhar::Frente {
+            desenho::flutuando("flutua-no-alto", figura).into_any_element()
+        } else {
+            figura.into_any_element()
+        };
         let do_bot = sessao.aprovacoes.do_bot(&bot.id);
         let itens = intercalar(&sessao.conversa.mensagens, &do_bot);
         let itens = itens.iter().enumerate().map(|(indice, item)| match item {
-            Item::Mensagem(mensagem) => Self::desenhar_mensagem(mensagem, &bot.nome),
+            Item::Mensagem(mensagem) => Self::desenhar_mensagem(mensagem, &bot.nome, cor_do_bot),
             Item::Aprovacao(aprovacao) => self.desenhar_aprovacao(sessao, aprovacao, indice, cx),
         });
         let itens: Vec<gpui::Div> = itens.collect();
@@ -1958,6 +2251,7 @@ impl Janela {
                     .gap_2()
                     .border_b_1()
                     .border_color(tema::divisoria())
+                    .child(figura)
                     .child(
                         div()
                             .flex_1()
@@ -2194,6 +2488,7 @@ impl Render for Janela {
             .on_action(cx.listener(Self::campo_anterior))
             .on_action(cx.listener(Self::cancelar))
             .on_action(cx.listener(Self::fechar_a_janela))
+            .on_action(cx.listener(Self::alternar_barra_pelo_teclado))
             .size_full()
             .bg(tema::fundo())
             .text_color(tema::texto())
@@ -3507,6 +3802,48 @@ mod testes {
         clicar(&mut cx, "bot-1");
         esperar(&mut cx, &janela, "conversa do Vigia aberta", |janela| selecionado(janela) == Some(segundo.id.as_str()));
         assert_eq!(texto_do_campo(&janela, &mut cx), "para o Vigia");
+    }
+
+    #[gpui::test]
+    fn a_barra_recolhe_e_abre_pelo_botao_e_pelo_atalho_e_continua_servindo(cx: &mut TestAppContext) {
+        let (_servidor, guardada, primeiro, janela, mut cx) = abrir_com_bot(cx, "Scout");
+        // Sem animação, a barra muda direto para a largura final e o teste não espera o relógio.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        let segundo = criar_bot_pela_api(&guardada, "Vigia");
+        esperar(&mut cx, &janela, "segundo bot na lista", |janela| aberta(janela).is_some_and(|sessao| sessao.bots.len() == 2));
+        let largura = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            f32::from(cx.debug_bounds("barra-de-bots").expect("barra dos bots na tela").size.width)
+        };
+        assert_eq!(largura(&mut cx), LARGURA_DA_BARRA);
+
+        // Pelo botão do rodapé: a barra recolhe e as linhas continuam abrindo a conversa.
+        clicar(&mut cx, "recolher-barra");
+        assert_eq!(largura(&mut cx), LARGURA_DA_BARRA_RECOLHIDA);
+        clicar(&mut cx, "bot-1");
+        esperar(&mut cx, &janela, "conversa do Vigia aberta", |janela| selecionado(janela) == Some(segundo.id.as_str()));
+        clicar(&mut cx, "bot-0");
+        esperar(&mut cx, &janela, "conversa do Scout aberta", |janela| selecionado(janela) == Some(primeiro.id.as_str()));
+        // O "Novo bot" da barra recolhida abre o formulário, e ela continua recolhida.
+        clicar(&mut cx, "novo-bot");
+        esperar(&mut cx, &janela, "formulário aberto", |janela| aberta(janela).is_some_and(|sessao| sessao.formulario.is_some()));
+        assert_eq!(largura(&mut cx), LARGURA_DA_BARRA_RECOLHIDA);
+        clicar(&mut cx, "cancelar-bot");
+        esperar(&mut cx, &janela, "formulário fechado", |janela| aberta(janela).is_some_and(|sessao| sessao.formulario.is_none()));
+
+        // Pelo atalho, com o teclado no campo de mensagem: a barra abre, e nada entra no campo.
+        cx.simulate_input("rascunho");
+        cx.simulate_keystrokes("secondary-b");
+        assert_eq!(largura(&mut cx), LARGURA_DA_BARRA);
+        assert_eq!(texto_do_campo(&janela, &mut cx), "rascunho");
+        cx.simulate_keystrokes("secondary-b");
+        assert_eq!(largura(&mut cx), LARGURA_DA_BARRA_RECOLHIDA);
+        clicar(&mut cx, "recolher-barra");
+        assert_eq!(largura(&mut cx), LARGURA_DA_BARRA);
+        // Aberta de novo, a linha do bot e o "Desparear" continuam no lugar de sempre.
+        assert!(na_tela(&mut cx, "desparear"));
+        clicar(&mut cx, "bot-1");
+        esperar(&mut cx, &janela, "conversa do Vigia aberta", |janela| selecionado(janela) == Some(segundo.id.as_str()));
     }
 
     #[gpui::test]

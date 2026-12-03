@@ -12,6 +12,7 @@ mod campo;
 #[cfg(any(windows, target_os = "macos"))]
 mod cofre_do_sistema;
 mod confianca;
+mod desenho;
 mod desinstalacao;
 mod edicao;
 mod inicializacao;
@@ -92,6 +93,8 @@ fn main() {
         bandeja::avisar_reabertura();
     });
     aplicativo.run(move |cx: &mut App| {
+        // Quem pediu ao sistema menos animação vê o carregando e os bots parados.
+        cx.set_reduce_motion(desenho::sistema_pede_menos_movimento());
         campo::registrar_teclas(cx);
         janela::registrar_teclas(cx);
         janela::identificar_o_app(cx);

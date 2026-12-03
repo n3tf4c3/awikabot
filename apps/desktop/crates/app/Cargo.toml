@@ -53,11 +53,13 @@ ring = "0.17"
 # macOS. As mesmas versões, com os mesmos recursos, que as Chaves, o TLS e a GPUI já trazem.
 security-framework = "3"
 core-foundation = "0.10"
-# O ícone na barra de menus, o "Abrir ao entrar no Mac", esconder e mostrar a janela e o nome do
-# computador. As mesmas versões que a GPUI já traz; só os recursos usados aqui.
+# O ícone na barra de menus, o "Abrir ao entrar no Mac", esconder e mostrar a janela, o nome do
+# computador e o pedido de menos movimento. As mesmas versões que a GPUI já traz; só os recursos
+# usados aqui.
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
+    "NSAccessibility",
     "NSApplication",
     "NSButton",
     "NSCell",
@@ -71,6 +73,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSStatusItem",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
