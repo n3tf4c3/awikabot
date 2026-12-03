@@ -5,11 +5,12 @@
 //! contra a mesma tabela, em `packages/core/casos/bot-entrada.json`: mudar a regra num deles sem
 //! mudar no outro quebra o teste.
 
-use crate::contrato::{Bot, BotEdicao, BotEntrada, MOTOR_PADRAO, limites};
+use crate::contrato::{Bot, BotEdicao, BotEntrada, CorDeBot, MOTOR_PADRAO, limites};
+use crate::cor_do_bot::cor_conhecida;
 
 /// O formulário como a pessoa o preenche. O nome, as instruções e o modelo são texto digitado; o
-/// modelo também pode vir da lista do catálogo. O motor e o esforço vêm de listas. Modelo vazio é
-/// o "Auto" e esforço vazio é o "Padrão": nos dois casos, o padrão do motor.
+/// modelo também pode vir da lista do catálogo. O motor, o esforço e a cor vêm de listas. Modelo vazio é
+/// o "Auto" e esforço vazio é o "Padrão": nos dois casos, o padrão do motor. Sem cor, é a automática.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CamposBot {
     pub nome: String,
@@ -17,9 +18,10 @@ pub struct CamposBot {
     pub modelo: String,
     pub motor: String,
     pub esforco: String,
+    pub cor: Option<CorDeBot>,
 }
 
-/// O formulário como abre para criar: tudo vazio, no motor padrão.
+/// O formulário como abre para criar: tudo vazio, no motor padrão, com a cor automática.
 impl Default for CamposBot {
     fn default() -> Self {
         Self {
@@ -28,6 +30,7 @@ impl Default for CamposBot {
             modelo: String::new(),
             motor: MOTOR_PADRAO.to_owned(),
             esforco: String::new(),
+            cor: None,
         }
     }
 }
@@ -131,6 +134,7 @@ pub fn campos_do_bot(bot: &Bot) -> CamposBot {
         modelo: bot.modelo.clone().unwrap_or_default(),
         motor: bot.motor.clone(),
         esforco: bot.esforco.clone().unwrap_or_default(),
+        cor: cor_conhecida(bot.cor.as_deref()),
     }
 }
 
@@ -155,13 +159,15 @@ pub fn validar_bot(campos: &CamposBot) -> Result<BotEntrada, ErrosBot> {
         modelo: (!modelo.is_empty()).then(|| modelo.to_owned()),
         motor: Some(campos.motor.clone()),
         esforco: (!campos.esforco.is_empty()).then(|| campos.esforco.clone()),
+        cor: campos.cor,
     })
 }
 
 /// Só o que mudou em relação ao bot, para o `PATCH`. `None` quando nada mudou. Instruções
 /// ausentes na entrada valem o mesmo que no servidor: texto vazio. Modelo ausente quer dizer
-/// "padrão do motor", e sai como `Some(None)` quando o bot tinha um; o esforço, igual. O motor nunca
-/// vai: é da criação.
+/// "padrão do motor", e sai como `Some(None)` quando o bot tinha um; o esforço e a cor, igual. A cor
+/// é comparada com a que o formulário abriu: uma cor gravada que este app não conhece abre como a
+/// automática e só é trocada se a pessoa escolher outra. O motor nunca vai: é da criação.
 pub fn edicao_do_bot(bot: &Bot, entrada: &BotEntrada) -> Option<BotEdicao> {
     let instrucoes = entrada.instrucoes.as_deref().unwrap_or_default();
     let edicao = BotEdicao {
@@ -169,8 +175,9 @@ pub fn edicao_do_bot(bot: &Bot, entrada: &BotEntrada) -> Option<BotEdicao> {
         instrucoes: (instrucoes != bot.instrucoes).then(|| instrucoes.to_owned()),
         modelo: (entrada.modelo != bot.modelo).then(|| entrada.modelo.clone()),
         esforco: (entrada.esforco != bot.esforco).then(|| entrada.esforco.clone()),
+        cor: (entrada.cor != cor_conhecida(bot.cor.as_deref())).then_some(entrada.cor),
     };
-    (edicao != BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: None }).then_some(edicao)
+    (edicao != BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: None, cor: None }).then_some(edicao)
 }
 
 #[cfg(test)]
@@ -187,6 +194,7 @@ mod testes {
             modelo: Some("modelo-x".into()),
             motor: "claude-code".into(),
             esforco: Some("high".into()),
+            cor: None,
             criado_em: 1,
             atualizado_em: 2,
             turno_ativo: false,
@@ -204,6 +212,7 @@ mod testes {
             modelo: modelo.map(str::to_owned),
             motor: Some(MOTOR_PADRAO.into()),
             esforco: None,
+            cor: None,
         }
     }
 
@@ -298,6 +307,7 @@ mod testes {
                 modelo: caso.modelo.montar(),
                 motor: caso.motor.as_ref().map_or_else(|| MOTOR_PADRAO.to_owned(), Texto::montar),
                 esforco: caso.esforco.as_ref().map(Texto::montar).unwrap_or_default(),
+                cor: None,
             };
             let obtido = validar_bot(&digitado);
             match (&caso.entrada, &caso.erros) {
@@ -308,6 +318,7 @@ mod testes {
                         modelo: esperada.modelo.as_ref().map(Texto::montar),
                         motor: Some(esperada.motor.as_ref().map_or_else(|| MOTOR_PADRAO.to_owned(), Texto::montar)),
                         esforco: esperada.esforco.as_ref().map(Texto::montar),
+                        cor: None,
                     };
                     assert_eq!(obtido, Ok(esperada), "caso {:?}", caso.caso);
                 }
@@ -424,6 +435,7 @@ mod testes {
             instrucoes: instrucoes.map(str::to_owned),
             modelo: modelo.map(|modelo| modelo.map(str::to_owned)),
             esforco: None,
+            cor: None,
         }
     }
 
@@ -516,5 +528,46 @@ mod testes {
     #[test]
     fn a_edicao_nunca_manda_o_motor() {
         assert_eq!(edicao_do_bot(&bot(), &BotEntrada { motor: Some("outro-motor".into()), ..igual() }), None);
+    }
+
+    // --- cor ----------------------------------------------------------------------------------
+
+    #[test]
+    fn a_cor_escolhida_vai_na_criacao_e_a_automatica_nao_vai() {
+        let coral = validar_bot(&CamposBot { cor: Some(CorDeBot::Coral), ..campos("Ajudante", "", "") }).expect("válido");
+        assert_eq!(coral.cor, Some(CorDeBot::Coral));
+        assert!(serde_json::to_string(&coral).expect("json").contains(r#""cor":"coral""#));
+        // Sem escolha, o campo não vai: o servidor grava a automática.
+        let automatica = validar_bot(&campos("Ajudante", "", "")).expect("válido");
+        assert!(!serde_json::to_string(&automatica).expect("json").contains("cor"));
+    }
+
+    #[test]
+    fn o_formulario_abre_com_a_cor_do_bot() {
+        assert_eq!(campos_do_bot(&Bot { cor: Some("lavanda".into()), ..bot() }).cor, Some(CorDeBot::Lavanda));
+        assert_eq!(campos_do_bot(&bot()).cor, None);
+    }
+
+    #[test]
+    fn a_edicao_manda_a_cor_que_mudou_e_nulo_para_voltar_a_automatica() {
+        let lavanda = Bot { cor: Some("lavanda".into()), ..bot() };
+        let ceu = edicao_do_bot(&lavanda, &BotEntrada { cor: Some(CorDeBot::Ceu), ..igual() });
+        assert_eq!(serde_json::to_string(&ceu).expect("json"), r#"{"cor":"ceu"}"#);
+        let automatica = edicao_do_bot(&lavanda, &igual());
+        assert_eq!(serde_json::to_string(&automatica).expect("json"), r#"{"cor":null}"#);
+        assert_eq!(edicao_do_bot(&lavanda, &BotEntrada { cor: Some(CorDeBot::Lavanda), ..igual() }), None);
+    }
+
+    #[test]
+    fn a_cor_que_este_app_nao_conhece_so_muda_se_a_pessoa_escolher_outra() {
+        // Um servidor mais novo pode gravar uma cor que este app não tem. O formulário abre com a
+        // automática, e salvar outra mudança não apaga a cor gravada.
+        let de_outra_versao = Bot { cor: Some("turquesa".into()), ..bot() };
+        let campos_abertos = campos_do_bot(&de_outra_versao);
+        assert_eq!(campos_abertos.cor, None);
+        let lido = validar_bot(&CamposBot { nome: "Outro".into(), ..campos_abertos.clone() }).expect("válido");
+        assert_eq!(serde_json::to_string(&edicao_do_bot(&de_outra_versao, &lido)).expect("json"), r#"{"nome":"Outro"}"#);
+        let rosa = validar_bot(&CamposBot { cor: Some(CorDeBot::Rosa), ..campos_abertos }).expect("válido");
+        assert_eq!(serde_json::to_string(&edicao_do_bot(&de_outra_versao, &rosa)).expect("json"), r#"{"cor":"rosa"}"#);
     }
 }

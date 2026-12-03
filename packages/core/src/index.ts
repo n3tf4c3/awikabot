@@ -122,6 +122,18 @@ export type Catalogo = z.infer<typeof EsquemaCatalogo>;
 const NomeBot = z.string().trim().min(1).max(LIMITES.nomeBot);
 const Instrucoes = z.string().max(LIMITES.instrucoes);
 
+/**
+ * As cores que a pessoa pode escolher para o bot, na ordem em que os apps as mostram. Cada app
+ * tem o tom de cada uma nos seus temas. Acrescentar uma cor é acrescentar no fim, e o app que
+ * não a conhece mostra a cor automática.
+ */
+export const CORES_DE_BOT = ['menta', 'coral', 'ambar', 'lavanda', 'ceu', 'rosa'] as const;
+export type CorDeBot = (typeof CORES_DE_BOT)[number];
+/** O que o servidor aceita gravar: uma cor da lista, ou `null`, a automática. */
+export const EsquemaCorDeBot = z.enum(CORES_DE_BOT);
+/** O que o servidor devolve. Texto, não enum: uma cor nova não invalida o bot num cliente antigo. */
+const CorGravada = z.string().regex(/^[a-z][a-z0-9-]{0,19}$/);
+
 export const EsquemaBotEntrada = z.object({
   nome: NomeBot,
   instrucoes: Instrucoes.default(''),
@@ -130,6 +142,8 @@ export const EsquemaBotEntrada = z.object({
   motor: IdMotor.default(MOTOR_PADRAO),
   /** `null` é o esforço padrão do motor. */
   esforco: Esforco.nullable().default(null),
+  /** Sem o campo, a cor automática, que o app tira do id do bot. */
+  cor: EsquemaCorDeBot.optional(),
 });
 export type BotEntrada = z.infer<typeof EsquemaBotEntrada>;
 
@@ -140,6 +154,7 @@ export const EsquemaBotEdicao = z
     instrucoes: Instrucoes.optional(),
     modelo: Modelo.nullable().optional(),
     esforco: Esforco.nullable().optional(),
+    cor: EsquemaCorDeBot.nullable().optional(),
   })
   .refine((edicao) => Object.values(edicao).some((valor) => valor !== undefined), { message: 'edição vazia' });
 export type BotEdicao = z.infer<typeof EsquemaBotEdicao>;
@@ -154,6 +169,8 @@ export const EsquemaBot = z.object({
   motor: IdMotor.default(MOTOR_PADRAO),
   /** `null` é o esforço padrão do motor. Um servidor anterior a este campo não o manda. */
   esforco: Esforco.nullable().default(null),
+  /** `null` é a cor automática. Um servidor anterior a este campo não o manda. */
+  cor: CorGravada.nullable().default(null),
   criadoEm: Instante,
   atualizadoEm: Instante,
   turnoAtivo: z.boolean(),

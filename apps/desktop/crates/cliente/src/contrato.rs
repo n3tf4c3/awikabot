@@ -131,6 +131,8 @@ pub struct Bot {
     pub motor: String,
     #[serde(default)]
     pub esforco: Option<String>,
+    #[serde(default)]
+    pub cor: Option<String>,
     pub criado_em: u64,
     pub atualizado_em: u64,
     pub turno_ativo: bool,
@@ -264,6 +266,22 @@ pub struct PedidoPareamento {
     pub nome: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CorDeBot {
+    #[serde(rename = "menta")]
+    Menta,
+    #[serde(rename = "coral")]
+    Coral,
+    #[serde(rename = "ambar")]
+    Ambar,
+    #[serde(rename = "lavanda")]
+    Lavanda,
+    #[serde(rename = "ceu")]
+    Ceu,
+    #[serde(rename = "rosa")]
+    Rosa,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotEntrada {
@@ -276,6 +294,8 @@ pub struct BotEntrada {
     pub motor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esforco: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cor: Option<CorDeBot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -289,6 +309,8 @@ pub struct BotEdicao {
     pub modelo: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::opcional_nulo")]
     pub esforco: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::opcional_nulo")]
+    pub cor: Option<Option<CorDeBot>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

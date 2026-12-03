@@ -17,12 +17,12 @@ use awikabot_cliente::catalogo::{
     texto_ao_escolher_outro, trocar_motor,
 };
 use awikabot_cliente::contrato::{
-    Aprovacao, AprovacaoEstado, Bot, Catalogo, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, ListaAprovacoes, ListaBots,
+    Aprovacao, AprovacaoEstado, Bot, Catalogo, CorDeBot, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, ListaAprovacoes, ListaBots,
     ListaMensagens, Mensagem, MensagemEstado, MensagemPapel, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno,
     VERSAO_PROTOCOLO, limites,
 };
 use awikabot_cliente::conversa::{Conversa, Efeito, TurnosTerminados};
-use awikabot_cliente::cor_do_bot::cor_do_bot;
+use awikabot_cliente::cor_do_bot::{ORDEM, cor_do_bot, nome_da_cor, nome_no_contrato, posicao};
 use awikabot_cliente::despareamento::Despareamento;
 use awikabot_cliente::endereco::normalizar_endereco;
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
@@ -176,6 +176,8 @@ struct Formulario {
     motor: String,
     /// Escolhido na lista; vazio é o padrão do motor.
     esforco: String,
+    /// Escolhida na linha de cores; `None` é a automática.
+    cor: Option<CorDeBot>,
     erros: ErrosBot,
     ocupado: bool,
     aviso: Option<SharedString>,
@@ -1196,6 +1198,7 @@ impl Janela {
             instrucoes,
             motor: campos.motor,
             esforco: campos.esforco,
+            cor: campos.cor,
             erros: ErrosBot::default(),
             ocupado: false,
             aviso: None,
@@ -1276,6 +1279,14 @@ impl Janela {
         cx.notify();
     }
 
+    /// `None` é a cor automática.
+    fn escolher_cor(&mut self, cor: Option<CorDeBot>, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        let Some(formulario) = &mut sessao.formulario else { return };
+        formulario.cor = cor;
+        cx.notify();
+    }
+
     fn editar_selecionado(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &self.tela else { return };
         let bot = sessao.selecionado.as_ref().and_then(|id| sessao.bots.iter().find(|bot| &bot.id == id)).cloned();
@@ -1304,6 +1315,7 @@ impl Janela {
             modelo: formulario.modelo.read(cx).texto().to_owned(),
             motor: formulario.motor.clone(),
             esforco: formulario.esforco.clone(),
+            cor: formulario.cor,
         };
         formulario.aviso = None;
         let entrada = match validar_bot(&campos) {
@@ -1691,7 +1703,7 @@ fn botao_de_icone(id: impl Into<ElementId>, icone: Icone, nome: &'static str) ->
 }
 
 fn cor_de(bot: &Bot) -> gpui::Rgba {
-    tema::cor_de_bot(cor_do_bot(&bot.id))
+    tema::cor_de_bot(cor_do_bot(bot))
 }
 
 /// Para onde o fantasminha olha na lista: para a pessoa, quando espera por ela; para a frente,
@@ -2367,6 +2379,45 @@ impl Janela {
                 .child(texto_pequeno("Quanto o modelo pensa antes de responder. Padrão deixa o motor decidir.", tema::texto_apagado()))
                 .children(formulario.erros.esforco.clone().map(|erro| texto_pequeno(erro, tema::estado_de_erro())))
         });
+        // "Automática" e um fantasminha de cada cor. Os nomes de teste são `cor-automatica` e
+        // `cor-{nome no contrato}`.
+        let automatica = botao("cor-automatica", "Automática", formulario.cor.is_none())
+            .debug_selector(|| "cor-automatica".into())
+            .on_click(cx.listener(|janela, _, _, cx| janela.escolher_cor(None, cx)));
+        let amostras = ORDEM.into_iter().map(|cor| {
+            let seletor = format!("cor-{}", nome_no_contrato(cor));
+            let marcada = formulario.cor == Some(cor);
+            div()
+                .id(("cor", posicao(cor)))
+                .flex_none()
+                .size(px(34.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                .border_2()
+                .border_color(if marcada { tema::destaque() } else { tema::borda_de_controle() })
+                .bg(if marcada { tema::selecionado() } else { tema::elevado() })
+                .hover(|estilo| estilo.bg(tema::sob_o_mouse()))
+                .child(desenho::fantasminha(tema::cor_de_bot(posicao(cor)), 18., Olhar::Parado))
+                .tooltip(dica(nome_da_cor(cor)))
+                .debug_selector(move || seletor)
+                .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_cor(Some(cor), cx)))
+        });
+        let cor = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(rotulo_do_campo("Cor"))
+            .child(div().flex().flex_wrap().items_center().gap_2().child(automatica).children(amostras))
+            .child(texto_pequeno(
+                match formulario.cor {
+                    Some(escolhida) => format!("{}. Aparece igual em todo computador.", nome_da_cor(escolhida)),
+                    None => "Automática: o app escolhe uma cor para o bot, e ela não muda.".to_owned(),
+                },
+                tema::texto_apagado(),
+            ));
         let titulo: SharedString = match &formulario.bot {
             Some(bot) => format!("Editar {}", bot.nome).into(),
             None => "Novo bot".into(),
@@ -2406,6 +2457,7 @@ impl Janela {
                             formulario.erros.modelo.as_ref(),
                         ))
                         .children(esforco)
+                        .child(cor)
                         .child(campo_do_formulario(
                             "Instruções",
                             &formulario.instrucoes,
@@ -2645,7 +2697,10 @@ mod testes {
 
     fn criar_bot_pela_api(sessao: &Sessao, nome: &str) -> Bot {
         Api::new()
-            .criar_bot(&sessao.credencial(), &BotEntrada { nome: nome.into(), instrucoes: None, modelo: None, motor: None, esforco: None })
+            .criar_bot(
+                &sessao.credencial(),
+                &BotEntrada { nome: nome.into(), instrucoes: None, modelo: None, motor: None, esforco: None, cor: None },
+            )
             .expect("criar bot pela API")
     }
 
@@ -2931,7 +2986,7 @@ mod testes {
 
         // Enquanto ela não chega, outro aparelho cria um bot e renomeia o primeiro, e o fluxo traz as duas mudanças.
         let novo = criar_bot_pela_api(&guardada, "Vigia");
-        let edicao = BotEdicao { nome: Some("Scout editado".into()), instrucoes: None, modelo: None, esforco: None };
+        let edicao = BotEdicao { nome: Some("Scout editado".into()), instrucoes: None, modelo: None, esforco: None, cor: None };
         Api::new().editar_bot(&credencial, &scout.id, &edicao).expect("editar pela API");
         esperar(&mut cx, &janela, "o bot novo e a edição pelo fluxo", |janela| {
             aberta(janela).is_some_and(|sessao| {
@@ -3137,6 +3192,47 @@ mod testes {
 
     fn formulario_fechado(janela: &Janela) -> bool {
         aberta(janela).is_some_and(|sessao| sessao.formulario.is_none())
+    }
+
+    #[gpui::test]
+    fn escolhe_a_cor_do_bot_e_volta_para_a_automatica(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let servidor = ServidorDeTeste::subir();
+        let guardada = parear_pela_api(&servidor, "Computador de teste");
+        let (janela, mut cx) = abrir(&cofre_com(&guardada), cx);
+        esperar(&mut cx, &janela, "sessão conectada", conectada);
+        let listar = || Api::new().listar_bots(&guardada.credencial()).expect("listar").bots;
+        let cor_no_formulario = |cx: &mut VisualTestContext| {
+            janela.read_with(cx, |janela, _| aberta(janela).and_then(|sessao| sessao.formulario.as_ref()).expect("formulário aberto").cor)
+        };
+
+        // O formulário abre na automática, com as seis cores ao lado.
+        clicar(&mut cx, "novo-bot");
+        for seletor in ["cor-automatica", "cor-menta", "cor-coral", "cor-ambar", "cor-lavanda", "cor-ceu", "cor-rosa"] {
+            assert!(na_tela(&mut cx, seletor), "falta na tela: {seletor}");
+        }
+        assert_eq!(cor_no_formulario(&mut cx), None);
+        cx.simulate_input("Coral");
+        clicar(&mut cx, "cor-coral");
+        assert_eq!(cor_no_formulario(&mut cx), Some(CorDeBot::Coral));
+        clicar(&mut cx, "salvar-bot");
+        esperar(&mut cx, &janela, "bot criado e formulário fechado", |janela| {
+            formulario_fechado(janela) && aberta(janela).is_some_and(|sessao| sessao.bots.len() == 1)
+        });
+        assert_eq!(listar()[0].cor.as_deref(), Some("coral"));
+
+        // A edição abre com a cor do bot; outra cor troca, e "Automática" devolve o bot à cor do id.
+        clicar(&mut cx, "editar-bot");
+        assert_eq!(cor_no_formulario(&mut cx), Some(CorDeBot::Coral));
+        clicar(&mut cx, "cor-ceu");
+        clicar(&mut cx, "salvar-bot");
+        esperar_fora(&mut cx, "cor trocada no servidor", || listar()[0].cor.as_deref() == Some("ceu"));
+        esperar(&mut cx, &janela, "formulário fechado", formulario_fechado);
+        clicar(&mut cx, "editar-bot");
+        clicar(&mut cx, "cor-automatica");
+        clicar(&mut cx, "salvar-bot");
+        esperar_fora(&mut cx, "cor automática no servidor", || listar()[0].cor.is_none());
+        esperar(&mut cx, &janela, "formulário fechado", formulario_fechado);
     }
 
     #[gpui::test]

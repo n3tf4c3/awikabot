@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CORES_DE_BOT,
   EsquemaAprovacao,
   EsquemaDecisaoAprovacao,
   EsquemaBotEdicao,
@@ -128,7 +129,25 @@ describe('bots', () => {
       atualizadoEm: 1,
       turnoAtivo: false,
     };
-    expect(EsquemaBot.parse(antigo)).toEqual({ ...antigo, motor: MOTOR_PADRAO, esforco: null });
+    expect(EsquemaBot.parse(antigo)).toEqual({ ...antigo, motor: MOTOR_PADRAO, esforco: null, cor: null });
+  });
+
+  it('aceita só as cores da lista, ou a automática', () => {
+    for (const cor of CORES_DE_BOT) expect(EsquemaBotEntrada.parse({ nome: 'Scout', cor }).cor).toBe(cor);
+    expect(EsquemaBotEntrada.parse({ nome: 'Scout' }).cor).toBeUndefined();
+    expect(EsquemaBotEntrada.safeParse({ nome: 'Scout', cor: null }).success).toBe(false);
+    for (const cor of ['Menta', 'azul', '', '#ff0000', 'menta ']) {
+      expect(EsquemaBotEntrada.safeParse({ nome: 'Scout', cor }).success).toBe(false);
+      expect(EsquemaBotEdicao.safeParse({ cor }).success).toBe(false);
+    }
+    expect(EsquemaBotEdicao.parse({ cor: 'rosa' })).toEqual({ cor: 'rosa' });
+    expect(EsquemaBotEdicao.parse({ cor: null })).toEqual({ cor: null });
+  });
+
+  it('lê do servidor uma cor que este cliente não conhece', () => {
+    const bot = { id: 'abcdefgh12345678', nome: 'Scout', instrucoes: '', modelo: null, criadoEm: 1, atualizadoEm: 1, turnoAtivo: false };
+    expect(EsquemaBot.parse({ ...bot, cor: 'turquesa' }).cor).toBe('turquesa');
+    expect(EsquemaBot.safeParse({ ...bot, cor: '--x' }).success).toBe(false);
   });
 
   it('recusa instruções acima do limite', () => {

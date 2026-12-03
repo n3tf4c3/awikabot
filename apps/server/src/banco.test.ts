@@ -39,8 +39,13 @@ describe('aprovações resolvidas de uma página do histórico', () => {
     const arquivo = path.join(pasta, 'sem-indice.db');
     const VERSAO_SEM_O_INDICE = 3;
     const antigo = abrirBanco(arquivo, VERSAO_SEM_O_INDICE);
-    const bot = criarBot(antigo, { nome: 'Scout', instrucoes: '', modelo: null });
-    const outro = criarBot(antigo, { nome: 'Outro', instrucoes: '', modelo: null });
+    // Como a versão 3 gravava: o bot sem as colunas que vieram depois.
+    const botAntigo = (id: string, nome: string) => {
+      antigo.prepare('INSERT INTO bots (id, nome, instrucoes, modelo, criado_em, atualizado_em) VALUES (?, ?, ?, NULL, 1, 1)').run(id, nome, '');
+      return { id };
+    };
+    const bot = botAntigo('botscout00000001', 'Scout');
+    const outro = botAntigo('botoutro00000001', 'Outro');
     const resposta = inserirMensagem(antigo, { botId: bot.id, papel: 'bot', texto: 'a', estado: 'completa' });
     const deOutro = inserirMensagem(antigo, { botId: outro.id, papel: 'bot', texto: 'b', estado: 'completa' });
     const gravar = antigo.prepare(
