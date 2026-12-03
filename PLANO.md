@@ -1033,6 +1033,7 @@ O pé da janela fica cinco pontos abaixo da tela da CI, sem cobrir nada que a pr
 A 0.1.8 leva a quem já instalou o redesenho do PR 104: os bots como fantasminhas coloridos, o servidor como o orquestrador, a resposta em andamento com o trem e a barra dos bots que recolhe. Entra junto o código do macOS dos PRs 95 a 99, que no Windows não muda nada.
 
 - **Versão 0.1.8** declarada, para o QA partir da 0.1.7 publicada.
+- **`node-forge` 1.4.4.** O aviso GHSA-w73w-hhm4-q25p, de gravidade baixa, apareceu no dia do release. A versão afetada vinha só pela CLI do Expo, de desenvolvimento, mas o `pnpm audit` das conferências do candidato a acusava. A resolução subiu dentro do `^1.4.0` que a CLI pede, sem override nem mudança de `package.json`.
 
 | Verificação | Resultado |
 |---|---|
