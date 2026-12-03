@@ -14,17 +14,26 @@ use awikabot_cliente::aprovacoes::{Aprovacoes, Item, Situacao, intercalar, situa
 use awikabot_cliente::catalogo::{Opcao, modelo_marcado, motores_para_criar, opcoes_de_esforco, opcoes_de_modelo};
 use awikabot_cliente::chave_do_motor::validar_chave;
 use awikabot_cliente::contrato::{
-    AcessoDoMotorAssinatura, Ambiente, AmbienteEntrada, Aprovacao, AprovacaoEstado, Bot, BotEdicao, BotEntrada, ColunaDaTarefa,
-    DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, ListaMensagens, MOTOR_PADRAO, Mensagem, MensagemEstado, MensagemPapel, ModoDeAcesso,
-    MotorDoCatalogoFamilia, MotorDoCatalogoPapeis, MovimentoDaTarefa, MovimentoDaTarefaPara, PedidoPareamento, PedidoTurno, SaudeStatus,
-    Tarefa, TarefaEntrada, VERSAO_PROTOCOLO, limites,
+    AcessoDoMotorAssinatura, Ambiente, AmbienteEdicao, AmbienteEntrada, Aprovacao, AprovacaoEstado, Bot, BotEdicao, BotEntrada,
+    ColunaDaTarefa, DecisaoAprovacao, DecisaoAprovacaoDecisao, Esteira, Evento, ListaMensagens, MOTOR_PADRAO, Mensagem, MensagemEstado,
+    MensagemPapel, ModoDeAcesso, MotorDoCatalogoFamilia, MotorDoCatalogoPapeis, MovimentoDaTarefa, MovimentoDaTarefaPara, PassagemDaTarefa,
+    PedidoPareamento, PedidoTurno, SaudeStatus, Tarefa, TarefaEdicao, TarefaEntrada, TemplateEdicao, TemplateEntrada, VERSAO_PROTOCOLO,
+    limites,
 };
 use awikabot_cliente::conversa::{Conversa, Efeito};
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
 use awikabot_cliente::formulario_bot::{CamposBot, campos_do_bot, edicao_do_bot, validar_bot};
+use awikabot_cliente::formulario_tarefa::{
+    CamposTarefa, CamposTemplate, campos_da_tarefa, campos_do_template, edicao_da_tarefa, edicao_do_template, validar_tarefa,
+    validar_template,
+};
 use awikabot_cliente::lista_de_bots::ListaDeBots;
 use awikabot_cliente::motores::{Depois, Motores, Operacao};
-use awikabot_cliente::servidor_de_teste::{ServidorDeTeste, enviar_direto, obter_direto};
+use awikabot_cliente::quadro::{
+    Acao, EfeitoNoQuadro, Foto, Quadro, ResumoDoAmbiente, Suporte, buscar_foto, mensagem_da_recusa, rotulo_da_causa,
+    rotulo_do_desfecho_da_tarefa,
+};
+use awikabot_cliente::servidor_de_teste::{RespostaFalsa, ServidorDeTeste, ServidorFalso, enviar_direto, obter_direto};
 
 /// Espera o próximo sinal que satisfaz a condição, descartando os outros.
 fn esperar<T>(sinais: &Receiver<Sinal>, o_que: &str, mut condicao: impl FnMut(&Sinal) -> Option<T>) -> T {
@@ -706,9 +715,9 @@ fn paginas_anteriores_da_conversa_contra_o_servidor() {
     assert_eq!(api.listar_mensagens_anteriores(&aparelho.token_errado(), &bot.id, 3), Err(ErroApi::NaoAutenticado));
 }
 
-// --- Etapa 8: a esteira vista pelo cliente que ainda não tem quadro ---------------------------
+// --- Etapa 8: o turno de tarefa visto da conversa do bot --------------------------------------
 
-// O cliente ainda não tem pedido de ambiente nem de tarefa: o teste os faz direto, com o token do
+// Aqui o ambiente e a tarefa são de outro aparelho: o teste os cria e move direto, com o token do
 // aparelho (`enviar_direto` e `obter_direto`, do apoio de testes), e lê a resposta nos tipos do contrato.
 
 /// O que a janela guarda com a conversa de um bot aberta, alimentado pelo fluxo como em `janela.rs`.
@@ -760,7 +769,7 @@ fn mover_para_pronta(credencial: &Credencial, tarefa: &Tarefa) -> Tarefa {
 }
 
 #[test]
-fn turno_de_tarefa_visto_pelo_cliente_sem_quadro() {
+fn turno_de_tarefa_visto_da_conversa_do_bot() {
     let servidor = ServidorDeTeste::subir();
     let aparelho = Aparelho::parear(&servidor);
     let (api, credencial) = (&aparelho.api, &aparelho.credencial);
@@ -800,19 +809,24 @@ fn turno_de_tarefa_visto_pelo_cliente_sem_quadro() {
     assert_eq!((tarefa_do_turno, bot_do_turno), (tarefa.id.clone(), bot.id.clone()));
     assert_eq!((&tela.conversa, tela.recargas), (&conversa_antes, 0));
 
-    // O pedido da tarefa está na lista de pendentes, deixa o bot "aguardando aprovação" e vira
-    // cartão no fim da conversa do bot que a executa.
-    let pedida = tela.aprovacoes.do_bot(&bot.id).into_iter().find(|aprovacao| aprovacao.estado == AprovacaoEstado::Pendente).cloned();
-    let pedida = pedida.expect("o pedido da tarefa");
+    // O pedido da tarefa está na lista de pendentes e deixa o bot "aguardando aprovação", mas não é
+    // cartão da conversa do bot: ali ele é só o que a linha da tarefa aponta, e o cartão é da tarefa.
+    let pedida = tela.aprovacoes.pendente_em_tarefa_do_bot(&bot.id).cloned().expect("o pedido da tarefa");
     assert_eq!(
         (pedida.tarefa_id.as_deref(), pedida.mensagem_id.as_str(), pedida.ferramenta.as_str(), pedida.resumo.as_str()),
         (Some(tarefa.id.as_str()), mensagem_da_tarefa.as_str(), "Bash", "echo esteira")
     );
     assert_eq!(api.listar_aprovacoes(credencial).expect("pendentes").aprovacoes, vec![pedida.clone()]);
     assert_eq!(situacao_do_bot(tela.bot(&bot.id), &tela.aprovacoes), Some(Situacao::AguardandoAprovacao));
-    let itens = intercalar(&tela.conversa.mensagens, &tela.aprovacoes.do_bot(&bot.id));
-    assert_eq!(itens.len(), 3);
-    assert_eq!(itens.last(), Some(&Item::Aprovacao(&pedida)));
+    assert!(tela.aprovacoes.da_conversa_do_bot(&bot.id).is_empty());
+    assert_eq!(tela.aprovacoes.da_tarefa(&tarefa.id), [&pedida]);
+    let itens = intercalar(&tela.conversa.mensagens, &tela.aprovacoes.da_conversa_do_bot(&bot.id));
+    assert_eq!(itens.len(), 2);
+    assert!(itens.iter().all(|item| matches!(item, Item::Mensagem(_))), "{itens:?}");
+    // Na conversa da tarefa, o cartão vem depois da resposta em andamento, que é a mensagem dele.
+    let pagina_da_tarefa = api.listar_mensagens_da_tarefa(credencial, &tarefa.id).expect("página da tarefa");
+    let itens = intercalar(&pagina_da_tarefa.mensagens, &tela.aprovacoes.da_tarefa(&tarefa.id));
+    assert_eq!((itens.len(), itens.last()), (3, Some(&Item::Aprovacao(&pedida))));
     // A resposta da tarefa não é mensagem da conversa do bot.
     assert_eq!(api.listar_mensagens(credencial, &bot.id).expect("mensagens"), pagina_antes);
     assert!(!pagina_antes.mensagens.iter().any(|mensagem| mensagem.id == mensagem_da_tarefa));
@@ -843,11 +857,13 @@ fn turno_de_tarefa_visto_pelo_cliente_sem_quadro() {
     let da_conversa =
         |evento: &Evento| matches!(evento, Evento::TurnoIniciado { .. } | Evento::TurnoTerminado { .. } | Evento::Texto { .. });
     assert!(!tela.vistos.iter().any(da_conversa));
-    // Resolvido, o cartão some da conversa do bot sem deixar linha: a mensagem dele não está ali.
+    // Resolvido, a conversa do bot continua como estava: o pedido nunca foi cartão ali nem vira
+    // linha, e deixa de ser apontado. Ele fica com a tarefa.
     assert_eq!((&tela.conversa, tela.recargas), (&conversa_antes, 0));
     assert_eq!(tela.aprovacoes.obter(&pedida.id), Some(&aprovada));
-    let itens = intercalar(&tela.conversa.mensagens, &tela.aprovacoes.do_bot(&bot.id));
-    assert!(itens.iter().all(|item| matches!(item, Item::Mensagem(_))), "{itens:?}");
+    assert_eq!(tela.aprovacoes.pendente_em_tarefa_do_bot(&bot.id), None);
+    assert!(tela.aprovacoes.da_conversa_do_bot(&bot.id).is_empty());
+    assert_eq!(tela.aprovacoes.da_tarefa(&tarefa.id), [&aprovada]);
     // A página da conversa continua sem as mensagens e sem o pedido da tarefa; as duas mensagens
     // da tentativa e o pedido resolvido estão na página da tarefa.
     assert_eq!(api.listar_mensagens(credencial, &bot.id).expect("mensagens"), pagina_antes);
@@ -856,7 +872,7 @@ fn turno_de_tarefa_visto_pelo_cliente_sem_quadro() {
     assert_eq!(resumo, vec![(MensagemPapel::Usuario, Some(tarefa.id.as_str())), (MensagemPapel::Bot, Some(tarefa.id.as_str()))]);
     assert_eq!(da_tarefa.aprovacoes, Some(vec![aprovada.clone()]));
 
-    // Uma segunda tarefa, longa: o "Parar" do cliente de hoje, que é o do bot, para a tarefa.
+    // Uma segunda tarefa, longa: o "Parar" da conversa, que é o do bot, para a tarefa.
     let longa = criar_tarefa(credencial, &ambiente, &bot, "Tarefa longa", Some("palavra ".repeat(600).trim_end().into()));
     assert_eq!(mover_para_pronta(credencial, &longa).coluna, ColunaDaTarefa::Rodando);
     tela.receber_ate(
@@ -892,4 +908,1000 @@ fn turno_de_tarefa_visto_pelo_cliente_sem_quadro() {
     // A lista de bots buscada de novo diz o mesmo que o fluxo deixou na tela.
     assert_eq!(api.listar_bots(credencial).expect("lista").bots, tela.bots.to_vec());
     assert_eq!(api.parar_turno(credencial, &bot.id), Err(recusa(409, "sem_turno_ativo")));
+}
+
+// --- Etapa 8, passo 3: o quadro de tarefas pelo cliente ---------------------------------------
+
+// Daqui em diante os pedidos de ambiente e de tarefa são os do próprio cliente (`api.rs`), e o que
+// volta deles e do fluxo entra no `Quadro` pelas regras de `quadro.rs`.
+
+/// O que a janela guarda com o quadro aberto, alimentado pelo fluxo.
+#[derive(Default)]
+struct Mesa {
+    quadro: Quadro,
+    aprovacoes: Aprovacoes,
+    /// Cada evento que passou e o que ele fez no quadro, na ordem.
+    passos: Vec<(Evento, EfeitoNoQuadro)>,
+}
+
+impl Mesa {
+    /// O quadro depois da primeira foto.
+    fn aberta(aparelho: &Aparelho) -> Self {
+        let mut mesa = Self::default();
+        assert!(mesa.fotografar(aparelho), "sem evento aplicado no meio, a foto chega em dia");
+        mesa
+    }
+
+    /// Busca a foto e a aplica com a revisão de antes do pedido, como a janela faz.
+    fn fotografar(&mut self, aparelho: &Aparelho) -> bool {
+        let revisao = self.quadro.revisao();
+        let foto = buscar_foto(&aparelho.api, &aparelho.credencial).expect("foto do quadro");
+        self.quadro.aplicar_foto(foto, revisao)
+    }
+
+    fn aplicar(&mut self, evento: &Evento) -> EfeitoNoQuadro {
+        if let Evento::AprovacaoPedida { aprovacao } | Evento::AprovacaoResolvida { aprovacao } = evento {
+            self.aprovacoes.aplicar_evento(aprovacao.clone());
+        }
+        let efeito = self.quadro.aplicar_evento(evento);
+        self.passos.push((evento.clone(), efeito.clone()));
+        efeito
+    }
+
+    /// Recebe do fluxo até o evento que satisfaz a condição, aplicando cada um.
+    fn receber_ate(&mut self, aparelho: &Aparelho, o_que: &str, condicao: impl Fn(&Evento) -> bool) {
+        esperar(&aparelho.sinais, o_que, |sinal| {
+            let Sinal::Evento(evento) = sinal else { return None };
+            self.aplicar(evento);
+            condicao(evento).then_some(())
+        });
+    }
+
+    /// Recebe até o `tarefa_salva` que traz a tarefa na coluna.
+    fn receber_ate_a_coluna(&mut self, aparelho: &Aparelho, tarefa_id: &str, coluna: ColunaDaTarefa) {
+        self.receber_ate(
+            aparelho,
+            &format!("a tarefa em {coluna:?}"),
+            |evento| matches!(evento, Evento::TarefaSalva { tarefa } if tarefa.id == tarefa_id && tarefa.coluna == coluna),
+        );
+    }
+
+    /// De cada `tarefa_salva` da tarefa: a coluna e as tentativas que o evento trouxe, e o que ele fez no quadro.
+    fn passos_da_tarefa(&self, tarefa_id: &str) -> Vec<(ColunaDaTarefa, u64, EfeitoNoQuadro)> {
+        let da_tarefa = |(evento, efeito): &(Evento, EfeitoNoQuadro)| match evento {
+            Evento::TarefaSalva { tarefa } if tarefa.id == tarefa_id => Some((tarefa.coluna, tarefa.tentativas, efeito.clone())),
+            _ => None,
+        };
+        self.passos.iter().filter_map(da_tarefa).collect()
+    }
+
+    fn coluna(&self, tarefa_id: &str) -> Option<ColunaDaTarefa> {
+        self.quadro.tarefa(tarefa_id).map(|tarefa| tarefa.coluna)
+    }
+}
+
+const EDICAO_VAZIA: TarefaEdicao = TarefaEdicao { titulo: None, descricao: None, prioridade: None, bot_id: None, template_id: None };
+const PARA_A_FILA: MovimentoDaTarefaPara = MovimentoDaTarefaPara::Pronta;
+const PARA_O_BACKLOG: MovimentoDaTarefaPara = MovimentoDaTarefaPara::Backlog;
+
+fn ambiente_chamado(nome: &str) -> AmbienteEntrada {
+    AmbienteEntrada { nome: nome.into() }
+}
+
+fn tarefa_de(bot: &Bot, titulo: &str, descricao: &str) -> TarefaEntrada {
+    TarefaEntrada { bot_id: bot.id.clone(), template_id: None, titulo: titulo.into(), descricao: Some(descricao.into()), prioridade: None }
+}
+
+/// Uma descrição que o motor simulado leva segundos para devolver: uma palavra a cada 15 ms.
+fn descricao_longa() -> String {
+    "palavra ".repeat(600).trim_end().to_owned()
+}
+
+fn mudou_de_coluna(tarefa: &Tarefa) -> EfeitoNoQuadro {
+    EfeitoNoQuadro::TarefaMudouDeColuna(tarefa.id.clone())
+}
+
+/// Das passagens de uma tarefa: a ordem, de onde, para onde, a causa e se há mensagem presa a ela.
+fn caminho(passagens: &[PassagemDaTarefa]) -> Vec<(u64, Option<ColunaDaTarefa>, ColunaDaTarefa, &str, bool)> {
+    passagens
+        .iter()
+        .map(|passagem| (passagem.seq, passagem.de, passagem.para, passagem.causa.as_str(), passagem.mensagem_id.is_some()))
+        .collect()
+}
+
+#[test]
+fn ambientes_criados_renomeados_e_apagados_pelo_cliente() {
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    let mut mesa = Mesa::aberta(&aparelho);
+    assert_eq!((mesa.quadro.suporte(), mesa.quadro.ambientes().len()), (Suporte::Sim, 0));
+    assert!(api.listar_ambientes(credencial).expect("ambientes").ambientes.is_empty());
+
+    // Criar: o nome vai aparado, e a resposta entra com a revisão zero de quem ainda não existia.
+    let site = api.criar_ambiente(credencial, &ambiente_chamado("  Site  ")).expect("criar ambiente");
+    assert_eq!(site.nome, "Site");
+    assert!(mesa.quadro.aplicar_resposta_do_ambiente(site.clone(), mesa.quadro.revisao_do_ambiente(&site.id)));
+    assert_eq!(mesa.quadro.ambientes(), std::slice::from_ref(&site));
+    // O evento do mesmo pedido chega depois e diz o mesmo.
+    mesa.receber_ate(&aparelho, "ambiente criado", |evento| matches!(evento, Evento::AmbienteSalvo { .. }));
+    assert_eq!(mesa.passos.last(), Some(&(Evento::AmbienteSalvo { ambiente: site.clone() }, EfeitoNoQuadro::Mudou)));
+    assert_eq!(mesa.quadro.ambientes(), std::slice::from_ref(&site));
+
+    // Renomear, com o evento aplicado antes da resposta: ela chega velha e é descartada.
+    let no_pedido = mesa.quadro.revisao_do_ambiente(&site.id);
+    let loja = api.renomear_ambiente(credencial, &site.id, &AmbienteEdicao { nome: "Loja".into() }).expect("renomear");
+    assert_eq!((loja.id.as_str(), loja.nome.as_str(), loja.criado_em), (site.id.as_str(), "Loja", site.criado_em));
+    mesa.receber_ate(
+        &aparelho,
+        "ambiente renomeado",
+        |evento| matches!(evento, Evento::AmbienteSalvo { ambiente } if ambiente.nome == "Loja"),
+    );
+    assert!(!mesa.quadro.aplicar_resposta_do_ambiente(loja.clone(), no_pedido));
+    assert_eq!(mesa.quadro.ambiente(&site.id), Some(&loja));
+    assert_eq!(api.listar_ambientes(credencial).expect("ambientes").ambientes, vec![loja.clone()]);
+
+    // As recusas.
+    let outro_nome = AmbienteEdicao { nome: "Outro".into() };
+    assert_eq!(api.criar_ambiente(credencial, &ambiente_chamado("   ")), Err(recusa(400, "dados_invalidos")));
+    let longo_demais = "a".repeat(limites::NOME_AMBIENTE + 1);
+    assert_eq!(api.criar_ambiente(credencial, &ambiente_chamado(&longo_demais)), Err(recusa(400, "dados_invalidos")));
+    assert_eq!(api.renomear_ambiente(credencial, &site.id, &AmbienteEdicao { nome: longo_demais }), Err(recusa(400, "dados_invalidos")));
+    assert_eq!(api.renomear_ambiente(credencial, ID_QUE_NAO_EXISTE, &outro_nome), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.renomear_ambiente(credencial, "id-que-nao-e-id", &outro_nome), Err(ErroApi::IdInvalido));
+    assert_eq!(api.apagar_ambiente(credencial, ID_QUE_NAO_EXISTE), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.apagar_ambiente(credencial, "id-que-nao-e-id"), Err(ErroApi::IdInvalido));
+    let token_errado = aparelho.token_errado();
+    assert_eq!(api.listar_ambientes(&token_errado), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.criar_ambiente(&token_errado, &ambiente_chamado("Outro")), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.renomear_ambiente(&token_errado, &site.id, &outro_nome), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.apagar_ambiente(&token_errado, &site.id), Err(ErroApi::NaoAutenticado));
+
+    // Ambiente com tarefa não se apaga, e a arquivada também conta.
+    let tarefa = api.criar_tarefa(credencial, &site.id, &tarefa_de(&bot, "Fazer o site", "")).expect("criar tarefa");
+    assert_eq!(api.apagar_ambiente(credencial, &site.id), Err(recusa(409, "ambiente_com_tarefas")));
+    assert!(api.arquivar_tarefa(credencial, &tarefa.id).expect("arquivar").arquivada_em.is_some());
+    assert!(api.listar_tarefas(credencial, &site.id, false).expect("tarefas").tarefas.is_empty());
+    let recusada = api.apagar_ambiente(credencial, &site.id).expect_err("ambiente só com tarefa arquivada");
+    assert_eq!(recusada, recusa(409, "ambiente_com_tarefas"));
+    assert!(mensagem_da_recusa(&recusada).contains("arquivadas"), "{}", mensagem_da_recusa(&recusada));
+
+    // O ambiente sem tarefa sai: pela resposta, na hora, e o evento que chega depois avisa quem o tem aberto.
+    let vazio = api.criar_ambiente(credencial, &ambiente_chamado(&"a".repeat(limites::NOME_AMBIENTE))).expect("nome no limite");
+    mesa.receber_ate(
+        &aparelho,
+        "segundo ambiente",
+        |evento| matches!(evento, Evento::AmbienteSalvo { ambiente } if ambiente.id == vazio.id),
+    );
+    assert_eq!(mesa.quadro.ambientes(), [loja.clone(), vazio.clone()]);
+    api.apagar_ambiente(credencial, &vazio.id).expect("apagar o ambiente vazio");
+    mesa.quadro.tirar_ambiente(&vazio.id);
+    assert_eq!(mesa.quadro.ambientes(), std::slice::from_ref(&loja));
+    mesa.receber_ate(&aparelho, "ambiente apagado", |evento| matches!(evento, Evento::AmbienteApagado { .. }));
+    let apagado = (Evento::AmbienteApagado { ambiente_id: vazio.id.clone() }, EfeitoNoQuadro::AmbienteApagado(vazio.id.clone()));
+    assert_eq!(mesa.passos.last(), Some(&apagado));
+    assert_eq!(mesa.quadro.ambientes(), std::slice::from_ref(&loja));
+    assert_eq!(api.apagar_ambiente(credencial, &vazio.id), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.listar_tarefas(credencial, &vazio.id, false), Err(recusa(404, "nao_encontrado")));
+
+    // A foto buscada de novo diz o mesmo que as respostas e o fluxo deixaram no quadro.
+    let antes = mesa.quadro.ambientes().to_vec();
+    assert!(mesa.fotografar(&aparelho));
+    assert_eq!(mesa.quadro.ambientes(), antes);
+    assert_eq!(antes, vec![loja]);
+}
+
+#[test]
+fn tarefa_criada_editada_movida_e_arquivada_pelo_cliente() {
+    use ColunaDaTarefa::{Backlog, Falhou, Pronta, Rodando};
+
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    let outro_bot = aparelho.criar_bot("Revisor");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let templates = api.listar_templates(credencial).expect("templates").templates;
+    assert_eq!(templates.len(), 3, "os três templates de fábrica");
+    assert_eq!(api.listar_templates(&aparelho.token_errado()), Err(ErroApi::NaoAutenticado));
+    let mut mesa = Mesa::aberta(&aparelho);
+    assert_eq!(mesa.quadro.templates(), templates);
+
+    // Criar pelo formulário: o título vai aparado, a descrição como foi digitada, e a tarefa nasce no Backlog.
+    let campos = CamposTarefa {
+        titulo: "  Fazer o site  ".into(),
+        descricao: " com calma ".into(),
+        bot_id: bot.id.clone(),
+        ..CamposTarefa::default()
+    };
+    let entrada = validar_tarefa(&campos).expect("formulário válido");
+    let criada = api.criar_tarefa(credencial, &ambiente.id, &entrada).expect("criar tarefa");
+    assert_eq!((criada.titulo.as_str(), criada.descricao.as_str(), criada.prioridade), ("Fazer o site", " com calma ", 1));
+    assert_eq!(
+        (criada.ambiente_id.as_str(), criada.bot_id.as_str(), criada.template_id.as_deref()),
+        (ambiente.id.as_str(), bot.id.as_str(), None)
+    );
+    assert_eq!(
+        (criada.coluna, criada.tentativas, criada.desfecho.as_deref(), criada.pronta_em, criada.arquivada_em),
+        (Backlog, 0, None, None, None)
+    );
+    // A resposta entra com a revisão zero, e o evento do mesmo pedido, que chega depois, diz o mesmo.
+    assert!(mesa.quadro.aplicar_resposta_da_tarefa(criada.clone(), mesa.quadro.revisao_da_tarefa(&criada.id)));
+    mesa.receber_ate_a_coluna(&aparelho, &criada.id, Backlog);
+    assert_eq!(mesa.passos_da_tarefa(&criada.id), [(Backlog, 0, EfeitoNoQuadro::Mudou)]);
+    assert_eq!(mesa.quadro.tarefa(&criada.id), Some(&criada));
+    assert_eq!(api.obter_tarefa(credencial, &criada.id), Ok(criada.clone()));
+    assert_eq!(api.listar_tarefas(credencial, &ambiente.id, false).expect("tarefas").tarefas, vec![criada.clone()]);
+
+    // Editar pelo formulário: só o que mudou vai ao servidor. Antes da primeira tentativa, o bot ainda troca.
+    let mut campos = campos_da_tarefa(&criada);
+    assert_eq!(edicao_da_tarefa(&criada, &validar_tarefa(&campos).expect("válido")), None, "sem mudança, não há pedido");
+    campos.titulo = "Refazer o site".into();
+    campos.prioridade = 3;
+    campos.bot_id = outro_bot.id.clone();
+    campos.template_id = Some(templates[0].id.clone());
+    let edicao = edicao_da_tarefa(&criada, &validar_tarefa(&campos).expect("válido")).expect("há o que editar");
+    let esperada = TarefaEdicao {
+        titulo: Some("Refazer o site".into()),
+        descricao: None,
+        prioridade: Some(3),
+        bot_id: Some(outro_bot.id.clone()),
+        template_id: Some(Some(templates[0].id.clone())),
+    };
+    assert_eq!(edicao, esperada);
+    let editada = api.editar_tarefa(credencial, &criada.id, &edicao).expect("editar");
+    assert_eq!((editada.titulo.as_str(), editada.descricao.as_str(), editada.prioridade), ("Refazer o site", " com calma ", 3));
+    assert_eq!(
+        (editada.bot_id.as_str(), editada.template_id.as_deref(), editada.coluna),
+        (outro_bot.id.as_str(), Some(templates[0].id.as_str()), Backlog)
+    );
+    // Tirar o template é mandar nulo, que é diferente de não mandar.
+    let sem_o_template = TarefaEdicao { template_id: Some(None), ..EDICAO_VAZIA };
+    let sem_template = api.editar_tarefa(credencial, &criada.id, &sem_o_template).expect("tirar o template");
+    assert_eq!((sem_template.template_id.as_deref(), sem_template.titulo.as_str()), (None, "Refazer o site"));
+
+    // O que o servidor não aceita.
+    let outro_titulo = TarefaEdicao { titulo: Some("Outro".into()), ..EDICAO_VAZIA };
+    let titulo_longo = TarefaEdicao { titulo: Some("a".repeat(limites::TITULO_TAREFA + 1)), ..EDICAO_VAZIA };
+    let de_bot_nenhum = TarefaEdicao { bot_id: Some(ID_QUE_NAO_EXISTE.into()), ..EDICAO_VAZIA };
+    for invalida in [&EDICAO_VAZIA, &titulo_longo, &de_bot_nenhum] {
+        assert_eq!(api.editar_tarefa(credencial, &criada.id, invalida), Err(recusa(400, "dados_invalidos")), "{invalida:?}");
+    }
+    let sem_bot = TarefaEntrada { bot_id: ID_QUE_NAO_EXISTE.into(), ..entrada.clone() };
+    assert_eq!(api.criar_tarefa(credencial, &ambiente.id, &sem_bot), Err(recusa(400, "dados_invalidos")));
+    assert_eq!(api.criar_tarefa(credencial, ID_QUE_NAO_EXISTE, &entrada), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.obter_tarefa(credencial, ID_QUE_NAO_EXISTE), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.editar_tarefa(credencial, ID_QUE_NAO_EXISTE, &outro_titulo), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.mover_tarefa(credencial, ID_QUE_NAO_EXISTE, PARA_A_FILA), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.arquivar_tarefa(credencial, ID_QUE_NAO_EXISTE), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.listar_tarefas(credencial, ID_QUE_NAO_EXISTE, true), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.criar_tarefa(credencial, "id-que-nao-e-id", &entrada), Err(ErroApi::IdInvalido));
+    assert_eq!(api.mover_tarefa(credencial, "id-que-nao-e-id", PARA_A_FILA), Err(ErroApi::IdInvalido));
+    let token_errado = aparelho.token_errado();
+    assert_eq!(api.criar_tarefa(&token_errado, &ambiente.id, &entrada), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.listar_tarefas(&token_errado, &ambiente.id, false), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.obter_tarefa(&token_errado, &criada.id), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.editar_tarefa(&token_errado, &criada.id, &outro_titulo), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.mover_tarefa(&token_errado, &criada.id, PARA_A_FILA), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.arquivar_tarefa(&token_errado, &criada.id), Err(ErroApi::NaoAutenticado));
+
+    // Uma tarefa longa entra na fila e, com o bot e o ambiente livres, já volta rodando.
+    let longa = api.criar_tarefa(credencial, &ambiente.id, &tarefa_de(&bot, "Tarefa longa", &descricao_longa())).expect("criar a longa");
+    let rodando = api.mover_tarefa(credencial, &longa.id, PARA_A_FILA).expect("pôr na fila");
+    assert_eq!((rodando.coluna, rodando.tentativas, rodando.pronta_em.is_some()), (Rodando, 1, true));
+    // Rodando, ela não se edita, não se move e não se arquiva.
+    let recusadas = [
+        api.editar_tarefa(credencial, &longa.id, &outro_titulo),
+        api.mover_tarefa(credencial, &longa.id, PARA_O_BACKLOG),
+        api.arquivar_tarefa(credencial, &longa.id),
+    ];
+    for recusada in recusadas {
+        assert_eq!(recusada, Err(recusa(409, "tarefa_rodando")));
+    }
+    // O ambiente roda uma tarefa de cada vez: a outra, de outro bot, espera em Pronta.
+    let na_fila = api.mover_tarefa(credencial, &criada.id, PARA_A_FILA).expect("pôr a outra na fila");
+    assert_eq!((na_fila.coluna, na_fila.tentativas, na_fila.pronta_em.is_some()), (Pronta, 0, true));
+    // Da Pronta não se arquiva, e mover para onde ela já está é aceito sem mudar nada.
+    assert_eq!(api.arquivar_tarefa(credencial, &criada.id), Err(recusa(409, "movimento_invalido")));
+    assert_eq!(api.mover_tarefa(credencial, &criada.id, PARA_A_FILA), Ok(na_fila.clone()));
+    let tirada = api.mover_tarefa(credencial, &criada.id, PARA_O_BACKLOG).expect("tirar da fila");
+    assert_eq!(tirada.coluna, Backlog);
+
+    // Parada, a longa cai em Falhou. O fluxo contou cada passagem dela ao quadro.
+    api.parar_tarefa(credencial, &longa.id).expect("parar a longa");
+    mesa.receber_ate_a_coluna(&aparelho, &longa.id, Falhou);
+    let falhou = mesa.quadro.tarefa(&longa.id).cloned().expect("a longa no quadro");
+    assert_eq!((falhou.desfecho.as_deref(), falhou.tentativas), (Some("parada"), 1));
+    let passos = [
+        (Backlog, 0, EfeitoNoQuadro::Mudou),
+        (Pronta, 0, mudou_de_coluna(&longa)),
+        (Rodando, 1, mudou_de_coluna(&longa)),
+        (Falhou, 1, mudou_de_coluna(&longa)),
+    ];
+    assert_eq!(mesa.passos_da_tarefa(&longa.id), passos);
+
+    // Depois da primeira tentativa o bot não troca mais, e o formulário nem manda o campo.
+    let de_outro_bot = TarefaEdicao { bot_id: Some(outro_bot.id.clone()), ..EDICAO_VAZIA };
+    let recusada = api.editar_tarefa(credencial, &longa.id, &de_outro_bot).expect_err("o bot de uma tarefa que já rodou");
+    assert_eq!(recusada, recusa(409, "tarefa_ja_rodou"));
+    assert_eq!(mensagem_da_recusa(&recusada), "O bot de uma tarefa que já rodou não muda.");
+    let mut campos = campos_da_tarefa(&falhou);
+    campos.bot_id = outro_bot.id.clone();
+    campos.descricao = String::new();
+    let edicao = edicao_da_tarefa(&falhou, &validar_tarefa(&campos).expect("válido")).expect("a descrição mudou");
+    assert_eq!(edicao, TarefaEdicao { descricao: Some(String::new()), ..EDICAO_VAZIA });
+    let curta = api.editar_tarefa(credencial, &longa.id, &edicao).expect("editar a que falhou");
+    assert_eq!((curta.descricao.as_str(), curta.bot_id.as_str(), curta.coluna), ("", bot.id.as_str(), Falhou));
+
+    // De Falhou ela volta ao Backlog, e de lá se arquiva: a coluna não muda, e ela não tem mais ação.
+    assert_eq!(mesa.quadro.acoes(&curta), [Acao::MandarDeNovo, Acao::VoltarAoBacklog, Acao::Editar, Acao::Arquivar]);
+    let para_o_backlog = Acao::VoltarAoBacklog.movimento().expect("é um movimento");
+    assert_eq!(api.mover_tarefa(credencial, &longa.id, para_o_backlog).expect("voltar ao backlog").coluna, Backlog);
+    let arquivada = api.arquivar_tarefa(credencial, &longa.id).expect("arquivar");
+    assert_eq!((arquivada.coluna, arquivada.arquivada_em.is_some()), (Backlog, true));
+    assert!(mesa.quadro.acoes(&arquivada).is_empty());
+    // Arquivar de novo é aceito sem mudar nada, e a arquivada não anda mais.
+    assert_eq!(api.arquivar_tarefa(credencial, &longa.id), Ok(arquivada.clone()));
+    let recusada = api.mover_tarefa(credencial, &longa.id, PARA_A_FILA).expect_err("mover a arquivada");
+    assert_eq!(recusada, recusa(409, "movimento_invalido"));
+    assert_eq!(mensagem_da_recusa(&recusada), "A tarefa já saiu dessa coluna.");
+
+    // A arquivada some da lista do quadro e aparece na que pede as arquivadas.
+    let por_id = |mut tarefas: Vec<Tarefa>| {
+        tarefas.sort_by(|uma, outra| uma.id.cmp(&outra.id));
+        tarefas
+    };
+    assert_eq!(api.listar_tarefas(credencial, &ambiente.id, false).expect("tarefas").tarefas, vec![tirada.clone()]);
+    let com_arquivadas = api.listar_tarefas(credencial, &ambiente.id, true).expect("com as arquivadas").tarefas;
+    assert_eq!(por_id(com_arquivadas), por_id(vec![tirada.clone(), arquivada.clone()]));
+    assert_eq!(api.obter_tarefa(credencial, &longa.id), Ok(arquivada.clone()));
+
+    // No quadro, o evento da arquivação tira a tarefa, e o que fica é o que o servidor lista.
+    mesa.receber_ate(
+        &aparelho,
+        "tarefa arquivada",
+        |evento| matches!(evento, Evento::TarefaSalva { tarefa } if tarefa.id == longa.id && tarefa.arquivada_em.is_some()),
+    );
+    assert_eq!(mesa.passos.last(), Some(&(Evento::TarefaSalva { tarefa: arquivada }, EfeitoNoQuadro::Mudou)));
+    assert_eq!(mesa.quadro.tarefa(&longa.id), None);
+    assert_eq!(mesa.quadro.da_coluna(&ambiente.id, Backlog), [&tirada]);
+    assert_eq!(mesa.quadro.resumo_do_ambiente(&ambiente.id, &mesa.aprovacoes), ResumoDoAmbiente::default());
+}
+
+/// A tarefa aberta na tela: a conversa dela, alimentada pelo fluxo.
+struct TarefaAberta {
+    id: String,
+    conversa: Conversa,
+    /// Quantas vezes um evento mandou buscar a página de novo.
+    recargas: usize,
+}
+
+/// Recebe do fluxo até o evento que satisfaz a condição, aplicando cada um ao quadro e à conversa
+/// da tarefa aberta. Quando a conversa pede, a página é buscada de novo, como a janela faz.
+fn receber_na_tarefa(mesa: &mut Mesa, aberta: &mut TarefaAberta, aparelho: &Aparelho, o_que: &str, condicao: impl Fn(&Evento) -> bool) {
+    esperar(&aparelho.sinais, o_que, |sinal| {
+        let Sinal::Evento(evento) = sinal else { return None };
+        mesa.aplicar(evento);
+        if aberta.conversa.aplicar_da_tarefa(&aberta.id, evento) == Efeito::Recarregar {
+            let pagina = aparelho.api.listar_mensagens_da_tarefa(&aparelho.credencial, &aberta.id).expect("página da tarefa");
+            aberta.conversa.aplicar_pagina_recente(pagina.mensagens, pagina.tem_mais);
+            aberta.recargas += 1;
+        }
+        condicao(evento).then_some(())
+    });
+}
+
+#[test]
+fn conversa_e_passagens_da_tarefa_pelo_cliente() {
+    use ColunaDaTarefa::{Backlog, Concluida, Pronta, Rodando};
+
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let tarefa = api.criar_tarefa(credencial, &ambiente.id, &tarefa_de(&bot, "!comando echo oi", "")).expect("criar tarefa");
+    let mut mesa = Mesa::aberta(&aparelho);
+
+    // A tarefa aberta antes de rodar: nenhuma mensagem, e só a passagem da criação.
+    let vazia = api.listar_mensagens_da_tarefa(credencial, &tarefa.id).expect("página vazia");
+    assert!(vazia.mensagens.is_empty() && !vazia.tem_mais);
+    let mut aberta = TarefaAberta { id: tarefa.id.clone(), conversa: Conversa::default(), recargas: 0 };
+    aberta.conversa.aplicar_pagina_recente(vazia.mensagens, vazia.tem_mais);
+    let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
+    assert_eq!(caminho(&passagens), [(1, None, Backlog, "criada", false)]);
+
+    // Na fila, ela roda e para no pedido de aprovação. O começo da tentativa traz duas mensagens
+    // que a conversa não tinha, e a página é buscada uma vez: o pedido e a resposta ainda vazia.
+    assert_eq!(api.mover_tarefa(credencial, &tarefa.id, PARA_A_FILA).expect("pôr na fila").coluna, Rodando);
+    receber_na_tarefa(&mut mesa, &mut aberta, &aparelho, "pedido de aprovação", |evento| {
+        matches!(evento, Evento::AprovacaoPedida { .. })
+    });
+    assert_eq!(aberta.recargas, 1);
+    let vistas: Vec<_> = aberta.conversa.mensagens.iter().map(|mensagem| (mensagem.papel, mensagem.texto.as_str())).collect();
+    assert_eq!(vistas, [(MensagemPapel::Usuario, "!comando echo oi"), (MensagemPapel::Bot, "")]);
+    assert_eq!(aberta.conversa.mensagens[1].estado, MensagemEstado::EmAndamento);
+
+    // O pedido é da tarefa: vira cartão na conversa dela, e não na do bot que a executa.
+    let pedidas: Vec<Aprovacao> = mesa.aprovacoes.da_tarefa(&tarefa.id).into_iter().cloned().collect();
+    assert_eq!(pedidas.len(), 1);
+    let pedida = &pedidas[0];
+    assert_eq!(
+        (pedida.tarefa_id.as_deref(), pedida.mensagem_id.as_str(), pedida.estado),
+        (Some(tarefa.id.as_str()), aberta.conversa.mensagens[1].id.as_str(), AprovacaoEstado::Pendente)
+    );
+    assert!(mesa.aprovacoes.da_conversa_do_bot(&bot.id).is_empty());
+    assert!(mesa.aprovacoes.tarefa_tem_pendente(&tarefa.id));
+    assert_eq!(mesa.aprovacoes.pendente_em_tarefa_do_bot(&bot.id), Some(pedida));
+    let itens = intercalar(&aberta.conversa.mensagens, &mesa.aprovacoes.da_tarefa(&tarefa.id));
+    assert_eq!((itens.len(), itens.last()), (3, Some(&Item::Aprovacao(pedida))));
+    // O ambiente dela aparece na lateral esperando a pessoa.
+    let resumo = mesa.quadro.resumo_do_ambiente(&ambiente.id, &mesa.aprovacoes);
+    assert_eq!(resumo, ResumoDoAmbiente { espera_aprovacao: true, rodando: 1, na_fila: 0 });
+    assert_eq!(resumo.rotulo().as_deref(), Some("aguardando aprovação"));
+
+    // Aprovado, a resposta chega trecho por trecho pelo fluxo: antes do fim do turno, a conversa já a tem inteira.
+    let aprovada = api.decidir_aprovacao(credencial, &pedida.id, &APROVAR).expect("aprovar o pedido da tarefa");
+    mesa.aprovacoes.aplicar_decisao(aprovada.clone());
+    receber_na_tarefa(
+        &mut mesa,
+        &mut aberta,
+        &aparelho,
+        "último trecho da resposta",
+        |evento| matches!(evento, Evento::TarefaTexto { trecho, .. } if trecho == "oi"),
+    );
+    let resposta = &aberta.conversa.mensagens[1];
+    assert_eq!((resposta.texto.as_str(), resposta.estado), ("Comando permitido: echo oi", MensagemEstado::EmAndamento));
+    receber_na_tarefa(
+        &mut mesa,
+        &mut aberta,
+        &aparelho,
+        "tarefa concluída",
+        |evento| matches!(evento, Evento::TarefaSalva { tarefa } if tarefa.coluna == Concluida),
+    );
+    assert_eq!(aberta.recargas, 1, "depois da primeira página, os eventos bastam");
+    assert!(!mesa.aprovacoes.tarefa_tem_pendente(&tarefa.id));
+    assert_eq!(mesa.aprovacoes.pendente_em_tarefa_do_bot(&bot.id), None);
+    assert_eq!(mesa.aprovacoes.da_tarefa(&tarefa.id), [&aprovada]);
+    assert_eq!(mesa.quadro.resumo_do_ambiente(&ambiente.id, &mesa.aprovacoes), ResumoDoAmbiente::default());
+
+    // A página buscada no fim é a conversa que os eventos montaram, com o pedido resolvido junto.
+    let pagina = api.listar_mensagens_da_tarefa(credencial, &tarefa.id).expect("página da tarefa");
+    assert_eq!(aberta.conversa.mensagens, pagina.mensagens);
+    assert!(!pagina.tem_mais);
+    assert_eq!(pagina.aprovacoes, Some(vec![aprovada.clone()]));
+    let (pedido, resposta) = (&pagina.mensagens[0], &pagina.mensagens[1]);
+    assert_eq!((resposta.texto.as_str(), resposta.estado), ("Comando permitido: echo oi", MensagemEstado::Completa));
+    assert_eq!((pedido.tarefa_id.as_deref(), resposta.tarefa_id.as_deref()), (Some(tarefa.id.as_str()), Some(tarefa.id.as_str())));
+    // As mensagens da tarefa não são da conversa do bot.
+    assert!(api.listar_mensagens(credencial, &bot.id).expect("conversa do bot").mensagens.is_empty());
+
+    // A página anterior a uma mensagem da tarefa, pelo `seq` dela, como na conversa de um bot.
+    let anterior = api.listar_mensagens_anteriores_da_tarefa(credencial, &tarefa.id, resposta.seq).expect("página anterior");
+    assert_eq!((&anterior.mensagens, anterior.tem_mais), (&vec![pedido.clone()], false));
+    assert_eq!(anterior.aprovacoes, Some(Vec::new()), "o pedido é da resposta, que não está nesta página");
+    let mut so_o_fim = Conversa { mensagens: vec![resposta.clone()], tem_mais: true };
+    assert!(so_o_fim.aplicar_pagina_anterior(resposta.seq, anterior.mensagens, anterior.tem_mais));
+    assert_eq!((&so_o_fim.mensagens, so_o_fim.cursor_das_anteriores()), (&pagina.mensagens, None));
+    let antes_de_tudo = api.listar_mensagens_anteriores_da_tarefa(credencial, &tarefa.id, pedido.seq).expect("página vazia");
+    assert!(antes_de_tudo.mensagens.is_empty() && !antes_de_tudo.tem_mais);
+    assert_eq!(api.listar_mensagens_anteriores_da_tarefa(credencial, &tarefa.id, 0), Err(recusa(400, "dados_invalidos")));
+
+    // As passagens, na ordem, com a causa de cada uma; as do turno levam a resposta dele.
+    let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
+    let esperado = [
+        (1, None, Backlog, "criada", false),
+        (2, Some(Backlog), Pronta, "pessoa", false),
+        (3, Some(Pronta), Rodando, "fila", true),
+        (4, Some(Rodando), Concluida, "turno_completo", true),
+    ];
+    assert_eq!(caminho(&passagens), esperado);
+    assert!(passagens.iter().all(|passagem| passagem.tarefa_id == tarefa.id));
+    assert_eq!(
+        (passagens[2].mensagem_id.as_deref(), passagens[3].mensagem_id.as_deref()),
+        (Some(resposta.id.as_str()), Some(resposta.id.as_str()))
+    );
+    let causas: Vec<_> = passagens.iter().map(|passagem| rotulo_da_causa(&passagem.causa)).collect();
+    assert_eq!(causas, ["criada", "movida pela pessoa", "chamada pela fila", "o bot terminou"]);
+
+    // As recusas das três leituras.
+    assert_eq!(api.listar_passagens(credencial, ID_QUE_NAO_EXISTE), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.listar_mensagens_da_tarefa(credencial, ID_QUE_NAO_EXISTE), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.listar_mensagens_anteriores_da_tarefa(credencial, ID_QUE_NAO_EXISTE, 3), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.listar_passagens(credencial, "id-que-nao-e-id"), Err(ErroApi::IdInvalido));
+    assert_eq!(api.listar_mensagens_da_tarefa(credencial, "id-que-nao-e-id"), Err(ErroApi::IdInvalido));
+    let token_errado = aparelho.token_errado();
+    assert_eq!(api.listar_passagens(&token_errado, &tarefa.id), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.listar_mensagens_da_tarefa(&token_errado, &tarefa.id), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.listar_mensagens_anteriores_da_tarefa(&token_errado, &tarefa.id, 3), Err(ErroApi::NaoAutenticado));
+}
+
+#[test]
+fn parar_tarefa_pelo_cliente() {
+    use ColunaDaTarefa::{Backlog, Concluida, Falhou, Pronta, Rodando};
+
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let tarefa = api.criar_tarefa(credencial, &ambiente.id, &tarefa_de(&bot, "Tarefa longa", &descricao_longa())).expect("criar tarefa");
+    let mut mesa = Mesa::aberta(&aparelho);
+
+    // Sem turno, não há o que parar.
+    assert_eq!(api.parar_tarefa(credencial, &tarefa.id), Err(recusa(409, "sem_turno_ativo")));
+    assert_eq!(api.parar_tarefa(credencial, ID_QUE_NAO_EXISTE), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.parar_tarefa(credencial, "id-que-nao-e-id"), Err(ErroApi::IdInvalido));
+    assert_eq!(api.parar_tarefa(&aparelho.token_errado(), &tarefa.id), Err(ErroApi::NaoAutenticado));
+
+    // O botão do cartão no Backlog põe na fila, e a tarefa roda.
+    let do_cartao = mesa.quadro.acoes(&tarefa).first().copied().expect("a ação do cartão");
+    assert_eq!((do_cartao, do_cartao.movimento()), (Acao::PorNaFila, Some(PARA_A_FILA)));
+    assert_eq!(api.mover_tarefa(credencial, &tarefa.id, PARA_A_FILA).expect("pôr na fila").coluna, Rodando);
+    mesa.receber_ate(
+        &aparelho,
+        "primeiro trecho da tarefa",
+        |evento| matches!(evento, Evento::TarefaTexto { tarefa_id, .. } if tarefa_id == &tarefa.id),
+    );
+    let rodando = mesa.quadro.tarefa(&tarefa.id).cloned().expect("a tarefa no quadro");
+    assert_eq!((rodando.coluna, mesa.quadro.acoes(&rodando)), (Rodando, vec![Acao::Parar]));
+    assert_eq!(mesa.quadro.resumo_do_ambiente(&ambiente.id, &mesa.aprovacoes).rotulo().as_deref(), Some("1 rodando"));
+
+    // O "Parar" da tarefa: o aceite marca que ela está parando, e quem a leva a Falhou é o fim do turno.
+    assert!(mesa.quadro.comecar(&tarefa.id));
+    api.parar_tarefa(credencial, &tarefa.id).expect("parar a tarefa");
+    mesa.quadro.terminar(&tarefa.id);
+    mesa.quadro.marcar_parando(&tarefa.id);
+    assert!(mesa.quadro.parando(&tarefa.id) && !mesa.quadro.em_curso(&tarefa.id));
+    mesa.receber_ate_a_coluna(&aparelho, &tarefa.id, Falhou);
+    assert_eq!(mesa.passos.last().map(|(_, efeito)| efeito.clone()), Some(mudou_de_coluna(&tarefa)));
+    assert!(!mesa.quadro.parando(&tarefa.id));
+    let parada = mesa.quadro.tarefa(&tarefa.id).cloned().expect("a tarefa no quadro");
+    assert_eq!((parada.desfecho.as_deref().map(rotulo_do_desfecho_da_tarefa), parada.tentativas), (Some("parada"), 1));
+    assert_eq!(api.obter_tarefa(credencial, &tarefa.id), Ok(parada.clone()));
+
+    // Da resposta ficou o que já tinha chegado, e só isso.
+    let pagina = api.listar_mensagens_da_tarefa(credencial, &tarefa.id).expect("mensagens da tarefa");
+    let (pedido, resposta) = (&pagina.mensagens[0], &pagina.mensagens[1]);
+    assert_eq!(pedido.texto, format!("Tarefa longa\n\n{}", descricao_longa()));
+    let inteira = format!("Você disse: {}", pedido.texto);
+    assert_eq!(resposta.estado, MensagemEstado::Parada);
+    assert!(
+        !resposta.texto.is_empty() && resposta.texto.len() < inteira.len() && inteira.starts_with(&resposta.texto),
+        "{:?}",
+        resposta.texto
+    );
+    let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
+    assert_eq!(caminho(&passagens).last(), Some(&(4, Some(Rodando), Falhou, "turno_parado", true)));
+    // Parada, a tentativa acabou: não há mais o que parar.
+    assert_eq!(api.parar_tarefa(credencial, &tarefa.id), Err(recusa(409, "sem_turno_ativo")));
+
+    // "Mandar de novo", agora com um pedido curto: a mesma tarefa roda outra vez, na segunda tentativa.
+    let encurtar = TarefaEdicao { descricao: Some(String::new()), ..EDICAO_VAZIA };
+    let curta = api.editar_tarefa(credencial, &tarefa.id, &encurtar).expect("encurtar a tarefa");
+    let do_cartao = mesa.quadro.acoes(&curta).first().copied().expect("a ação do cartão");
+    assert_eq!(do_cartao, Acao::MandarDeNovo);
+    let de_novo = api.mover_tarefa(credencial, &tarefa.id, do_cartao.movimento().expect("é um movimento")).expect("mandar de novo");
+    assert_eq!((de_novo.coluna, de_novo.tentativas, de_novo.desfecho.as_deref()), (Rodando, 2, None));
+    mesa.receber_ate_a_coluna(&aparelho, &tarefa.id, Concluida);
+    // O que o fluxo contou da tarefa, do começo ao fim: a volta à fila ainda traz uma tentativa, e a segunda rodada, duas.
+    let contado: Vec<_> = mesa.passos_da_tarefa(&tarefa.id).into_iter().map(|(coluna, tentativas, _)| (coluna, tentativas)).collect();
+    let esperado = [(Backlog, 0), (Pronta, 0), (Rodando, 1), (Falhou, 1), (Falhou, 1), (Pronta, 1), (Rodando, 2), (Concluida, 2)];
+    assert_eq!(contado, esperado);
+    let concluida = api.obter_tarefa(credencial, &tarefa.id).expect("a tarefa concluída");
+    assert_eq!((concluida.coluna, concluida.desfecho.as_deref(), concluida.tentativas), (Concluida, Some("completa"), 2));
+    assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(&concluida));
+    assert_eq!(mesa.quadro.acoes(&concluida), [Acao::Arquivar]);
+    // A conversa da tarefa tem as duas tentativas, e o pedido da segunda avisa que é outra.
+    let pagina = api.listar_mensagens_da_tarefa(credencial, &tarefa.id).expect("mensagens da tarefa");
+    assert_eq!(pagina.mensagens.len(), 4);
+    assert!(pagina.mensagens[2].texto.starts_with("Nova tentativa desta tarefa."), "{:?}", pagina.mensagens[2].texto);
+    assert_eq!(pagina.mensagens[3].texto, format!("Você disse: {}", pagina.mensagens[2].texto));
+}
+
+#[test]
+fn esteira_lida_e_retomada_pelo_cliente() {
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let mut quadro = Quadro::default();
+    assert_eq!(quadro.andando(), None);
+
+    // Ler: sem tarefa esperando na partida, a esteira anda.
+    let no_pedido = quadro.revisao_da_esteira();
+    let lida = api.esteira(credencial).expect("ler a esteira");
+    assert_eq!(lida, Esteira { andando: true });
+    assert!(quadro.aplicar_resposta_da_esteira(&lida, no_pedido));
+    assert_eq!(quadro.andando(), Some(true));
+
+    // Retomar com ela andando responde o mesmo.
+    let no_pedido = quadro.revisao_da_esteira();
+    let retomada = api.retomar_esteira(credencial).expect("retomar a esteira");
+    assert_eq!(retomada, Esteira { andando: true });
+    assert!(quadro.aplicar_resposta_da_esteira(&retomada, no_pedido));
+    // Uma resposta pedida antes dessa, que chegasse agora, não entra.
+    assert!(!quadro.aplicar_resposta_da_esteira(&Esteira { andando: false }, no_pedido));
+    assert_eq!(quadro.andando(), Some(true));
+
+    let token_errado = aparelho.token_errado();
+    assert_eq!(api.esteira(&token_errado), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.retomar_esteira(&token_errado), Err(ErroApi::NaoAutenticado));
+
+    // Retomar o que já andava não avisa ninguém: até o evento seguinte, o do bot criado agora, o
+    // fluxo não trouxe `esteira_mudou`.
+    let entrada = BotEntrada { nome: "Scout".into(), instrucoes: None, modelo: None, motor: None, esforco: None, acesso: None, cor: None };
+    api.criar_bot(credencial, &entrada).expect("criar bot");
+    let mut antes_do_bot = Vec::new();
+    esperar(&aparelho.sinais, "evento do bot salvo", |sinal| {
+        let Sinal::Evento(evento) = sinal else { return None };
+        antes_do_bot.push(evento.clone());
+        matches!(evento, Evento::BotSalvo { .. }).then_some(())
+    });
+    assert!(!antes_do_bot.iter().any(|evento| matches!(evento, Evento::EsteiraMudou { .. })), "{antes_do_bot:?}");
+}
+
+/// O corpo que o servidor manda para o que não existe, rota ou id.
+const NAO_ENCONTRADO: &str = r#"{"erro":"nao_encontrado"}"#;
+
+/// Um servidor de mentira com dois ambientes, em que o primeiro foi apagado entre a lista de
+/// ambientes e o pedido das tarefas dele. `com_templates` diz se a rota de templates responde.
+fn servidor_com_ambiente_apagado_no_meio(com_templates: bool) -> ServidorFalso {
+    ServidorFalso::subir(move |_, pedido| match pedido.linha.split(' ').nth(1).unwrap_or_default() {
+        "/v1/ambientes" => RespostaFalsa::json(
+            200,
+            r#"{"ambientes":[{"id":"amb0000000000001","nome":"Apagado","criadoEm":1,"atualizadoEm":1},{"id":"amb0000000000002","nome":"Loja","criadoEm":2,"atualizadoEm":2}]}"#,
+        ),
+        "/v1/ambientes/amb0000000000001/tarefas" => RespostaFalsa::json(404, NAO_ENCONTRADO),
+        "/v1/ambientes/amb0000000000002/tarefas" => RespostaFalsa::json(200, r#"{"tarefas":[]}"#),
+        "/v1/templates" if com_templates => RespostaFalsa::json(200, r#"{"templates":[]}"#),
+        "/v1/templates" => RespostaFalsa::json(404, NAO_ENCONTRADO),
+        "/v1/esteira" => RespostaFalsa::json(200, r#"{"andando":false}"#),
+        _ => RespostaFalsa::html(500),
+    })
+}
+
+fn linhas_dos_pedidos(servidor: &ServidorFalso) -> Vec<String> {
+    servidor.pedidos().into_iter().map(|pedido| pedido.linha).collect()
+}
+
+#[test]
+fn foto_do_quadro_e_servidor_anterior() {
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+
+    // O servidor de verdade, ainda sem ambiente: a foto traz os templates de fábrica e a esteira andando.
+    let templates = api.listar_templates(credencial).expect("templates").templates;
+    assert_eq!(templates.len(), 3);
+    let esteira = Esteira { andando: true };
+    let vazia = Foto::Pronta { ambientes: Vec::new(), tarefas: Vec::new(), templates: templates.clone(), esteira: esteira.clone() };
+    assert_eq!(buscar_foto(api, credencial), Ok(vazia));
+
+    // Com dois ambientes: as tarefas de todos, na ordem dos ambientes, sem a arquivada.
+    let site = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let loja = api.criar_ambiente(credencial, &ambiente_chamado("Loja")).expect("criar ambiente");
+    let da_loja = api.criar_tarefa(credencial, &loja.id, &tarefa_de(&bot, "Abrir a loja", "")).expect("criar tarefa");
+    let do_site = api.criar_tarefa(credencial, &site.id, &tarefa_de(&bot, "Fazer o site", "")).expect("criar tarefa");
+    let velha = api.criar_tarefa(credencial, &site.id, &tarefa_de(&bot, "Velha", "")).expect("criar tarefa");
+    api.arquivar_tarefa(credencial, &velha.id).expect("arquivar");
+    let foto = buscar_foto(api, credencial).expect("foto do quadro");
+    let esperada = Foto::Pronta {
+        ambientes: vec![site.clone(), loja.clone()],
+        tarefas: vec![do_site.clone(), da_loja.clone()],
+        templates: templates.clone(),
+        esteira,
+    };
+    assert_eq!(foto, esperada);
+    let mut quadro = Quadro::default();
+    assert_eq!(quadro.suporte(), Suporte::Desconhecido);
+    assert!(quadro.aplicar_foto(foto, quadro.revisao()));
+    assert_eq!((quadro.suporte(), quadro.andando()), (Suporte::Sim, Some(true)));
+    assert_eq!(quadro.ambientes(), [site.clone(), loja.clone()]);
+    assert_eq!(quadro.da_coluna(&site.id, ColunaDaTarefa::Backlog), [&do_site]);
+    assert_eq!(quadro.da_coluna(&loja.id, ColunaDaTarefa::Backlog), [&da_loja]);
+    assert_eq!(quadro.tarefa(&velha.id), None);
+    // O token recusado é o erro de sempre, que desfaz o pareamento; não é servidor anterior.
+    assert_eq!(buscar_foto(api, &aparelho.token_errado()), Err(ErroApi::NaoAutenticado));
+
+    // Um servidor anterior à esteira não tem a rota de ambientes, e responde como a tudo o que não
+    // conhece: 404 com `nao_encontrado`. A foto diz isso, sem pedir mais nada.
+    let credencial_de = |falso: &ServidorFalso| Credencial { servidor: falso.base.clone(), token: "x".repeat(43) };
+    let anterior = ServidorFalso::subir(|_, _| RespostaFalsa::json(404, NAO_ENCONTRADO));
+    assert_eq!(buscar_foto(api, &credencial_de(&anterior)), Ok(Foto::ServidorAnterior));
+    assert_eq!(linhas_dos_pedidos(&anterior), ["GET /v1/ambientes HTTP/1.1"]);
+    assert!(quadro.aplicar_foto(Foto::ServidorAnterior, quadro.revisao()));
+    assert_eq!(quadro.suporte(), Suporte::ServidorAnterior);
+
+    // Um 404 sem o corpo do servidor veio de algo no caminho: é falha comum, não servidor anterior.
+    let proxy = ServidorFalso::subir(|_, _| RespostaFalsa::html(404));
+    assert_eq!(buscar_foto(api, &credencial_de(&proxy)), Err(ErroApi::NoCaminho { status: 404 }));
+    // E o 404 do servidor por outro motivo também não.
+    let outro_motivo = ServidorFalso::subir(|_, _| RespostaFalsa::json(404, r#"{"erro":"outro_motivo"}"#));
+    assert_eq!(buscar_foto(api, &credencial_de(&outro_motivo)), Err(recusa(404, "outro_motivo")));
+
+    // O ambiente apagado entre a lista e o pedido das tarefas dele fica fora da foto, que segue.
+    let no_meio = servidor_com_ambiente_apagado_no_meio(true);
+    let foto = buscar_foto(api, &credencial_de(&no_meio)).expect("foto sem o ambiente apagado");
+    let Foto::Pronta { ambientes, tarefas, templates, esteira } = foto else { panic!("a foto de um servidor com ambientes") };
+    assert_eq!(ambientes.iter().map(|ambiente| ambiente.nome.as_str()).collect::<Vec<_>>(), ["Loja"]);
+    assert!(tarefas.is_empty() && templates.is_empty());
+    assert_eq!(esteira, Esteira { andando: false });
+    // Um pedido depois do outro, e as tarefas sem as arquivadas.
+    let pedidos = [
+        "GET /v1/ambientes HTTP/1.1",
+        "GET /v1/ambientes/amb0000000000001/tarefas HTTP/1.1",
+        "GET /v1/ambientes/amb0000000000002/tarefas HTTP/1.1",
+        "GET /v1/templates HTTP/1.1",
+        "GET /v1/esteira HTTP/1.1",
+    ];
+    assert_eq!(linhas_dos_pedidos(&no_meio), pedidos);
+
+    // Só a lista de ambientes diz que o servidor é anterior: a mesma resposta nos templates falha a foto inteira.
+    let sem_templates = servidor_com_ambiente_apagado_no_meio(false);
+    assert_eq!(buscar_foto(api, &credencial_de(&sem_templates)), Err(recusa(404, "nao_encontrado")));
+}
+
+/// O bot, o ambiente e uma tarefa curta no Backlog, com o quadro aberto e em dia com o fluxo.
+fn quadro_com_uma_tarefa(aparelho: &Aparelho) -> (Mesa, Tarefa) {
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let tarefa = api.criar_tarefa(credencial, &ambiente.id, &tarefa_de(&bot, "Diga oi", "")).expect("criar tarefa");
+    let mut mesa = Mesa::aberta(aparelho);
+    // O evento da criação ainda estava no fluxo: aplicado agora, não cai no meio do pedido seguinte.
+    mesa.receber_ate_a_coluna(aparelho, &tarefa.id, ColunaDaTarefa::Backlog);
+    assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(&tarefa));
+    (mesa, tarefa)
+}
+
+#[test]
+fn resposta_de_mover_contra_evento_mais_novo() {
+    use ColunaDaTarefa::{Backlog, Concluida, Pronta, Rodando};
+
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let (mut mesa, tarefa) = quadro_com_uma_tarefa(&aparelho);
+
+    // "Pôr na fila": o servidor responde depois de a fila andar, com a tarefa já rodando.
+    let no_pedido = mesa.quadro.revisao_da_tarefa(&tarefa.id);
+    assert!(mesa.quadro.comecar(&tarefa.id));
+    let resposta = api.mover_tarefa(credencial, &tarefa.id, PARA_A_FILA).expect("pôr na fila");
+    assert_eq!((resposta.coluna, resposta.tentativas), (Rodando, 1));
+
+    // A resposta fica na mão enquanto o fluxo conta tudo, até o fim da tentativa.
+    mesa.receber_ate_a_coluna(&aparelho, &tarefa.id, Concluida);
+    let passos = [
+        (Backlog, 0, EfeitoNoQuadro::Mudou),
+        (Pronta, 0, mudou_de_coluna(&tarefa)),
+        (Rodando, 1, mudou_de_coluna(&tarefa)),
+        (Concluida, 1, mudou_de_coluna(&tarefa)),
+    ];
+    assert_eq!(mesa.passos_da_tarefa(&tarefa.id), passos);
+    let concluida = mesa.quadro.tarefa(&tarefa.id).cloned().expect("a tarefa no quadro");
+
+    // Aplicada só agora, com a revisão de antes do pedido, ela é mais velha que o quadro: descartada.
+    assert!(!mesa.quadro.aplicar_resposta_da_tarefa(resposta, no_pedido));
+    mesa.quadro.terminar(&tarefa.id);
+    assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(&concluida));
+    assert_eq!((concluida.coluna, concluida.desfecho.as_deref()), (Concluida, Some("completa")));
+    assert_eq!(api.obter_tarefa(credencial, &tarefa.id), Ok(concluida));
+}
+
+#[test]
+fn resposta_de_mover_antes_dos_eventos_do_proprio_pedido() {
+    use ColunaDaTarefa::{Backlog, Concluida, Pronta, Rodando};
+
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let (mut mesa, tarefa) = quadro_com_uma_tarefa(&aparelho);
+
+    // A resposta de "Pôr na fila" entra antes de qualquer evento do pedido, com a tarefa já rodando.
+    let no_pedido = mesa.quadro.revisao_da_tarefa(&tarefa.id);
+    let resposta = api.mover_tarefa(credencial, &tarefa.id, PARA_A_FILA).expect("pôr na fila");
+    assert_eq!((resposta.coluna, resposta.tentativas), (Rodando, 1));
+    assert!(mesa.quadro.aplicar_resposta_da_tarefa(resposta, no_pedido));
+    assert_eq!(mesa.coluna(&tarefa.id), Some(Rodando));
+
+    // Os eventos do mesmo pedido chegam depois, a começar pela passagem por Pronta, que é mais
+    // velha que a resposta. A cada evento aplicado, a coluna da tarefa no quadro.
+    let mut colunas = vec![Rodando];
+    esperar(&aparelho.sinais, "a tarefa concluída", |sinal| {
+        let Sinal::Evento(evento) = sinal else { return None };
+        mesa.aplicar(evento);
+        let coluna = mesa.coluna(&tarefa.id).expect("a tarefa fica no quadro");
+        colunas.push(coluna);
+        (coluna == Concluida).then_some(())
+    });
+    assert!(!colunas.contains(&Pronta), "a tarefa não volta de Rodando para Pronta: {colunas:?}");
+    colunas.dedup();
+    assert_eq!(colunas, [Rodando, Concluida]);
+    // O evento de Pronta foi pulado; o de Rodando repetiu a resposta; o do fim trocou a coluna.
+    let passos = [
+        (Backlog, 0, EfeitoNoQuadro::Mudou),
+        (Pronta, 0, EfeitoNoQuadro::Nada),
+        (Rodando, 1, EfeitoNoQuadro::Mudou),
+        (Concluida, 1, mudou_de_coluna(&tarefa)),
+    ];
+    assert_eq!(mesa.passos_da_tarefa(&tarefa.id), passos);
+    let concluida = api.obter_tarefa(credencial, &tarefa.id).expect("a tarefa concluída");
+    assert_eq!((concluida.coluna, concluida.desfecho.as_deref(), concluida.tentativas), (Concluida, Some("completa"), 1));
+    assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(&concluida));
+}
+
+#[test]
+fn foto_atrasada_so_acrescenta() {
+    let servidor = ServidorDeTeste::subir();
+    let primeiro = Aparelho::parear(&servidor);
+    let (api, credencial) = (&primeiro.api, &primeiro.credencial);
+    let bot = primeiro.criar_bot("Scout");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let [mudada, arquivada, quieta] = ["Mudar", "Arquivar", "Ficar"]
+        .map(|titulo| api.criar_tarefa(credencial, &ambiente.id, &tarefa_de(&bot, titulo, "")).expect("criar tarefa"));
+
+    // Outro aparelho abre o app agora: o fluxo dele só traz o que acontecer daqui em diante.
+    let segundo = Aparelho::parear(&servidor);
+    let mut mesa = Mesa::default();
+    let no_pedido = mesa.quadro.revisao();
+    let foto = buscar_foto(&segundo.api, &segundo.credencial).expect("foto do quadro");
+    let Foto::Pronta { tarefas: da_foto, .. } = &foto else { panic!("a foto de um servidor com ambientes") };
+    assert_eq!(da_foto.len(), 3);
+
+    // Enquanto a foto vinha, o primeiro aparelho mudou uma tarefa e arquivou outra, e o fluxo contou.
+    let editada =
+        api.editar_tarefa(credencial, &mudada.id, &TarefaEdicao { titulo: Some("Mudada".into()), ..EDICAO_VAZIA }).expect("editar");
+    api.arquivar_tarefa(credencial, &arquivada.id).expect("arquivar");
+    mesa.receber_ate(
+        &segundo,
+        "tarefa arquivada",
+        |evento| matches!(evento, Evento::TarefaSalva { tarefa } if tarefa.id == arquivada.id && tarefa.arquivada_em.is_some()),
+    );
+    assert_eq!(mesa.quadro.tarefa(&mudada.id), Some(&editada));
+
+    // A foto chega velha: só acrescenta o que o app não conhecia, e pede outra busca.
+    assert!(!mesa.quadro.aplicar_foto(foto, no_pedido));
+    assert_eq!(mesa.quadro.tarefa(&mudada.id), Some(&editada), "a mudada fica como o evento deixou");
+    assert_eq!(mesa.quadro.tarefa(&arquivada.id), None, "a arquivada não volta");
+    assert_eq!(mesa.quadro.tarefa(&quieta.id), Some(&quieta), "a que o app não conhecia entra");
+    assert_eq!(mesa.quadro.ambientes(), std::slice::from_ref(&ambiente));
+    assert_eq!(mesa.quadro.templates().len(), 3);
+    assert_eq!((mesa.quadro.suporte(), mesa.quadro.andando()), (Suporte::Sim, None), "a esteira espera a foto em dia");
+
+    // A busca refeita chega em dia e deixa o quadro como o servidor lista.
+    assert!(mesa.fotografar(&segundo));
+    assert_eq!(mesa.quadro.andando(), Some(true));
+    let do_servidor = api.listar_tarefas(credencial, &ambiente.id, false).expect("tarefas").tarefas;
+    assert_eq!(do_servidor.len(), 2);
+    let no_quadro: Vec<Tarefa> = mesa.quadro.da_coluna(&ambiente.id, ColunaDaTarefa::Backlog).into_iter().cloned().collect();
+    let por_id = |mut tarefas: Vec<Tarefa>| {
+        tarefas.sort_by(|uma, outra| uma.id.cmp(&outra.id));
+        tarefas
+    };
+    assert_eq!(por_id(no_quadro), por_id(do_servidor));
+}
+
+#[test]
+fn templates_criados_editados_e_apagados_pelo_cliente() {
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let mut mesa = Mesa::aberta(&aparelho);
+    let de_fabrica = mesa.quadro.templates().to_vec();
+    assert_eq!(de_fabrica.len(), 3, "os três templates de fábrica");
+
+    // Criar pelo formulário: o nome vai aparado, as instruções como foram digitadas, e a resposta
+    // entra com a revisão zero de quem ainda não existia.
+    let campos = CamposTemplate { nome: "  Revisor de texto  ".into(), instrucoes: " Leia com calma.\n".into() };
+    let entrada = validar_template(&campos).expect("válido");
+    let revisor = api.criar_template(credencial, &entrada).expect("criar template");
+    assert_eq!((revisor.nome.as_str(), revisor.instrucoes.as_str()), ("Revisor de texto", " Leia com calma.\n"));
+    assert!(mesa.quadro.aplicar_resposta_do_template(revisor.clone(), mesa.quadro.revisao_do_template(&revisor.id)));
+    assert_eq!(mesa.quadro.templates().last(), Some(&revisor));
+    // O evento do mesmo pedido chega depois e diz o mesmo.
+    mesa.receber_ate(
+        &aparelho,
+        "template criado",
+        |evento| matches!(evento, Evento::TemplateSalvo { template } if template.id == revisor.id),
+    );
+    assert_eq!(mesa.passos.last(), Some(&(Evento::TemplateSalvo { template: revisor.clone() }, EfeitoNoQuadro::Mudou)));
+    assert_eq!(mesa.quadro.templates().len(), de_fabrica.len() + 1);
+    assert_eq!(api.listar_templates(credencial).expect("templates").templates.last(), Some(&revisor));
+
+    // Instruções vazias valem: o servidor guarda o texto vazio.
+    let sem_instrucoes =
+        api.criar_template(credencial, &TemplateEntrada { nome: "Vazio".into(), instrucoes: None }).expect("criar sem instruções");
+    assert_eq!(sem_instrucoes.instrucoes, "");
+    mesa.receber_ate(
+        &aparelho,
+        "template sem instruções",
+        |evento| matches!(evento, Evento::TemplateSalvo { template } if template.id == sem_instrucoes.id),
+    );
+
+    // Editar manda só o que mudou, e o servidor guarda o resto como estava.
+    let nova = validar_template(&CamposTemplate { nome: "Revisor".into(), ..campos_do_template(&revisor) }).expect("válido");
+    let edicao = edicao_do_template(&revisor, &nova).expect("o nome mudou");
+    assert_eq!(edicao, TemplateEdicao { nome: Some("Revisor".into()), instrucoes: None });
+    let no_pedido = mesa.quadro.revisao_do_template(&revisor.id);
+    let editado = api.editar_template(credencial, &revisor.id, &edicao).expect("editar");
+    assert_eq!(
+        (editado.nome.as_str(), editado.instrucoes.as_str(), editado.criado_em),
+        ("Revisor", " Leia com calma.\n", revisor.criado_em)
+    );
+    // O evento chega antes da resposta: ela vem velha e é descartada, sem desfazer o que o fluxo trouxe.
+    mesa.receber_ate(
+        &aparelho,
+        "template editado",
+        |evento| matches!(evento, Evento::TemplateSalvo { template } if template.id == revisor.id && template.nome == "Revisor"),
+    );
+    assert!(!mesa.quadro.aplicar_resposta_do_template(editado.clone(), no_pedido));
+    assert_eq!(mesa.quadro.template(&revisor.id), Some(&editado));
+    assert_eq!(edicao_do_template(&editado, &nova), None, "sem mudança, o formulário não faz pedido");
+
+    // As recusas.
+    let outro_nome = TemplateEdicao { nome: Some("Outro".into()), instrucoes: None };
+    assert_eq!(
+        api.criar_template(credencial, &TemplateEntrada { nome: "   ".into(), instrucoes: None }),
+        Err(recusa(400, "dados_invalidos"))
+    );
+    let nome_longo = "a".repeat(limites::NOME_TEMPLATE + 1);
+    assert_eq!(
+        api.criar_template(credencial, &TemplateEntrada { nome: nome_longo.clone(), instrucoes: None }),
+        Err(recusa(400, "dados_invalidos"))
+    );
+    let instrucoes_longas = "i".repeat(limites::INSTRUCOES + 1);
+    assert_eq!(
+        api.editar_template(credencial, &revisor.id, &TemplateEdicao { nome: None, instrucoes: Some(instrucoes_longas) }),
+        Err(recusa(400, "dados_invalidos"))
+    );
+    assert_eq!(
+        api.editar_template(credencial, &revisor.id, &TemplateEdicao { nome: Some(nome_longo), instrucoes: None }),
+        Err(recusa(400, "dados_invalidos"))
+    );
+    assert_eq!(api.editar_template(credencial, ID_QUE_NAO_EXISTE, &outro_nome), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.editar_template(credencial, "id-que-nao-e-id", &outro_nome), Err(ErroApi::IdInvalido));
+    assert_eq!(api.apagar_template(credencial, ID_QUE_NAO_EXISTE), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.apagar_template(credencial, "id-que-nao-e-id"), Err(ErroApi::IdInvalido));
+    let token_errado = aparelho.token_errado();
+    assert_eq!(api.criar_template(&token_errado, &entrada), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.editar_template(&token_errado, &revisor.id, &outro_nome), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.apagar_template(&token_errado, &revisor.id), Err(ErroApi::NaoAutenticado));
+
+    // Template de tarefa viva não se apaga: em Backlog ela já o usa. A frase diz o que fazer.
+    let entrada_da_tarefa = TarefaEntrada { template_id: Some(revisor.id.clone()), ..tarefa_de(&bot, "Revisar o site", "") };
+    let tarefa = api.criar_tarefa(credencial, &ambiente.id, &entrada_da_tarefa).expect("criar tarefa com o template");
+    assert_eq!(tarefa.template_id.as_deref(), Some(revisor.id.as_str()));
+    let recusada = api.apagar_template(credencial, &revisor.id).expect_err("template em uso");
+    assert_eq!(recusada, recusa(409, "template_em_uso"));
+    assert_eq!(mensagem_da_recusa(&recusada), "Há tarefa usando este template. Conclua ou arquive a tarefa, ou troque o template dela.");
+    assert!(api.listar_templates(credencial).expect("templates").templates.contains(&editado), "a recusa não apagou nada");
+    // O template em uso ainda se edita: só apagar é que a tarefa impede.
+    assert_eq!(api.editar_template(credencial, &revisor.id, &outro_nome).expect("editar em uso").nome, "Outro");
+    mesa.receber_ate(
+        &aparelho,
+        "template editado em uso",
+        |evento| matches!(evento, Evento::TemplateSalvo { template } if template.id == revisor.id && template.nome == "Outro"),
+    );
+
+    // Arquivada a tarefa, o template sai: pela resposta, na hora, e o evento que chega depois só confirma.
+    api.arquivar_tarefa(credencial, &tarefa.id).expect("arquivar");
+    api.apagar_template(credencial, &revisor.id).expect("apagar o template que nenhuma tarefa usa");
+    mesa.quadro.tirar_template(&revisor.id);
+    assert_eq!(mesa.quadro.template(&revisor.id), None);
+    mesa.receber_ate(&aparelho, "template apagado", |evento| matches!(evento, Evento::TemplateApagado { .. }));
+    assert_eq!(mesa.passos.last(), Some(&(Evento::TemplateApagado { template_id: revisor.id.clone() }, EfeitoNoQuadro::Mudou)));
+    assert_eq!(mesa.quadro.template(&revisor.id), None);
+    assert_eq!(api.apagar_template(credencial, &revisor.id), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.editar_template(credencial, &revisor.id, &outro_nome), Err(recusa(404, "nao_encontrado")));
+
+    // A foto buscada de novo diz o mesmo que as respostas e o fluxo deixaram no quadro.
+    let antes = mesa.quadro.templates().to_vec();
+    assert!(mesa.fotografar(&aparelho));
+    assert_eq!(mesa.quadro.templates(), antes);
+    assert_eq!(antes.len(), de_fabrica.len() + 1, "os de fábrica e o sem instruções");
+    assert!(antes.contains(&sem_instrucoes));
 }

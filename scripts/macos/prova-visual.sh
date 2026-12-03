@@ -41,6 +41,27 @@ descer=(884 -86)           # no canto de baixo da conversa, acima do campo
 parar=(938 -27)            # à direita do campo, no lugar do "Enviar"
 desparear=(119 -27)        # no pé da lateral
 tentar_desparear=(356 274) # abaixo do aviso do despareamento sem servidor
+# O quadro de tarefas, com as mesmas coordenadas da prova do Windows. Com um ambiente só, ele é a
+# única linha da seção "Ambientes", entre a lista de bots e o rodapé da lateral.
+quarto_bot=(120 166)
+novo_ambiente=(169 512)      # o botão da seção; com um ambiente na lista ele sobe quatro pontos, e o clique ainda o pega
+primeiro_ambiente=(60 542)   # a linha do ambiente
+cabecalho_templates=(632 27) # os botões do cabeçalho do quadro
+cabecalho_arquivadas=(728 27)
+nova_tarefa=(920 27)
+tarefa_bot_arquivo=(380 380)      # no formulário de tarefa: a terceira opção da lista de bots,
+tarefa_template_revisor=(519 466) # o terceiro template,
+tarefa_prioridade_alta=(421 552)  # a prioridade "Alta"
+salvar_tarefa=(286 616)
+parar_do_cartao=(610 185)    # o botão do primeiro cartão da coluna Rodando, com o selo de espera
+cartao_rodando=(610 125)     # o título do mesmo cartão
+abrir_tarefa_do_bot=(900 99) # na conversa de um bot sem mensagens, que roda uma tarefa: a linha da tarefa fica no alto
+voltar_ao_quadro=(286 82)    # na tarefa aberta
+arquivar_do_cartao=(899 182) # o botão do primeiro cartão da coluna Concluída
+primeira_arquivada=(500 127) # a primeira linha da lista de arquivadas
+novo_template=(831 82)       # na tela de templates
+salvar_template=(286 378)    # no formulário de template
+fechar_templates=(932 82)
 
 anota() { echo "$*" | tee -a "$relato"; }
 # Uma conferência que reprova a prova: anota o que viu e guarda a falha.
@@ -90,6 +111,27 @@ esperar_turno() {
     sleep 0.25
   done
   anota "o bot $1 nao terminou a resposta"
+}
+# Tarefas do quadro, como outro aparelho as poria no servidor: nascem no Backlog e vão para Pronta.
+nova_tarefa_no_servidor() { pedir "/v1/ambientes/$1/tarefas" "{\"botId\":\"$2\",\"titulo\":\"$3\"}" "$token_de_fora" | jq -r .id; }
+mover_tarefa() { pedir "/v1/tarefas/$1/mover" "{\"para\":\"$2\"}" "$token_de_fora" > /dev/null; }
+# Espera a tarefa chegar a uma coluna, como outro aparelho a veria: só o servidor diz que chegou.
+esperar_coluna() {
+  for _ in $(seq 1 80); do
+    [ "$(consultar "/v1/tarefas/$1" | jq -r .coluna)" = "$2" ] && return 0
+    sleep 0.25
+  done
+  anota "a tarefa $1 nao chegou a coluna $2"
+  falhas+=("tarefa na coluna $2")
+}
+pedidos_da_tarefa() { consultar /v1/aprovacoes | jq --arg id "$1" '[.aprovacoes[] | select(.tarefaId == $id)] | length'; }
+esperar_pedidos_da_tarefa() {
+  for _ in $(seq 1 80); do
+    [ "$(pedidos_da_tarefa "$1")" = "$2" ] && return 0
+    sleep 0.25
+  done
+  anota "a tarefa $1 nao ficou com $2 pedido(s) pendente(s)"
+  falhas+=("pedidos pendentes da tarefa")
 }
 # O app na frente, pelo LaunchServices: sem Apple Events, que pediriam permissão.
 na_frente() { lsappinfo info -only name "$(lsappinfo front)" 2>&1; }
@@ -285,6 +327,129 @@ if [ -n "$pid_do_app" ]; then
   sleep 1
   capturar 20-de-volta-ao-fim.png
 
+  anota "--- o quadro de tarefas: o ambiente criado pelo formulario da lateral"
+  capturar 30-lateral-com-a-secao-de-ambientes.png
+  clicar "${novo_ambiente[@]}"
+  sleep 1
+  teclas "Obras do site"
+  capturar 31-formulario-de-ambiente.png
+  teclas "<enter>"
+  sleep 2
+  ambiente="$(consultar /v1/ambientes | jq -r '.ambientes[0].id')"
+  confere "ambientes no servidor" 1 "$(consultar /v1/ambientes | jq '.ambientes | length')"
+  confere "nome do ambiente criado pelo formulario" "Obras do site" "$(consultar /v1/ambientes | jq -r '.ambientes[0].nome')"
+  capturar 32-quadro-vazio.png
+
+  anota "--- a tarefa do formulario: titulo comprido, bot, template e prioridade escolhidos nas listas"
+  titulo_longo="Revisar o contrato do servidor e do app para a tela do quadro, conferindo cada rota nova, cada limite e cada aprovação"
+  clicar "${nova_tarefa[@]}"
+  sleep 1
+  # Na descrição, Enter quebra a linha.
+  teclas "$titulo_longo" "<tab>" "Ler os esquemas em packages/core e comparar com o que o desktop envia." "<enter>" "Anotar o que divergir, sem mexer no código."
+  clicar "${tarefa_bot_arquivo[@]}"
+  clicar "${tarefa_template_revisor[@]}"
+  clicar "${tarefa_prioridade_alta[@]}"
+  capturar 33-formulario-de-tarefa.png
+  clicar "${salvar_tarefa[@]}"
+  sleep 2
+  tarefas="$(consultar "/v1/ambientes/$ambiente/tarefas")"
+  confere "tarefas do ambiente" 1 "$(echo "$tarefas" | jq '.tarefas | length')"
+  confere "titulo da tarefa do formulario" "$titulo_longo" "$(echo "$tarefas" | jq -r '.tarefas[0].titulo')"
+  confere "bot da tarefa do formulario" "$arquivo" "$(echo "$tarefas" | jq -r '.tarefas[0].botId')"
+  confere "template da tarefa do formulario" tplrevisor000001 "$(echo "$tarefas" | jq -r '.tarefas[0].templateId')"
+  confere "prioridade da tarefa do formulario" 2 "$(echo "$tarefas" | jq -r '.tarefas[0].prioridade')"
+  confere "coluna da tarefa do formulario" backlog "$(echo "$tarefas" | jq -r '.tarefas[0].coluna')"
+  capturar 34-quadro-com-a-tarefa-nova.png
+
+  anota "--- outro aparelho poe tarefas para rodar, e o quadro as mostra mudando de coluna"
+  # A primeira pede aprovação e é parada pelo botão do cartão: vai para Falhou.
+  t4="$(nova_tarefa_no_servidor "$ambiente" "$bot" '!comando date')"
+  mover_tarefa "$t4" pronta
+  esperar_coluna "$t4" rodando
+  esperar_pedidos_da_tarefa "$t4" 1
+  sleep 1
+  capturar 35-cartao-com-o-selo-de-espera-de-aprovacao.png
+  clicar "${parar_do_cartao[@]}"
+  esperar_coluna "$t4" falhou
+  confere "desfecho da tarefa parada pelo cartao" parada "$(consultar "/v1/tarefas/$t4" | jq -r .desfecho)"
+  # A segunda conclui sozinha.
+  t3="$(nova_tarefa_no_servidor "$ambiente" "$bot" 'Resumir as últimas mudanças do ambiente')"
+  mover_tarefa "$t3" pronta
+  esperar_coluna "$t3" concluida
+  # A terceira, de um bot novo, pede aprovação e fica esperando; a quarta, do mesmo bot, espera a vez em Pronta.
+  relator="$(pedir /v1/bots '{"nome":"Relator"}' "$token_de_fora" | jq -r .id)"
+  t2="$(nova_tarefa_no_servidor "$ambiente" "$relator" '!comando ls -la /dados')"
+  mover_tarefa "$t2" pronta
+  esperar_coluna "$t2" rodando
+  esperar_pedidos_da_tarefa "$t2" 1
+  t5="$(nova_tarefa_no_servidor "$ambiente" "$relator" 'Conferir as mensagens de erro do formulario')"
+  mover_tarefa "$t5" pronta
+  esperar_coluna "$t5" pronta
+  sleep 1
+  capturar 36-quadro-com-as-cinco-colunas.png
+
+  anota "--- a conversa do bot que roda a tarefa leva a ela, e o teclado aprova"
+  clicar "${quarto_bot[@]}"
+  sleep 1.5
+  capturar 37-conversa-do-bot-com-a-tarefa.png
+  clicar "${abrir_tarefa_do_bot[@]}"
+  sleep 1.5
+  capturar 38-tarefa-aberta-com-o-pedido.png
+  # Do campo ao "Aprovar" do cartão da tarefa.
+  teclas "<tab>"
+  sleep 0.5
+  capturar 39-teclado-no-aprovar-da-tarefa.png
+  teclas "<espaco>"
+  esperar_coluna "$t2" concluida
+  esperar_coluna "$t5" concluida # a que esperava a vez roda quando o bot fica livre
+  sleep 1.5
+  capturar 40-tarefa-aprovada-pelo-teclado.png
+  confere "pedidos da tarefa depois do Espaco" 0 "$(pedidos_da_tarefa "$t2")"
+  clicar "${voltar_ao_quadro[@]}"
+  sleep 1
+  capturar 41-quadro-depois-de-aprovar.png
+
+  anota "--- arquivar pelo cartao, a lista de arquivadas e uma arquivada aberta"
+  clicar "${arquivar_do_cartao[@]}"
+  sleep 1.5
+  # Com arquivadas=1 o servidor traz todas as tarefas; as arquivadas são as que têm arquivadaEm.
+  arquivadas="$(consultar "/v1/ambientes/$ambiente/tarefas?arquivadas=1" | jq -r '[.tarefas[] | select(.arquivadaEm != null) | .id] | join(" ")')"
+  confere "tarefa arquivada pelo botao do cartao" "$t5" "$arquivadas"
+  capturar 42-quadro-depois-de-arquivar.png
+  clicar "${cabecalho_arquivadas[@]}"
+  sleep 1
+  capturar 43-lista-de-arquivadas.png
+  clicar "${primeira_arquivada[@]}"
+  sleep 1.5
+  capturar 44-arquivada-aberta.png
+  # Esc fecha a arquivada, depois a lista.
+  teclas "<esc>"
+  sleep 0.5
+  teclas "<esc>"
+  sleep 0.5
+
+  anota "--- templates: a lista, o formulario e o template novo"
+  clicar "${cabecalho_templates[@]}"
+  sleep 1
+  capturar 45-templates.png
+  clicar "${novo_template[@]}"
+  sleep 1
+  # Nas instruções, Enter quebra a linha.
+  teclas "Documentador" "<tab>" "Escreva o que mudou, em português claro." "<enter>" "Não mude nenhum arquivo de código."
+  capturar 46-formulario-de-template.png
+  clicar "${salvar_template[@]}"
+  sleep 1.5
+  confere "templates no servidor, com os tres de fabrica" 4 "$(consultar /v1/templates | jq '.templates | length')"
+  confere "template criado pelo formulario" 1 "$(consultar /v1/templates | jq '[.templates[] | select(.nome == "Documentador")] | length')"
+  capturar 47-template-criado.png
+  clicar "${fechar_templates[@]}"
+  sleep 1
+  # Uma última tarefa pede aprovação e fica esperando, para a prova do tema claro ter um cartão.
+  t6="$(nova_tarefa_no_servidor "$ambiente" "$relator" '!comando date')"
+  mover_tarefa "$t6" pronta
+  esperar_coluna "$t6" rodando
+  esperar_pedidos_da_tarefa "$t6" 1
+
   anota "--- o rascunho, na conversa do primeiro bot, que o app abre ao abrir"
   clicar "${primeiro_bot[@]}"
   sleep 1.5
@@ -361,6 +526,31 @@ if [ -n "$pid_do_app" ]; then
   capturar 29-formulario-no-tema-claro.png
   teclas "<esc>"
   sleep 0.5
+
+  anota "--- o quadro no tema claro: as colunas, a tarefa com o pedido, os templates e o formulario"
+  clicar "${primeiro_ambiente[@]}"
+  sleep 1.5
+  capturar 48-quadro-no-tema-claro.png
+  clicar "${cartao_rodando[@]}"
+  sleep 1.5
+  capturar 49-tarefa-no-tema-claro.png
+  # Do campo ao "Aprovar" do cartão da tarefa.
+  teclas "<tab>"
+  sleep 0.5
+  capturar 50-teclado-no-aprovar-no-tema-claro.png
+  teclas "<esc>"
+  sleep 0.6
+  clicar "${cabecalho_templates[@]}"
+  sleep 1
+  capturar 51-templates-no-tema-claro.png
+  teclas "<esc>"
+  sleep 0.6
+  clicar "${nova_tarefa[@]}"
+  sleep 1
+  capturar 52-formulario-de-tarefa-no-tema-claro.png
+  teclas "<esc>"
+  sleep 0.5
+  confere "pedidos pendentes da ultima tarefa, que a prova nao decidiu" 1 "$(pedidos_da_tarefa "$t6")"
 
   anota "--- a recusa do token pelo servidor apaga o rascunho"
   servidor revogar-todos 2>&1 | tail -1 | tee -a "$relato"

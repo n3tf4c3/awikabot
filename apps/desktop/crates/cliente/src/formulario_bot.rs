@@ -57,7 +57,7 @@ fn mensagem_do_nome() -> String {
     format!("Informe um nome com até {} caracteres.", limites::NOME_BOT)
 }
 
-fn mensagem_das_instrucoes() -> String {
+pub(crate) fn mensagem_das_instrucoes() -> String {
     format!("As instruções têm no máximo {} caracteres.", limites::INSTRUCOES)
 }
 
@@ -107,7 +107,7 @@ pub(crate) fn aparar(texto: &str) -> &str {
 
 /// O tamanho como o esquema do contrato conta: em caracteres Unicode (pontos de código). Um emoji
 /// vale um, embora ocupe duas unidades UTF-16 e quatro bytes; uma letra com acento separado vale dois.
-fn tamanho(texto: &str) -> usize {
+pub(crate) fn tamanho(texto: &str) -> usize {
     texto.chars().count()
 }
 

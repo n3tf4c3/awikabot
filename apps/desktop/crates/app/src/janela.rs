@@ -1,5 +1,6 @@
 //! A janela do app: a tela de pareamento e a de conversa, com os cartões de aprovação, o
-//! formulário de bot e a tela "Motores", do acesso de cada motor.
+//! formulário de bot e a tela "Motores", do acesso de cada motor. O quadro de tarefas, que abre no
+//! lugar da conversa, fica no módulo `quadro`.
 //!
 //! Todo pedido ao servidor roda em segundo plano e volta para cá com a credencial que o fez. O
 //! resultado só é usado se essa credencial ainda for a da sessão atual, e só a recusa do token
@@ -30,6 +31,7 @@ use awikabot_cliente::formulario_bot::{CamposBot, ErrosBot, OPCOES_DE_ACESSO, ca
 use awikabot_cliente::guarda_de_rascunhos::{Dona, GuardaDeRascunhos};
 use awikabot_cliente::lista_de_bots::ListaDeBots;
 use awikabot_cliente::motores::{self, Lista, Motores, Operacao, rotulo_da_assinatura, rotulo_do_modo};
+use awikabot_cliente::quadro::{EfeitoNoQuadro, Quadro, frase_da_tarefa_do_bot};
 use awikabot_cliente::rascunho::{Envio, Rascunhos};
 use awikabot_cliente::recarga::{Carga, Recarga};
 use awikabot_cliente::sessao::{self, Cofre, Sessao};
@@ -46,6 +48,10 @@ use crate::bandeja::{self, DaBandeja};
 use crate::campo::{CampoDeTexto, Confirmado};
 use crate::desenho::{self, Icone, Olhar};
 use crate::tema;
+
+mod quadro;
+
+use quadro::{FormularioDoQuadro, Lugar, TelaDeTemplates};
 
 actions!(janela, [ProximoCampo, CampoAnterior, Cancelar, AcionarBotao, FecharAJanela, AlternarBarra]);
 
@@ -223,6 +229,24 @@ struct PedidoDeMotor {
     motor: String,
 }
 
+/// Onde a pessoa está na leitura de uma conversa: a do bot selecionado ou a de uma tarefa aberta.
+struct Leitura {
+    rolagem: ScrollHandle,
+    /// A conversa acabou de ser aberta: a página que chegar a leva ao fim, onde quer que estivesse.
+    abrir_no_fim: bool,
+    /// Chegou algo na conversa aberta enquanto a pessoa lia mais acima: o botão de descer avisa.
+    novidade_abaixo: bool,
+    /// A conversa foi mandada ao fim e ainda não foi desenhada lá.
+    rolando_ao_fim: bool,
+}
+
+impl Leitura {
+    /// A de uma conversa que acabou de abrir.
+    fn nova() -> Self {
+        Self { rolagem: ScrollHandle::new(), abrir_no_fim: true, novidade_abaixo: false, rolando_ao_fim: false }
+    }
+}
+
 /// O foco dos dois botões de um cartão de aprovação pendente. Nasce com o cartão e some com ele:
 /// o teclado que está num botão nunca passa sozinho para o botão de outro pedido.
 struct FocoDoCartao {
@@ -263,6 +287,30 @@ struct SessaoAberta {
     foco_dos_cartoes: HashMap<String, FocoDoCartao>,
     /// O pedido de parar a resposta já saiu e ainda não voltou.
     parando: bool,
+    /// O que ocupa a área central: a conversa ou o quadro de um ambiente. O formulário de bot e a
+    /// tela "Motores" abrem por cima, e fechá-los volta a este lugar.
+    lugar: Lugar,
+    /// Os ambientes, as tarefas, os templates e a esteira, pela foto e pelo fluxo de eventos.
+    quadro: Quadro,
+    /// A busca da foto do quadro. Se falha, tenta de novo sozinha, e a lateral avisa enquanto isso.
+    carga_do_quadro: Carga,
+    recarga_do_quadro: Recarga,
+    /// A tentativa marcada. Sai de cena com a sessão, e um pedido novo a troca.
+    _espera_do_quadro: Option<Task<()>>,
+    /// O formulário de ambiente ou o de tarefa, quando aberto: fica no lugar da conversa ou das
+    /// colunas, por baixo do formulário de bot e da tela "Motores".
+    formulario_do_quadro: Option<FormularioDoQuadro>,
+    /// Quantos formulários do quadro foram abertos nesta sessão.
+    aberturas_do_quadro: u64,
+    /// Quantas vezes a pessoa mudou de lugar dentro do quadro nesta sessão: cada tarefa aberta e cada
+    /// lista de arquivadas leva o número da abertura dela, e a resposta de uma abertura que já
+    /// passou não mexe na tela.
+    aberturas_de_tarefa: u64,
+    /// A frase do último pedido do quadro que não deu certo. Fica no cabeçalho do quadro e nos
+    /// formulários dele, e sai no pedido seguinte ou quando a pessoa muda de lugar.
+    aviso_do_quadro: Option<SharedString>,
+    /// O pedido de retomar a fila já saiu e ainda não voltou.
+    retomando: bool,
     formulario: Option<Formulario>,
     /// A tela "Motores", quando aberta. Nunca junto com o formulário.
     motores: Option<TelaDeMotores>,
@@ -274,13 +322,8 @@ struct SessaoAberta {
     compositor: Entity<CampoDeTexto>,
     conexao: Option<Conexao>,
     aviso: Option<SharedString>,
-    rolagem: ScrollHandle,
-    /// A conversa acabou de ser aberta: a página que chegar a leva ao fim, onde quer que estivesse.
-    abrir_no_fim: bool,
-    /// Chegou algo na conversa aberta enquanto a pessoa lia mais acima: o botão de descer avisa.
-    novidade_abaixo: bool,
-    /// A conversa foi mandada ao fim e ainda não foi desenhada lá.
-    rolando_ao_fim: bool,
+    /// Onde a pessoa está na leitura da conversa do bot selecionado.
+    leitura: Leitura,
     _assinaturas: [Subscription; 2],
     _fluxo: FluxoAtivo,
 }
@@ -589,6 +632,16 @@ impl Janela {
             decidindo: HashSet::new(),
             foco_dos_cartoes: HashMap::new(),
             parando: false,
+            lugar: Lugar::Conversa,
+            quadro: Quadro::default(),
+            carga_do_quadro: Carga::default(),
+            recarga_do_quadro: Recarga::default(),
+            _espera_do_quadro: None,
+            formulario_do_quadro: None,
+            aberturas_do_quadro: 0,
+            aberturas_de_tarefa: 0,
+            aviso_do_quadro: None,
+            retomando: false,
             formulario: None,
             motores: None,
             aberturas_dos_motores: 0,
@@ -596,15 +649,13 @@ impl Janela {
             compositor,
             conexao: None,
             aviso: iniciada.is_err().then(|| "Não foi possível acompanhar o servidor em tempo real.".into()),
-            rolagem: ScrollHandle::new(),
-            abrir_no_fim: true,
-            novidade_abaixo: false,
-            rolando_ao_fim: false,
+            leitura: Leitura::nova(),
             _assinaturas: assinaturas,
             _fluxo: FluxoAtivo { parar, _escuta: escuta },
         }));
         self.carregar_bots(&credencial, cx);
         self.carregar_aprovacoes(&credencial, cx);
+        self.carregar_quadro(&credencial, cx);
         cx.notify();
     }
 
@@ -724,8 +775,8 @@ impl Janela {
             sessao.carregando_anteriores = false;
             sessao.selecionado = Some(bot_id.clone());
             sessao.parando = false;
-            sessao.abrir_no_fim = true;
-            sessao.novidade_abaixo = false;
+            sessao.leitura.abrir_no_fim = true;
+            sessao.leitura.novidade_abaixo = false;
         }
         cx.notify();
         self.agendar_gravacao_dos_rascunhos(cx);
@@ -765,13 +816,19 @@ impl Janela {
         }
     }
 
-    /// O clique num bot da lista: troca de conversa e fecha o formulário ou a tela "Motores", se
-    /// estavam abertos.
+    /// O clique num bot da lista: troca de conversa e fecha o formulário, de bot ou do quadro, ou a
+    /// tela "Motores", se estavam abertos. Quem estava no quadro volta à conversa.
     fn escolher_na_lista(&mut self, credencial: &Credencial, bot_id: String, cx: &mut Context<Self>) {
         if self.sessao_de(credencial).is_some_and(|sessao| sessao.formulario.is_some()) {
             self.fechar_formulario(cx);
         }
+        // Quem escolheu um bot não é levado depois à tarefa que ainda estava sendo buscada.
+        if let Some(sessao) = self.sessao_de(credencial) {
+            sessao.aberturas_de_tarefa += 1;
+        }
         self.fechar_motores(cx);
+        self.fechar_formulario_do_quadro(cx);
+        self.voltar_a_conversa(None, cx);
         self.selecionar(credencial, bot_id, cx);
     }
 
@@ -805,12 +862,12 @@ impl Janela {
         if sessao.selecionado.as_deref() == Some(bot_id) {
             let ultima_antes = sessao.conversa.mensagens.last().cloned();
             sessao.conversa.aplicar_pagina_recente(pagina.mensagens, pagina.tem_mais);
-            if std::mem::take(&mut sessao.abrir_no_fim) {
-                ir_ao_fim(sessao);
+            if std::mem::take(&mut sessao.leitura.abrir_no_fim) {
+                ir_ao_fim(&mut sessao.leitura);
             } else {
                 // Uma busca de novo, com a conversa já aberta: quem lia mais acima continua onde estava.
                 let mudou_o_fim = sessao.conversa.mensagens.last() != ultima_antes.as_ref();
-                acompanhar_o_fim(sessao, mudou_o_fim);
+                acompanhar_o_fim(&mut sessao.leitura, mudou_o_fim);
             }
             cx.notify();
         }
@@ -819,7 +876,7 @@ impl Janela {
     /// O botão de descer: leva a conversa aberta ao fim.
     fn descer(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
-        ir_ao_fim(sessao);
+        ir_ao_fim(&mut sessao.leitura);
         cx.notify();
     }
 
@@ -864,13 +921,18 @@ impl Janela {
         sessao.aprovacoes.aplicar_resolvidas(pagina.aprovacoes.unwrap_or_default());
         if sessao.selecionado.as_deref() == Some(bot_id) {
             let onde_estava = sessao.conversa.mensagens.first().map(|primeira| primeira.id.clone());
+            let da_conversa = sessao.aprovacoes.da_conversa_do_bot(bot_id);
             if sessao.conversa.aplicar_pagina_anterior(antes, pagina.mensagens, pagina.tem_mais)
                 && let Some(mensagem_id) = onde_estava
-                && let Some(posicao) =
-                    posicao_na_conversa(sessao, |item| matches!(item, Item::Mensagem(mensagem) if mensagem.id == mensagem_id))
+                && let Some(posicao) = posicao_na_conversa(
+                    &sessao.conversa,
+                    &da_conversa,
+                    0,
+                    |item| matches!(item, Item::Mensagem(mensagem) if mensagem.id == mensagem_id),
+                )
             {
                 // As mensagens novas entram acima; a que estava no alto da lista continua no alto.
-                sessao.rolagem.scroll_to_top_of_item(posicao);
+                sessao.leitura.rolagem.scroll_to_top_of_item(posicao);
             }
         }
         cx.notify();
@@ -946,7 +1008,7 @@ impl Janela {
         if na_tela {
             sessao.conversa.registrar_turno(turno);
             // Quem acabou de enviar quer ver a resposta chegar.
-            ir_ao_fim(sessao);
+            ir_ao_fim(&mut sessao.leitura);
         }
         cx.notify();
         self.agendar_gravacao_dos_rascunhos(cx);
@@ -1200,18 +1262,31 @@ impl Janela {
         cx.notify();
     }
 
-    /// A pessoa clicou num aviso do sistema: a janela vem para a frente, na conversa do pedido,
-    /// também se estava na bandeja.
+    /// A pessoa clicou num aviso do sistema: a janela vem para a frente, onde está o cartão do
+    /// pedido, também se estava na bandeja. O cartão de um pedido feito numa conversa fica na
+    /// conversa do bot; o de um pedido de tarefa, só na tarefa aberta.
     fn ao_responder_aviso(&mut self, resposta: &SystemNotificationResponse, window: &mut Window, cx: &mut Context<Self>) {
         let Some(aprovacao_id) = resposta.tag.strip_prefix(ETIQUETA_DE_APROVACAO) else { return };
         self.trazer_para_a_frente(window, cx);
         self.avisados.remove(aprovacao_id);
-        // O aviso leva ao cartão do pedido, que fica na conversa.
         self.fechar_motores(cx);
+        self.fechar_formulario_do_quadro(cx);
+        // A tela de templates fica por cima da tarefa: com ela aberta, o cartão não estaria à vista.
+        self.fechar_templates(cx);
         let Tela::Sessao(sessao) = &self.tela else { return };
-        let Some(bot_id) = sessao.aprovacoes.obter(aprovacao_id).map(|aprovacao| aprovacao.bot_id.clone()) else { return };
         let credencial = sessao.credencial.clone();
-        self.selecionar(&credencial, bot_id, cx);
+        let do_pedido = sessao.aprovacoes.obter(aprovacao_id).map(|aprovacao| (aprovacao.bot_id.clone(), aprovacao.tarefa_id.clone()));
+        match do_pedido {
+            Some((bot_id, Some(tarefa_id))) => self.ir_a_tarefa(&credencial, &tarefa_id, Some(aprovacao_id), &bot_id, cx),
+            Some((bot_id, None)) => self.ir_a_conversa_do_bot(&credencial, bot_id, cx),
+            None => self.voltar_a_conversa(None, cx),
+        }
+    }
+
+    /// Leva a pessoa à conversa de um bot, de onde quer que ela esteja no quadro.
+    fn ir_a_conversa_do_bot(&mut self, credencial: &Credencial, bot_id: String, cx: &mut Context<Self>) {
+        self.voltar_a_conversa(None, cx);
+        self.selecionar(credencial, bot_id, cx);
     }
 
     // --- Formulário de bot --------------------------------------------------------
@@ -1359,7 +1434,7 @@ impl Janela {
     fn fechar_formulario(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         if sessao.formulario.take().is_some() {
-            self.foco_pendente = Some(sessao.compositor.focus_handle(cx));
+            self.foco_pendente = Some(sessao.foco_do_lugar(&self.foco, cx));
             cx.notify();
         }
     }
@@ -1467,7 +1542,7 @@ impl Janela {
     fn fechar_motores(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         if sessao.motores.take().is_some() {
-            self.foco_pendente = Some(sessao.compositor.focus_handle(cx));
+            self.foco_pendente = Some(sessao.foco_do_lugar(&self.foco, cx));
             cx.notify();
         }
     }
@@ -1657,8 +1732,7 @@ impl Janela {
                     Evento::AprovacaoPedida { aprovacao } | Evento::AprovacaoResolvida { aprovacao } => {
                         sessao.aprovacoes.aplicar_evento(aprovacao.clone());
                     }
-                    // O desktop ainda não tem tela de templates nem quadro de tarefas: o evento chega e
-                    // não muda nada.
+                    // O que é do quadro de tarefas é dele, logo abaixo.
                     Evento::Texto { .. }
                     | Evento::Ressincronizar
                     | Evento::TemplateSalvo { .. }
@@ -1671,13 +1745,16 @@ impl Janela {
                     | Evento::TarefaTurnoTerminado { .. }
                     | Evento::EsteiraMudou { .. } => {}
                 }
+                // Todo evento passa pelo quadro, aberto ou não: a lateral conta as tarefas de cada
+                // ambiente, e o quadro que abrir depois já está em dia.
+                let no_quadro = sessao.quadro.aplicar_evento(&evento);
                 let recarregar = match sessao.selecionado.clone() {
                     Some(bot_id) => (sessao.conversa.aplicar(&bot_id, &evento) == Efeito::Recarregar).then_some(bot_id),
                     None => None,
                 };
                 // Só o que é da conversa aberta mexe nela. Quem lia mais acima continua onde estava.
                 if sessao.selecionado.as_deref().is_some_and(|bot_id| do_bot(&evento) == Some(bot_id)) {
-                    acompanhar_o_fim(sessao, true);
+                    acompanhar_o_fim(&mut sessao.leitura, true);
                 }
                 cx.notify();
                 match &evento {
@@ -1685,10 +1762,19 @@ impl Janela {
                     Evento::AprovacaoResolvida { aprovacao } => self.recolher_aviso(&aprovacao.id, cx),
                     _ => {}
                 }
+                match &no_quadro {
+                    EfeitoNoQuadro::AmbienteApagado(ambiente_id) => self.ao_apagar_ambiente(ambiente_id, cx),
+                    // O template apagado sai do formulário de tarefa que estiver aberto.
+                    EfeitoNoQuadro::Mudou | EfeitoNoQuadro::TarefaMudouDeColuna(_) => self.conferir_formulario_do_quadro(cx),
+                    EfeitoNoQuadro::Nada => {}
+                }
+                // A tarefa aberta segue os eventos dela: a conversa, os pedidos e o histórico.
+                self.tarefa_aberta_do_fluxo(credencial, &evento, &no_quadro, cx);
                 if evento == Evento::Ressincronizar {
                     // O servidor avisou que este aparelho perdeu eventos: tudo é buscado de novo.
                     self.carregar_bots(credencial, cx);
                     self.carregar_aprovacoes(credencial, cx);
+                    self.carregar_quadro(credencial, cx);
                 } else if let Some(bot_id) = recarregar {
                     self.carregar_mensagens(credencial, bot_id, cx);
                 }
@@ -1702,10 +1788,19 @@ impl Janela {
     fn campos_em_ordem(&self, cx: &App) -> Vec<FocusHandle> {
         let campos: Vec<&Entity<CampoDeTexto>> = match &self.tela {
             Tela::Pareamento(tela) => vec![&tela.servidor, &tela.codigo, &tela.nome],
-            Tela::Sessao(sessao) => match (&sessao.motores, &sessao.formulario) {
-                (Some(motores), _) => motores.chaves.iter().map(|chave| &chave.campo).collect(),
-                (None, Some(formulario)) => vec![&formulario.nome, &formulario.modelo, &formulario.instrucoes],
-                (None, None) => vec![&sessao.compositor],
+            Tela::Sessao(sessao) => match (&sessao.motores, &sessao.formulario, &sessao.formulario_do_quadro) {
+                (Some(motores), ..) => motores.chaves.iter().map(|chave| &chave.campo).collect(),
+                (None, Some(formulario), _) => vec![&formulario.nome, &formulario.modelo, &formulario.instrucoes],
+                (None, None, Some(formulario)) => formulario.campos(),
+                // A tela de templates: os dois campos do formulário, ou nenhum, na lista.
+                (None, None, None) if sessao.tela_de_templates().is_some() => {
+                    sessao.tela_de_templates().map(TelaDeTemplates::campos).unwrap_or_default()
+                }
+                (None, None, None) => match sessao.lugar {
+                    Lugar::Conversa => vec![&sessao.compositor],
+                    // O quadro não tem campo: o campo de mensagem não está na tela.
+                    Lugar::Quadro(_) => Vec::new(),
+                },
             },
         };
         campos.into_iter().map(|campo| campo.focus_handle(cx)).collect()
@@ -1748,6 +1843,11 @@ impl Janela {
 
     fn andar_entre_campos(&mut self, para_frente: bool, window: &mut Window, cx: &mut Context<Self>) {
         let percurso = self.percurso_do_tab(cx);
+        // Tela sem campo nem botão no percurso, como o quadro e a "Motores" sem lista: o Tab não
+        // tem para onde ir.
+        if percurso.is_empty() {
+            return;
+        }
         let quantos = percurso.len();
         let proximo = match percurso.iter().position(|(foco, _)| foco.is_focused(window)) {
             Some(atual) if para_frente => (atual + 1) % quantos,
@@ -1757,11 +1857,20 @@ impl Janela {
         let (foco, cartao) = &percurso[proximo];
         window.focus(foco, cx);
         // O cartão do botão que recebe o teclado vem para a tela: ninguém decide o que não está vendo.
-        if let (Some(aprovacao_id), Tela::Sessao(sessao)) = (cartao, &self.tela)
-            && let Some(posicao) =
-                posicao_na_conversa(sessao, |item| matches!(item, Item::Aprovacao(aprovacao) if &aprovacao.id == aprovacao_id))
-        {
-            sessao.rolagem.scroll_to_item(posicao);
+        let (Some(aprovacao_id), Tela::Sessao(sessao)) = (cartao, &self.tela) else { return };
+        match &sessao.lugar {
+            Lugar::Conversa => {
+                let Some(bot_id) = sessao.selecionado.as_deref() else { return };
+                let da_conversa = sessao.aprovacoes.da_conversa_do_bot(bot_id);
+                if let Some(posicao) = posicao_na_conversa(&sessao.conversa, &da_conversa, 0, |item| e_o_cartao(item, aprovacao_id)) {
+                    sessao.leitura.rolagem.scroll_to_item(posicao);
+                }
+            }
+            Lugar::Quadro(aberto) => {
+                if let Some(tarefa) = aberto.tarefa_com_botoes() {
+                    tarefa.rolar_ate_o_pedido(&sessao.aprovacoes, aprovacao_id);
+                }
+            }
         }
     }
 
@@ -1773,12 +1882,21 @@ impl Janela {
         self.andar_entre_campos(false, window, cx);
     }
 
-    /// Esc fecha o que está no lugar da conversa: a tela "Motores" ou o formulário.
+    /// Esc fecha o que está por cima, uma camada por vez: a tela "Motores" ou o formulário de bot;
+    /// sem eles, o formulário do quadro; e, no quadro, a tarefa arquivada aberta, a lista de
+    /// arquivadas e a tarefa aberta, nessa ordem. Na conversa e nas colunas, não faz nada.
     fn cancelar(&mut self, _: &Cancelar, _: &mut Window, cx: &mut Context<Self>) {
-        if matches!(&self.tela, Tela::Sessao(sessao) if sessao.motores.is_some()) {
+        let Tela::Sessao(sessao) = &self.tela else { return };
+        if sessao.motores.is_some() {
             self.fechar_motores(cx);
-        } else {
+        } else if sessao.formulario.is_some() {
             self.fechar_formulario(cx);
+        } else if sessao.tela_de_templates().is_some() {
+            self.fechar_camada_de_templates(cx);
+        } else if sessao.formulario_do_quadro.is_some() {
+            self.fechar_formulario_do_quadro(cx);
+        } else {
+            self.fechar_camada_do_quadro(cx);
         }
     }
 
@@ -1807,16 +1925,31 @@ impl Janela {
     }
 }
 
-/// Os pedidos pendentes da conversa aberta cujos botões estão na tela, na ordem em que aparecem.
-/// Com o formulário ou a tela "Motores" no lugar da conversa, ou com a decisão a caminho do
-/// servidor, o cartão não tem botões.
+/// Os pedidos pendentes cujos botões estão na tela, na ordem em que aparecem. É a única fonte dos
+/// botões de decisão: o desenho só põe botões nos cartões desta lista, e o Tab só passa por eles.
+///
+/// - Na conversa do bot selecionado: os pedidos feitos nela. O de uma tarefa que o bot roda não
+///   entra: a conversa dele só aponta para a tarefa.
+/// - Na tarefa aberta do quadro, sem a lista de arquivadas por cima: os pedidos daquela tarefa.
+/// - Com um formulário, a tela "Motores" ou a de templates por cima, nas colunas, nas arquivadas, ou
+///   com a decisão a caminho do servidor: nenhum.
 fn cartoes_com_botoes(sessao: &SessaoAberta) -> Vec<String> {
-    if sessao.formulario.is_some() || sessao.motores.is_some() {
+    if sessao.com_algo_por_cima() {
         return Vec::new();
     }
-    let Some(bot) = sessao.selecionado.as_ref().and_then(|id| sessao.bots.iter().find(|bot| &bot.id == id)) else { return Vec::new() };
-    let do_bot = sessao.aprovacoes.do_bot(&bot.id);
-    intercalar(&sessao.conversa.mensagens, &do_bot)
+    let (conversa, da_conversa) = match &sessao.lugar {
+        Lugar::Conversa => {
+            let Some(bot) = sessao.selecionado.as_ref().and_then(|id| sessao.bots.iter().find(|bot| &bot.id == id)) else {
+                return Vec::new();
+            };
+            (&sessao.conversa, sessao.aprovacoes.da_conversa_do_bot(&bot.id))
+        }
+        Lugar::Quadro(aberto) => {
+            let Some(tarefa) = aberto.tarefa_com_botoes() else { return Vec::new() };
+            (&tarefa.conversa, sessao.aprovacoes.da_tarefa(&tarefa.tarefa_id))
+        }
+    };
+    intercalar(&conversa.mensagens, &da_conversa)
         .into_iter()
         .filter_map(|item| match item {
             Item::Aprovacao(aprovacao) if aprovacao.estado == AprovacaoEstado::Pendente && !sessao.decidindo.contains(&aprovacao.id) => {
@@ -1827,12 +1960,22 @@ fn cartoes_com_botoes(sessao: &SessaoAberta) -> Vec<String> {
         .collect()
 }
 
-/// Em que filho da lista de mensagens da tela está um item da conversa aberta. O botão das
-/// mensagens anteriores, quando existe, é o primeiro filho.
-fn posicao_na_conversa(sessao: &SessaoAberta, e_o_item: impl Fn(&Item<'_>) -> bool) -> Option<usize> {
-    let do_bot = sessao.aprovacoes.do_bot(sessao.selecionado.as_deref()?);
-    let posicao = intercalar(&sessao.conversa.mensagens, &do_bot).iter().position(e_o_item)?;
-    Some(posicao + usize::from(sessao.conversa.tem_mais))
+/// Em que filho da lista de mensagens da tela está um item de uma conversa, a do bot ou a de uma
+/// tarefa aberta, com os pedidos dela. `antes_dos_itens` conta os filhos fixos que a lista tem
+/// antes da conversa; o botão das mensagens anteriores, quando existe, vem logo depois deles.
+fn posicao_na_conversa(
+    conversa: &Conversa,
+    da_conversa: &[&Aprovacao],
+    antes_dos_itens: usize,
+    e_o_item: impl Fn(&Item<'_>) -> bool,
+) -> Option<usize> {
+    let posicao = intercalar(&conversa.mensagens, da_conversa).iter().position(e_o_item)?;
+    Some(antes_dos_itens + usize::from(conversa.tem_mais) + posicao)
+}
+
+/// O item é o cartão deste pedido.
+fn e_o_cartao(item: &Item<'_>, aprovacao_id: &str) -> bool {
+    matches!(item, Item::Aprovacao(aprovacao) if aprovacao.id == aprovacao_id)
 }
 
 /// O bot de quem é o evento, quando é de um bot só.
@@ -1870,20 +2013,30 @@ fn no_fim(rolagem: &ScrollHandle) -> bool {
     esta_no_fim(rolagem.offset().y, rolagem.max_offset().y)
 }
 
-fn ir_ao_fim(sessao: &mut SessaoAberta) {
-    sessao.rolagem.scroll_to_bottom();
-    sessao.novidade_abaixo = false;
-    sessao.rolando_ao_fim = true;
+fn ir_ao_fim(leitura: &mut Leitura) {
+    leitura.rolagem.scroll_to_bottom();
+    leitura.novidade_abaixo = false;
+    leitura.rolando_ao_fim = true;
 }
 
 /// Mudou a conversa aberta. Quem estava no fim continua nele, vendo o que chega; quem lia mais
 /// acima continua onde estava, e o botão de descer avisa que há novidade.
-fn acompanhar_o_fim(sessao: &mut SessaoAberta, ha_novidade: bool) {
-    if no_fim(&sessao.rolagem) {
-        ir_ao_fim(sessao);
+fn acompanhar_o_fim(leitura: &mut Leitura, ha_novidade: bool) {
+    if no_fim(&leitura.rolagem) {
+        ir_ao_fim(leitura);
     } else if ha_novidade {
-        sessao.novidade_abaixo = true;
+        leitura.novidade_abaixo = true;
     }
+}
+
+/// No começo de um desenho. Devolve `true` se a conversa foi mandada ao fim e ainda não foi
+/// desenhada lá: este desenho não mostra o botão de descer. Quem desceu até o fim já viu a novidade.
+fn acertar_leitura(leitura: &mut Leitura) -> bool {
+    let descendo = std::mem::take(&mut leitura.rolando_ao_fim);
+    if leitura.novidade_abaixo && no_fim(&leitura.rolagem) {
+        leitura.novidade_abaixo = false;
+    }
+    descendo
 }
 
 /// O bot ainda está respondendo: é quando o botão de enviar dá lugar ao de parar.
@@ -2108,8 +2261,10 @@ impl Janela {
     fn desenhar_lista(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> gpui::Div {
         let (estado, cor) = Self::estado_da_conexao(sessao);
         let credencial = sessao.credencial.clone();
+        // Com o quadro aberto, o destaque da lateral é do ambiente, não do bot.
+        let na_conversa = matches!(sessao.lugar, Lugar::Conversa);
         let bots = sessao.bots.iter().enumerate().map(|(indice, bot)| {
-            let escolhido = sessao.selecionado.as_deref() == Some(bot.id.as_str());
+            let escolhido = na_conversa && sessao.selecionado.as_deref() == Some(bot.id.as_str());
             let (credencial, id) = (credencial.clone(), bot.id.clone());
             // Bot parado à espera da pessoa vem antes de "respondendo": é o que ela precisa saber.
             let situacao = situacao_do_bot(bot, &sessao.aprovacoes);
@@ -2163,6 +2318,8 @@ impl Janela {
                     ),
             )
             .child(div().id("lista-de-bots").flex_1().min_h_0().overflow_y_scroll().py_1().children(bots))
+            // Ancorada embaixo: o topo da lateral e o rodapé ficam onde as provas visuais clicam.
+            .child(self.desenhar_ambientes(sessao, cx))
             .child(
                 div()
                     .p_3()
@@ -2201,8 +2358,9 @@ impl Janela {
     fn desenhar_trilho(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> gpui::Div {
         let (estado, cor) = Self::estado_da_conexao(sessao);
         let credencial = sessao.credencial.clone();
+        let na_conversa = matches!(sessao.lugar, Lugar::Conversa);
         let bots = sessao.bots.iter().enumerate().map(|(indice, bot)| {
-            let escolhido = sessao.selecionado.as_deref() == Some(bot.id.as_str());
+            let escolhido = na_conversa && sessao.selecionado.as_deref() == Some(bot.id.as_str());
             let (credencial, id) = (credencial.clone(), bot.id.clone());
             let situacao = situacao_do_bot(bot, &sessao.aprovacoes);
             let nome: SharedString = match situacao {
@@ -2307,10 +2465,12 @@ impl Janela {
             )
     }
 
-    fn desenhar_mensagem(mensagem: &Mensagem, nome_do_bot: &str, cor_do_bot: gpui::Rgba) -> gpui::Div {
+    /// Uma mensagem da conversa. `de_quem_pede` é o nome de quem escreveu ao bot: a pessoa, na
+    /// conversa dele, ou a tarefa, na conversa dela.
+    fn desenhar_mensagem(mensagem: &Mensagem, nome_do_bot: &str, cor_do_bot: gpui::Rgba, de_quem_pede: &'static str) -> gpui::Div {
         let da_pessoa = mensagem.papel == MensagemPapel::Usuario;
         let quem = if da_pessoa {
-            texto_pequeno("Você", tema::texto_secundario())
+            texto_pequeno(de_quem_pede, tema::texto_secundario())
         } else {
             div()
                 .flex()
@@ -2352,25 +2512,24 @@ impl Janela {
     /// desenhado, e só esse: o id vai preso ao botão, não à posição dele na tela.
     fn botao_de_decisao(
         base: gpui::Stateful<gpui::Div>,
-        foco: Option<&FocusHandle>,
+        foco: &FocusHandle,
         aprovacao_id: &str,
         decisao: DecisaoAprovacaoDecisao,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let (do_clique, do_teclado) = (aprovacao_id.to_owned(), aprovacao_id.to_owned());
-        let com_clique = base.border_2().on_click(cx.listener(move |janela, _, _, cx| janela.decidir(do_clique.clone(), decisao, cx)));
-        match foco {
-            Some(foco) => com_clique
-                .key_context(CONTEXTO_DA_DECISAO)
-                .track_focus(foco)
-                .focus(|estilo| estilo.border_color(tema::texto_forte()))
-                .on_action(cx.listener(move |janela, _: &AcionarBotao, _, cx| janela.decidir(do_teclado.clone(), decisao, cx))),
-            None => com_clique,
-        }
+        base.border_2()
+            .on_click(cx.listener(move |janela, _, _, cx| janela.decidir(do_clique.clone(), decisao, cx)))
+            .key_context(CONTEXTO_DA_DECISAO)
+            .track_focus(foco)
+            .focus(|estilo| estilo.border_color(tema::texto_forte()))
+            .on_action(cx.listener(move |janela, _: &AcionarBotao, _, cx| janela.decidir(do_teclado.clone(), decisao, cx)))
     }
 
     /// O cartão de um pedido de aprovação. Enquanto pendente, mostra o pedido inteiro e os dois
     /// botões: é o que está escrito aqui que a pessoa aprova. Depois de resolvido, vira uma linha.
+    /// Só tem botões o cartão que `cartoes_com_botoes` listou para este desenho: é de lá que vem o
+    /// foco deles, e sem foco não há botão.
     fn desenhar_aprovacao(&self, sessao: &SessaoAberta, aprovacao: &Aprovacao, indice: usize, cx: &mut Context<Self>) -> gpui::Div {
         if let Some(desfecho) = rotulo_do_desfecho(aprovacao.estado) {
             return div()
@@ -2390,26 +2549,27 @@ impl Janela {
         let enviando = sessao.decidindo.contains(&aprovacao.id);
         let botoes = if enviando {
             div().child(texto_pequeno("Enviando a decisão…", tema::texto_secundario()))
-        } else {
-            let foco = sessao.foco_dos_cartoes.get(&aprovacao.id);
+        } else if let Some(foco) = sessao.foco_dos_cartoes.get(&aprovacao.id) {
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .child(Self::botao_de_decisao(
                     botao(("aprovar", indice), "Aprovar", true).border_color(tema::destaque()).debug_selector(|| "aprovar".into()),
-                    foco.map(|foco| &foco.aprovar),
+                    &foco.aprovar,
                     &aprovacao.id,
                     DecisaoAprovacaoDecisao::Aprovar,
                     cx,
                 ))
                 .child(Self::botao_de_decisao(
                     botao(("negar", indice), "Negar", false).debug_selector(|| "negar".into()),
-                    foco.map(|foco| &foco.negar),
+                    &foco.negar,
                     &aprovacao.id,
                     DecisaoAprovacaoDecisao::Negar,
                     cx,
                 ))
+        } else {
+            div()
         };
         div()
             .w_full()
@@ -2423,6 +2583,7 @@ impl Janela {
             .bg(tema::elevado())
             .border_1()
             .border_color(tema::estado_de_aviso())
+            .debug_selector(|| "pedido-pendente".into())
             .child(
                 div()
                     .flex()
@@ -2449,14 +2610,29 @@ impl Janela {
 
     fn desenhar_conversa(&self, sessao: &SessaoAberta, descendo: bool, cx: &mut Context<Self>) -> gpui::Div {
         let bot = sessao.selecionado.as_ref().and_then(|id| sessao.bots.iter().find(|bot| &bot.id == id));
+        let aviso = sessao
+            .aviso
+            .clone()
+            .map(|texto| div().px_4().pb_2().text_color(tema::estado_de_aviso()).debug_selector(|| "aviso-da-sessao".into()).child(texto));
         let Some(bot) = bot else {
+            // Sem bot não há conversa, mas o aviso da sessão continua valendo: é assim que a pessoa
+            // sabe, por exemplo, que o ambiente em que estava foi apagado em outro aparelho.
             return div()
                 .flex_1()
+                .min_w_0()
+                .h_full()
                 .flex()
-                .items_center()
-                .justify_center()
-                .text_color(tema::texto_secundario())
-                .child("Nenhum bot ainda. Crie um em \"Novo bot\".");
+                .flex_col()
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(tema::texto_secundario())
+                        .child("Nenhum bot ainda. Crie um em \"Novo bot\"."),
+                )
+                .children(aviso);
         };
 
         let cor_do_bot = cor_de(bot);
@@ -2476,13 +2652,39 @@ impl Janela {
         } else {
             figura.into_any_element()
         };
-        let do_bot = sessao.aprovacoes.do_bot(&bot.id);
-        let itens = intercalar(&sessao.conversa.mensagens, &do_bot);
+        // Só os pedidos feitos nesta conversa: o de uma tarefa que o bot roda se decide na tarefa.
+        let da_conversa = sessao.aprovacoes.da_conversa_do_bot(&bot.id);
+        let itens = intercalar(&sessao.conversa.mensagens, &da_conversa);
         let itens = itens.iter().enumerate().map(|(indice, item)| match item {
-            Item::Mensagem(mensagem) => Self::desenhar_mensagem(mensagem, &bot.nome, cor_do_bot),
+            Item::Mensagem(mensagem) => Self::desenhar_mensagem(mensagem, &bot.nome, cor_do_bot, "Você"),
             Item::Aprovacao(aprovacao) => self.desenhar_aprovacao(sessao, aprovacao, indice, cx),
         });
         let itens: Vec<gpui::Div> = itens.collect();
+        // O bot está rodando uma tarefa: a conversa dele diz qual, e se ela espera a pessoa, e leva
+        // até lá. O cartão do pedido, com os botões, só existe na tarefa aberta.
+        let da_tarefa = bot.tarefa_ativa.as_deref().map(|tarefa_id| {
+            let titulo = sessao.quadro.tarefa(tarefa_id).map(|tarefa| tarefa.titulo.as_str());
+            let espera = sessao.aprovacoes.tarefa_tem_pendente(tarefa_id);
+            div()
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(if espera { tema::estado_de_aviso() } else { tema::divisoria() })
+                .debug_selector(|| "tarefa-do-bot".into())
+                .child(div().flex_1().min_w_0().whitespace_normal().child(frase_da_tarefa_do_bot(titulo, espera)))
+                .child(
+                    botao("abrir-tarefa-do-bot", "Abrir a tarefa", espera)
+                        .flex_none()
+                        .debug_selector(|| "abrir-tarefa-do-bot".into())
+                        .on_click(cx.listener(|janela, _, _, cx| janela.abrir_tarefa_do_bot(cx))),
+                )
+        });
         // O servidor entrega a conversa em páginas: as mensagens mais antigas vêm a pedido.
         let anteriores = sessao.conversa.tem_mais.then(|| {
             div().w_full().flex_none().flex().justify_center().child(
@@ -2496,15 +2698,14 @@ impl Janela {
             )
         });
         // Quem lê mais acima volta ao fim por aqui; o rótulo diz se chegou algo enquanto isso.
-        let descer = (!descendo && !no_fim(&sessao.rolagem)).then(|| {
-            let rotulo = if sessao.novidade_abaixo { "Novas mensagens" } else { "Ir para o fim" };
+        let descer = (!descendo && !no_fim(&sessao.leitura.rolagem)).then(|| {
+            let rotulo = if sessao.leitura.novidade_abaixo { "Novas mensagens" } else { "Ir para o fim" };
             div().absolute().bottom_3().right_6().child(
-                botao("descer", rotulo, sessao.novidade_abaixo)
+                botao("descer", rotulo, sessao.leitura.novidade_abaixo)
                     .debug_selector(|| "descer".into())
                     .on_click(cx.listener(|janela, _, _, cx| janela.descer(cx))),
             )
         });
-        let aviso = sessao.aviso.clone().map(|texto| div().px_4().pb_2().text_color(tema::estado_de_aviso()).child(texto));
         // A busca dos pendentes falhou e tenta de novo sozinha; enquanto isso, a pessoa sabe e pode pedir já.
         let sem_pedidos = (sessao.carga_de_aprovacoes == Carga::Falhou).then(|| {
             div()
@@ -2576,14 +2777,16 @@ impl Janela {
                             .debug_selector(|| "mensagens".into())
                             .size_full()
                             .overflow_y_scroll()
-                            .track_scroll(&sessao.rolagem)
+                            .track_scroll(&sessao.leitura.rolagem)
                             .p_4()
                             .flex()
                             .flex_col()
                             .gap_2()
-                            // A ordem dos filhos é a que `posicao_na_conversa` conta.
+                            // A ordem dos filhos é a que `posicao_na_conversa` conta: a linha da
+                            // tarefa vem depois de todos os itens.
                             .children(anteriores)
-                            .children(itens),
+                            .children(itens)
+                            .children(da_tarefa),
                     )
                     .children(descer),
             )
@@ -2951,37 +3154,50 @@ impl Render for Janela {
         }
         let ficou_sem_botao = self.acertar_foco_dos_cartoes(window, cx);
         // A rolagem só chega ao fim depois deste desenho, que ainda a vê onde estava: este não mostra
-        // o botão de descer, e o quadro seguinte desenha de novo, já com ela no fim.
-        let mut descendo = false;
+        // o botão de descer, e o quadro seguinte desenha de novo, já com ela no fim. Vale para a
+        // conversa do bot e para a da tarefa que está na tela.
+        let (mut descendo, mut descendo_na_tarefa) = (false, false);
         if let Tela::Sessao(sessao) = &mut self.tela {
-            descendo = std::mem::take(&mut sessao.rolando_ao_fim);
-            if descendo {
-                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            descendo = acertar_leitura(&mut sessao.leitura);
+            // A da tarefa só é acertada no desenho que a mostra: com um formulário, a tela
+            // "Motores" ou a de templates por cima, o desenho que a levaria ao fim ainda não aconteceu.
+            if !sessao.com_algo_por_cima()
+                && let Lugar::Quadro(aberto) = &mut sessao.lugar
+                && let Some(leitura) = aberto.leitura_na_tela()
+            {
+                descendo_na_tarefa = acertar_leitura(leitura);
             }
-            // Quem desceu até o fim já viu a novidade.
-            if sessao.novidade_abaixo && no_fim(&sessao.rolagem) {
-                sessao.novidade_abaixo = false;
+            if descendo || descendo_na_tarefa {
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
             }
         }
         // Um clique num botão ou numa área vazia deixa o teclado na janela, sem campo nenhum:
         // ele volta para o campo em que estava, para a pessoa seguir digitando. O mesmo vale para
-        // o teclado que estava no botão de um cartão que saiu da tela, decidido ou não.
+        // o teclado que estava no botão de um cartão que saiu da tela, decidido ou não. Onde não
+        // há campo, como na tarefa aberta, esse teclado fica na janela: nunca passa sozinho ao
+        // botão de outro cartão.
         let campos = self.campos_em_ordem(cx);
         if let Some(com_o_teclado) = campos.iter().find(|campo| campo.is_focused(window)) {
             self.ultimo_campo = Some(com_o_teclado.clone());
         } else if ficou_sem_botao || self.foco.is_focused(window) {
             let de_volta = self.ultimo_campo.clone().filter(|ultimo| campos.contains(ultimo)).or_else(|| campos.first().cloned());
-            if let Some(campo) = de_volta {
-                window.focus(&campo, cx);
+            match de_volta {
+                Some(campo) => window.focus(&campo, cx),
+                None if ficou_sem_botao => window.focus(&self.foco, cx),
+                None => {}
             }
         }
         let conteudo = match &self.tela {
             Tela::Pareamento(tela) => self.desenhar_pareamento(tela, cx),
             Tela::Sessao(sessao) => {
-                let central = match (&sessao.motores, &sessao.formulario) {
-                    (Some(motores), _) => self.desenhar_motores(motores, cx),
-                    (None, Some(formulario)) => self.desenhar_formulario(formulario, sessao.catalogo.as_ref(), cx),
-                    (None, None) => self.desenhar_conversa(sessao, descendo, cx),
+                let central = match (&sessao.motores, &sessao.formulario, &sessao.formulario_do_quadro) {
+                    (Some(motores), ..) => self.desenhar_motores(motores, cx),
+                    (None, Some(formulario), _) => self.desenhar_formulario(formulario, sessao.catalogo.as_ref(), cx),
+                    (None, None, Some(formulario)) => self.desenhar_formulario_do_quadro(sessao, formulario, cx),
+                    (None, None, None) => match &sessao.lugar {
+                        Lugar::Conversa => self.desenhar_conversa(sessao, descendo, cx),
+                        Lugar::Quadro(aberto) => self.desenhar_quadro(sessao, aberto, descendo_na_tarefa, cx),
+                    },
                 };
                 div().size_full().flex().child(self.desenhar_lateral(sessao, cx)).child(central)
             }
@@ -3024,7 +3240,7 @@ mod testes {
     use super::*;
     use crate::campo;
 
-    fn abrir(cofre: &Arc<CofreEmMemoria>, cx: &mut TestAppContext) -> (Entity<Janela>, VisualTestContext) {
+    pub(super) fn abrir(cofre: &Arc<CofreEmMemoria>, cx: &mut TestAppContext) -> (Entity<Janela>, VisualTestContext) {
         abrir_com_guarda(cofre, None, cx)
     }
 
@@ -3051,7 +3267,7 @@ mod testes {
     }
 
     /// Espera uma condição da janela, deixando as tarefas e a rede andarem.
-    fn esperar(cx: &mut VisualTestContext, janela: &Entity<Janela>, o_que: &str, condicao: impl Fn(&Janela) -> bool) {
+    pub(super) fn esperar(cx: &mut VisualTestContext, janela: &Entity<Janela>, o_que: &str, condicao: impl Fn(&Janela) -> bool) {
         let limite = Instant::now() + Duration::from_secs(20);
         loop {
             cx.run_until_parked();
@@ -3064,7 +3280,7 @@ mod testes {
     }
 
     /// Espera algo que se vê de fora do app, como o estado no servidor.
-    fn esperar_fora(cx: &mut VisualTestContext, o_que: &str, condicao: impl Fn() -> bool) {
+    pub(super) fn esperar_fora(cx: &mut VisualTestContext, o_que: &str, condicao: impl Fn() -> bool) {
         let limite = Instant::now() + Duration::from_secs(20);
         while !condicao() {
             assert!(Instant::now() < limite, "não aconteceu: {o_que}");
@@ -3074,18 +3290,18 @@ mod testes {
     }
 
     /// Clica no meio de um elemento que está na tela, achado pelo nome de teste dele.
-    fn clicar(cx: &mut VisualTestContext, seletor: &'static str) {
+    pub(super) fn clicar(cx: &mut VisualTestContext, seletor: &'static str) {
         cx.run_until_parked();
         let area = cx.debug_bounds(seletor).unwrap_or_else(|| panic!("não está na tela: {seletor}"));
         cx.simulate_click(area.center(), Modifiers::none());
     }
 
-    fn na_tela(cx: &mut VisualTestContext, seletor: &'static str) -> bool {
+    pub(super) fn na_tela(cx: &mut VisualTestContext, seletor: &'static str) -> bool {
         cx.run_until_parked();
         cx.debug_bounds(seletor).is_some()
     }
 
-    fn aberta(janela: &Janela) -> Option<&SessaoAberta> {
+    pub(super) fn aberta(janela: &Janela) -> Option<&SessaoAberta> {
         match &janela.tela {
             Tela::Sessao(sessao) => Some(sessao),
             Tela::Pareamento(_) => None,
@@ -3107,7 +3323,7 @@ mod testes {
     }
 
     /// Uma sessão guardada para um endereço onde ninguém ouve: o servidor fora do ar.
-    fn sessao_sem_servidor() -> Sessao {
+    pub(super) fn sessao_sem_servidor() -> Sessao {
         let escuta = std::net::TcpListener::bind("127.0.0.1:0").expect("porta livre");
         let servidor = format!("http://127.0.0.1:{}", escuta.local_addr().expect("endereço").port());
         Sessao {
@@ -3121,7 +3337,7 @@ mod testes {
         aberta(janela).is_some_and(|sessao| sessao.conexao == Some(Conexao::Conectada))
     }
 
-    fn pronta_com_bot(janela: &Janela) -> bool {
+    pub(super) fn pronta_com_bot(janela: &Janela) -> bool {
         conectada(janela) && aberta(janela).is_some_and(|sessao| !sessao.bots.is_empty() && sessao.selecionado.is_some())
     }
 
@@ -3140,18 +3356,18 @@ mod testes {
         sessao.aprovacoes.do_bot(bot_id).into_iter().cloned().collect()
     }
 
-    fn estados_dos_pedidos(janela: &Janela) -> Vec<AprovacaoEstado> {
+    pub(super) fn estados_dos_pedidos(janela: &Janela) -> Vec<AprovacaoEstado> {
         pedidos(janela).iter().map(|aprovacao| aprovacao.estado).collect()
     }
 
     /// Um computador já pareado, como ficaria no cofre.
-    fn parear_pela_api(servidor: &ServidorDeTeste, nome: &str) -> Sessao {
+    pub(super) fn parear_pela_api(servidor: &ServidorDeTeste, nome: &str) -> Sessao {
         let pedido = PedidoPareamento { codigo: servidor.codigo_de_pareamento(), nome: nome.into() };
         let resposta = Api::new().parear(&servidor.base, &pedido).expect("parear pela API");
         Sessao { servidor: servidor.base.clone(), token: resposta.token, dispositivo: resposta.dispositivo }
     }
 
-    fn criar_bot_pela_api(sessao: &Sessao, nome: &str) -> Bot {
+    pub(super) fn criar_bot_pela_api(sessao: &Sessao, nome: &str) -> Bot {
         Api::new()
             .criar_bot(
                 &sessao.credencial(),
@@ -3160,12 +3376,15 @@ mod testes {
             .expect("criar bot pela API")
     }
 
-    fn cofre_com(guardada: &Sessao) -> Arc<CofreEmMemoria> {
+    pub(super) fn cofre_com(guardada: &Sessao) -> Arc<CofreEmMemoria> {
         Arc::new(CofreEmMemoria::com(&sessao::serializar(guardada)))
     }
 
     /// Um servidor com um computador pareado e um bot, e a janela aberta nele, já conectada.
-    fn abrir_com_bot(cx: &mut TestAppContext, nome_do_bot: &str) -> (ServidorDeTeste, Sessao, Bot, Entity<Janela>, VisualTestContext) {
+    pub(super) fn abrir_com_bot(
+        cx: &mut TestAppContext,
+        nome_do_bot: &str,
+    ) -> (ServidorDeTeste, Sessao, Bot, Entity<Janela>, VisualTestContext) {
         cx.executor().allow_parking();
         let servidor = ServidorDeTeste::subir();
         let guardada = parear_pela_api(&servidor, "Computador de teste");
@@ -3954,8 +4173,14 @@ mod testes {
         });
     }
 
-    /// Uma tarefa do bot, criada e posta na fila por outro cliente: o desktop ainda não tem quadro.
-    fn por_tarefa_na_fila(credencial: &Credencial, ambiente: &Ambiente, bot: &Bot, titulo: &str, descricao: Option<String>) -> Tarefa {
+    /// Uma tarefa do bot, criada e posta na fila por outro aparelho.
+    pub(super) fn por_tarefa_na_fila(
+        credencial: &Credencial,
+        ambiente: &Ambiente,
+        bot: &Bot,
+        titulo: &str,
+        descricao: Option<String>,
+    ) -> Tarefa {
         let entrada = TarefaEntrada { bot_id: bot.id.clone(), template_id: None, titulo: titulo.into(), descricao, prioridade: None };
         let tarefa: Tarefa = enviar_direto(credencial, &format!("/v1/ambientes/{}/tarefas", ambiente.id), &entrada);
         let movimento = MovimentoDaTarefa { para: MovimentoDaTarefaPara::Pronta };
@@ -3964,22 +4189,22 @@ mod testes {
         movida
     }
 
-    fn coluna_no_servidor(credencial: &Credencial, tarefa: &Tarefa) -> ColunaDaTarefa {
+    pub(super) fn coluna_no_servidor(credencial: &Credencial, tarefa: &Tarefa) -> ColunaDaTarefa {
         obter_direto::<Tarefa>(credencial, &format!("/v1/tarefas/{}", tarefa.id)).coluna
     }
 
     #[gpui::test]
-    fn o_cartao_do_pedido_de_uma_tarefa_aparece_na_conversa_do_bot_e_o_parar_do_bot_para_a_tarefa(cx: &mut TestAppContext) {
+    fn o_pedido_de_uma_tarefa_fica_fora_da_conversa_do_bot_que_leva_a_tarefa_e_o_parar_do_bot_para_a_tarefa(cx: &mut TestAppContext) {
         let (_servidor, guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
         let credencial = guardada.credencial();
-        assert!(na_tela(&mut cx, "enviar") && !na_tela(&mut cx, "aprovar"));
+        assert!(na_tela(&mut cx, "enviar") && !na_tela(&mut cx, "aprovar") && !na_tela(&mut cx, "tarefa-do-bot"));
 
         let ambiente: Ambiente = enviar_direto(&credencial, "/v1/ambientes", &AmbienteEntrada { nome: "Quadro".into() });
         let tarefa = por_tarefa_na_fila(&credencial, &ambiente, &bot, "!comando ls -la", None);
         esperar(&mut cx, &janela, "pedido de aprovação da tarefa", |janela| estados_dos_pedidos(janela) == [AprovacaoEstado::Pendente]);
 
-        // O bot aparece ocupado e à espera da pessoa, e o cartão do pedido da tarefa está na conversa
-        // dele, que não ganhou mensagem nenhuma: as da tarefa não são da conversa.
+        // O bot aparece ocupado e à espera da pessoa. A conversa dele não ganhou mensagem nenhuma
+        // nem o cartão do pedido: as mensagens e o pedido são da tarefa.
         janela.read_with(&cx, |janela, _| {
             let sessao = aberta(janela).expect("sessão");
             assert_eq!((sessao.bots[0].turno_ativo, sessao.bots[0].tarefa_ativa.as_deref()), (true, Some(tarefa.id.as_str())));
@@ -3987,17 +4212,41 @@ mod testes {
             assert!(sessao.conversa.mensagens.is_empty());
             let pedido = &pedidos(janela)[0];
             assert_eq!((pedido.bot_id.as_str(), pedido.tarefa_id.as_deref()), (bot.id.as_str(), Some(tarefa.id.as_str())));
-            assert!(pedido.resumo.contains("ls -la"), "o cartão mostra o comando: {:?}", pedido.resumo);
+            assert!(pedido.resumo.contains("ls -la"), "o pedido é o do comando: {:?}", pedido.resumo);
+            assert!(sessao.foco_dos_cartoes.is_empty(), "nenhum botão de decisão na conversa do bot");
         });
-        assert!(na_tela(&mut cx, "aprovar") && na_tela(&mut cx, "negar"));
+        assert!(!na_tela(&mut cx, "aprovar") && !na_tela(&mut cx, "negar") && !na_tela(&mut cx, "pedido-pendente"));
+        // No lugar do cartão, a linha que diz que a tarefa espera a pessoa e leva até ela.
+        assert!(na_tela(&mut cx, "tarefa-do-bot") && na_tela(&mut cx, "abrir-tarefa-do-bot"));
         assert!(na_tela(&mut cx, "parar") && !na_tela(&mut cx, "enviar"), "com o bot numa tarefa, o botão é o de parar");
+        // Pelo teclado também não há o que decidir aqui: o Tab não acha botão de decisão.
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(botao_com_o_teclado(&janela, &mut cx), None);
+        janela.read_with(&cx, |janela, _| {
+            assert_eq!(estados_dos_pedidos(janela), [AprovacaoEstado::Pendente]);
+            assert!(aberta(janela).is_some_and(|sessao| sessao.decidindo.is_empty()));
+        });
 
+        // "Abrir a tarefa" leva ao quadro do ambiente dela, com a tarefa aberta: é lá que o cartão
+        // tem os botões, e é por eles que o pedido se decide.
+        clicar(&mut cx, "abrir-tarefa-do-bot");
+        esperar(&mut cx, &janela, "a tarefa aberta, com o cartão do pedido", |janela| {
+            aberta(janela)
+                .is_some_and(|sessao| sessao.ambiente_aberto() == Some(ambiente.id.as_str()) && sessao.foco_dos_cartoes.len() == 1)
+        });
+        assert!(
+            na_tela(&mut cx, "tarefa-aberta") && na_tela(&mut cx, "aprovar") && na_tela(&mut cx, "negar") && !na_tela(&mut cx, "enviar")
+        );
         clicar(&mut cx, "aprovar");
         esperar(&mut cx, &janela, "pedido aprovado e bot livre", |janela| {
             estados_dos_pedidos(janela) == [AprovacaoEstado::Aprovada] && aberta(janela).is_some_and(|sessao| !sessao.bots[0].turno_ativo)
         });
-        // Resolvido, o pedido da tarefa não deixa cartão nem linha na conversa do bot: a mensagem dele não está ali.
-        assert!(!na_tela(&mut cx, "aprovar") && !na_tela(&mut cx, "pedido-resolvido"));
+        assert_eq!(coluna_no_servidor(&credencial, &tarefa), ColunaDaTarefa::Concluida);
+
+        // De volta à conversa do bot: o pedido resolvido da tarefa não deixou cartão nem linha, a
+        // conversa continua vazia, e a linha da tarefa saiu com ela.
+        clicar(&mut cx, "bot-0");
+        assert!(!na_tela(&mut cx, "aprovar") && !na_tela(&mut cx, "pedido-resolvido") && !na_tela(&mut cx, "tarefa-do-bot"));
         assert!(na_tela(&mut cx, "enviar"), "terminada a tarefa, volta o botão de enviar");
         janela.read_with(&cx, |janela, _| {
             let sessao = aberta(janela).expect("sessão");
@@ -4005,18 +4254,19 @@ mod testes {
             assert!(sessao.decidindo.is_empty() && sessao.conversa.mensagens.is_empty());
             assert_eq!(sessao.aviso, None);
         });
-        assert_eq!(coluna_no_servidor(&credencial, &tarefa), ColunaDaTarefa::Concluida);
 
-        // Uma tarefa longa: o "Parar" da conversa, que é o do bot, para a tarefa.
+        // Uma tarefa longa: a conversa do bot diz que ele roda a tarefa, e o "Parar" dela, que é o
+        // do bot, para a tarefa.
         let longa = por_tarefa_na_fila(&credencial, &ambiente, &bot, "Tarefa longa", Some("palavra ".repeat(600).trim_end().into()));
         esperar(&mut cx, &janela, "bot ocupado pela tarefa longa", |janela| {
             aberta(janela).is_some_and(|sessao| sessao.bots[0].tarefa_ativa.as_deref() == Some(longa.id.as_str()))
         });
+        assert!(na_tela(&mut cx, "tarefa-do-bot") && na_tela(&mut cx, "abrir-tarefa-do-bot") && !na_tela(&mut cx, "aprovar"));
         clicar(&mut cx, "parar");
         esperar(&mut cx, &janela, "bot livre depois de parar", |janela| {
             aberta(janela).is_some_and(|sessao| !sessao.bots[0].turno_ativo && !sessao.parando)
         });
-        assert!(na_tela(&mut cx, "enviar") && !na_tela(&mut cx, "parar"));
+        assert!(na_tela(&mut cx, "enviar") && !na_tela(&mut cx, "parar") && !na_tela(&mut cx, "tarefa-do-bot"));
         janela.read_with(&cx, |janela, _| {
             let sessao = aberta(janela).expect("sessão");
             assert!(sessao.conversa.mensagens.is_empty());
@@ -4497,7 +4747,7 @@ mod testes {
     ]}"#;
 
     /// Abre a janela numa sessão do servidor falso, com o bot na tela.
-    fn abrir_no_falso(falso: &ServidorFalso, cx: &mut TestAppContext) -> (Entity<Janela>, VisualTestContext) {
+    pub(super) fn abrir_no_falso(falso: &ServidorFalso, cx: &mut TestAppContext) -> (Entity<Janela>, VisualTestContext) {
         cx.executor().allow_parking();
         let guardada = Sessao { servidor: falso.base.clone(), ..sessao_sem_servidor() };
         let (janela, mut cx) = abrir(&cofre_com(&guardada), cx);
@@ -4517,6 +4767,24 @@ mod testes {
         assert!(!na_tela(&mut cx, "motores-buscar-de-novo"), "buscar de novo não muda nada: é o servidor que precisa ser atualizado");
         // O 404 do servidor não é recusa do token: a sessão continua.
         janela.read_with(&cx, |janela, _| assert!(aberta(janela).is_some_and(|sessao| sessao.aviso.is_none())));
+    }
+
+    #[gpui::test]
+    fn tab_na_tela_de_motores_sem_campo_de_chave_nao_derruba_o_app(cx: &mut TestAppContext) {
+        let falso = servidor_com_motores(|_, _| RespostaFalsa::json(404, r#"{"erro":"nao_encontrado"}"#));
+        let (janela, mut cx) = abrir_no_falso(&falso, cx);
+        clicar(&mut cx, "motores");
+        esperar(&mut cx, &janela, "a tela sem lista, sem campo de chave", |janela| {
+            tela_de_motores(janela).is_some_and(|tela| tela.estado.lista() == &Lista::ServidorAnterior && tela.chaves.is_empty())
+        });
+        // Sem campo nenhum na tela, o Tab não tem para onde ir: nada muda, e o app continua de pé.
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("shift-tab");
+        assert!(na_tela(&mut cx, "motores-servidor-anterior"));
+        // Fechada a tela, o Tab volta a andar pelo campo de mensagem.
+        clicar(&mut cx, "fechar-motores");
+        cx.simulate_input("oi");
+        assert_eq!(texto_do_campo(&janela, &mut cx), "oi");
     }
 
     #[gpui::test]
@@ -4642,12 +4910,12 @@ mod testes {
 
     // --- Rascunho: o texto do campo de mensagem ------------------------------------
 
-    fn texto_do_campo(janela: &Entity<Janela>, cx: &mut VisualTestContext) -> String {
+    pub(super) fn texto_do_campo(janela: &Entity<Janela>, cx: &mut VisualTestContext) -> String {
         cx.run_until_parked();
         janela.read_with(cx, |janela, cx| aberta(janela).map(|sessao| sessao.compositor.read(cx).texto().to_owned()).unwrap_or_default())
     }
 
-    fn aviso_da_sessao(janela: &Janela) -> Option<String> {
+    pub(super) fn aviso_da_sessao(janela: &Janela) -> Option<String> {
         aberta(janela).and_then(|sessao| sessao.aviso.as_ref()).map(ToString::to_string)
     }
 
@@ -4980,12 +5248,12 @@ mod testes {
 
     fn rolagem_no_fim(janela: &Entity<Janela>, cx: &mut VisualTestContext) -> bool {
         cx.run_until_parked();
-        janela.read_with(cx, |janela, _| aberta(janela).is_some_and(|sessao| no_fim(&sessao.rolagem)))
+        janela.read_with(cx, |janela, _| aberta(janela).is_some_and(|sessao| no_fim(&sessao.leitura.rolagem)))
     }
 
     fn deslocamento(janela: &Entity<Janela>, cx: &mut VisualTestContext) -> gpui::Pixels {
         cx.run_until_parked();
-        janela.read_with(cx, |janela, _| aberta(janela).expect("sessão").rolagem.offset().y)
+        janela.read_with(cx, |janela, _| aberta(janela).expect("sessão").leitura.rolagem.offset().y)
     }
 
     #[test]
@@ -5016,19 +5284,19 @@ mod testes {
         let lendo = deslocamento(&janela, &mut cx);
         assert!(!rolagem_no_fim(&janela, &mut cx), "a conversa tem de passar da altura da janela");
         assert!(na_tela(&mut cx, "descer"), "de fora do fim, o botão leva de volta");
-        janela.read_with(&cx, |janela, _| assert!(!aberta(janela).expect("sessão").novidade_abaixo));
+        janela.read_with(&cx, |janela, _| assert!(!aberta(janela).expect("sessão").leitura.novidade_abaixo));
         api.enviar_turno(&credencial, &bot.id, &PedidoTurno { texto: "mais uma".into() }).expect("turno");
         esperar(&mut cx, &janela, "mais uma resposta completa", |janela| {
             resposta_completa(janela) && aberta(janela).is_some_and(|sessao| sessao.conversa.mensagens.len() == 32)
         });
         assert_eq!(deslocamento(&janela, &mut cx), lendo, "a leitura fica onde estava");
-        janela.read_with(&cx, |janela, _| assert!(aberta(janela).expect("sessão").novidade_abaixo, "o botão avisa da novidade"));
+        janela.read_with(&cx, |janela, _| assert!(aberta(janela).expect("sessão").leitura.novidade_abaixo, "o botão avisa da novidade"));
 
         // O botão desce até o fim, e dali em diante o que chega continua à vista.
         clicar(&mut cx, "descer");
         assert!(rolagem_no_fim(&janela, &mut cx));
         assert!(!na_tela(&mut cx, "descer"));
-        janela.read_with(&cx, |janela, _| assert!(!aberta(janela).expect("sessão").novidade_abaixo));
+        janela.read_with(&cx, |janela, _| assert!(!aberta(janela).expect("sessão").leitura.novidade_abaixo));
         api.enviar_turno(&credencial, &bot.id, &PedidoTurno { texto: "palavra ".repeat(200) }).expect("turno");
         esperar(&mut cx, &janela, "a resposta seguinte completa", |janela| {
             resposta_completa(janela) && aberta(janela).is_some_and(|sessao| sessao.conversa.mensagens.len() == 34)
@@ -5164,7 +5432,7 @@ mod testes {
         assert!(!na_tela(&mut cx, "carregar-anteriores"), "sem mais nada antes, o botão some");
         // A leitura continua onde estava: no alto da lista está a mensagem que era a primeira (a
         // terceira da conversa), depois das duas que chegaram e da linha do pedido resolvido.
-        janela.read_with(&cx, |janela, _| assert_eq!(aberta(janela).expect("sessão").rolagem.top_item(), 3));
+        janela.read_with(&cx, |janela, _| assert_eq!(aberta(janela).expect("sessão").leitura.rolagem.top_item(), 3));
 
         // Subindo, a pessoa chega à resposta mais antiga e à linha do pedido ligado a ela.
         rolar_ao_comeco(&mut cx);
@@ -5185,7 +5453,7 @@ mod testes {
     // --- Decisão de aprovação pelo teclado ----------------------------------------
 
     /// O botão de cartão que está com o teclado: o id do pedido e o que o botão decide.
-    fn botao_com_o_teclado(janela: &Entity<Janela>, cx: &mut VisualTestContext) -> Option<(String, DecisaoAprovacaoDecisao)> {
+    pub(super) fn botao_com_o_teclado(janela: &Entity<Janela>, cx: &mut VisualTestContext) -> Option<(String, DecisaoAprovacaoDecisao)> {
         cx.run_until_parked();
         cx.update(|window, cx| {
             let sessao = aberta(janela.read(cx))?;

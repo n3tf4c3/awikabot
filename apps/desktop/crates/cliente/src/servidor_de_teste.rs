@@ -98,11 +98,11 @@ impl Drop for ServidorDeTeste {
     }
 }
 
-// --- Rotas que o cliente ainda não chama -----------------------------------------------------
+// --- Pedidos diretos ao servidor -------------------------------------------------------------
 
-/// `POST` direto ao servidor, com o token do aparelho, lido num tipo do contrato. É para as rotas
-/// que o cliente ainda não tem, como as de ambiente e de tarefa: o teste as chama como outro
-/// cliente chamaria, e uma recusa do servidor derruba o teste com o caminho e o motivo.
+/// `POST` direto ao servidor, com o token do aparelho, lido num tipo do contrato. É para o teste
+/// fazer o papel de outro aparelho, que cria e move ambientes e tarefas sem passar pelo cliente
+/// nem pela janela: uma recusa do servidor derruba o teste com o caminho e o motivo.
 pub fn enviar_direto<T: serde::de::DeserializeOwned>(credencial: &Credencial, caminho: &str, corpo: &impl serde::Serialize) -> T {
     let mut resposta = ureq::post(format!("{}{caminho}", credencial.servidor))
         .header("authorization", format!("Bearer {}", credencial.token))

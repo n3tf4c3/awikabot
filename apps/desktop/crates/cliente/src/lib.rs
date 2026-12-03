@@ -17,11 +17,14 @@ pub mod despareamento;
 pub mod endereco;
 pub mod fluxo;
 pub mod formulario_bot;
+pub mod formulario_tarefa;
 pub mod guarda_de_rascunhos;
 pub mod lista_de_bots;
+pub mod lista_viva;
 pub mod motores;
 pub(crate) mod opcional_nulo;
 pub mod preferencias;
+pub mod quadro;
 pub mod rascunho;
 pub mod recarga;
 #[cfg(feature = "teste-suporte")]

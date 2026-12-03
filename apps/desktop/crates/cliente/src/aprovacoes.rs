@@ -100,6 +100,36 @@ impl Aprovacoes {
     pub fn tem_pendente(&self, bot_id: &str) -> bool {
         self.por_id.values().any(|aprovacao| aprovacao.bot_id == bot_id && pendente(aprovacao))
     }
+
+    // --- Os pedidos de uma tarefa -----------------------------------------------------------
+    //
+    // O pedido que nasceu numa tarefa leva o `tarefa_id` dela, além do bot que a roda.
+
+    /// As aprovações de uma tarefa, da mais antiga para a mais nova: as que a conversa da tarefa mostra.
+    pub fn da_tarefa(&self, tarefa_id: &str) -> Vec<&Aprovacao> {
+        let mut da_tarefa: Vec<&Aprovacao> =
+            self.por_id.values().filter(|aprovacao| aprovacao.tarefa_id.as_deref() == Some(tarefa_id)).collect();
+        da_tarefa.sort_by(|a, b| por_criacao(a, b));
+        da_tarefa
+    }
+
+    /// As aprovações da conversa do bot, sem as das tarefas que ele rodou, da mais antiga para a
+    /// mais nova.
+    pub fn da_conversa_do_bot(&self, bot_id: &str) -> Vec<&Aprovacao> {
+        let mut da_conversa = self.do_bot(bot_id);
+        da_conversa.retain(|aprovacao| aprovacao.tarefa_id.is_none());
+        da_conversa
+    }
+
+    pub fn tarefa_tem_pendente(&self, tarefa_id: &str) -> bool {
+        self.por_id.values().any(|aprovacao| aprovacao.tarefa_id.as_deref() == Some(tarefa_id) && pendente(aprovacao))
+    }
+
+    /// O pedido pendente mais antigo que o bot fez rodando uma tarefa: é o que a conversa do bot
+    /// aponta, com o caminho para a tarefa. `None` se nenhuma tarefa dele espera a pessoa.
+    pub fn pendente_em_tarefa_do_bot(&self, bot_id: &str) -> Option<&Aprovacao> {
+        self.do_bot(bot_id).into_iter().find(|aprovacao| aprovacao.tarefa_id.is_some() && pendente(aprovacao))
+    }
 }
 
 /// O que a lista de bots diz de um bot que não está parado.
@@ -534,6 +564,84 @@ mod testes {
         assert!(!com([aprovacao(1)]).tem_pendente(BOT_B));
         assert!(!com([resolvida(1, Aprovada)]).tem_pendente(BOT_A));
         assert!(com([resolvida(1, Aprovada), aprovacao(2)]).tem_pendente(BOT_A));
+    }
+
+    // --- os pedidos de uma tarefa -----------------------------------------------------------
+
+    const TAREFA_1: &str = "tarefa0000000001";
+    const TAREFA_2: &str = "tarefa0000000002";
+
+    fn na_tarefa(tarefa_id: &str, aprovacao: Aprovacao) -> Aprovacao {
+        Aprovacao { tarefa_id: Some(tarefa_id.into()), ..aprovacao }
+    }
+
+    fn criadas(aprovacoes: &[&Aprovacao]) -> Vec<u64> {
+        aprovacoes.iter().map(|aprovacao| aprovacao.criada_em).collect()
+    }
+
+    #[test]
+    fn da_tarefa_devolve_so_as_da_tarefa_da_mais_antiga_para_a_mais_nova() {
+        let estado = com([
+            na_tarefa(TAREFA_1, aprovacao(3)),
+            aprovacao(1),
+            na_tarefa(TAREFA_2, aprovacao(2)),
+            na_tarefa(TAREFA_1, resolvida(4, Negada)),
+            // A mesma tarefa, rodada por outro bot: o que vale é a tarefa.
+            do_bot_b(na_tarefa(TAREFA_1, aprovacao(5))),
+        ]);
+        assert_eq!(criadas(&estado.da_tarefa(TAREFA_1)), vec![3, 4, 5]);
+        assert_eq!(criadas(&estado.da_tarefa(TAREFA_2)), vec![2]);
+        assert!(estado.da_tarefa("tarefa0000000009").is_empty());
+    }
+
+    #[test]
+    fn da_tarefa_desempata_pelo_id_e_segue_o_instante_e_nao_o_id() {
+        let estado = com([
+            na_tarefa(TAREFA_1, Aprovacao { criada_em: 9, ..aprovacao(1) }),
+            na_tarefa(TAREFA_1, Aprovacao { criada_em: 5, ..aprovacao(3) }),
+            na_tarefa(TAREFA_1, Aprovacao { criada_em: 5, ..aprovacao(2) }),
+        ]);
+        let resumos: Vec<_> = estado.da_tarefa(TAREFA_1).iter().map(|aprovacao| aprovacao.resumo.as_str()).collect();
+        assert_eq!(resumos, vec!["comando 2", "comando 3", "comando 1"]);
+    }
+
+    #[test]
+    fn da_conversa_do_bot_deixa_de_fora_os_pedidos_de_tarefa() {
+        let estado = com([aprovacao(3), na_tarefa(TAREFA_1, aprovacao(1)), resolvida(2, Aprovada), do_bot_b(aprovacao(4))]);
+        assert_eq!(criadas(&estado.da_conversa_do_bot(BOT_A)), vec![2, 3]);
+        assert_eq!(criadas(&estado.da_conversa_do_bot(BOT_B)), vec![4]);
+        // `do_bot` continua trazendo todos, os de tarefa inclusive.
+        assert_eq!(criadas(&estado.do_bot(BOT_A)), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn tarefa_tem_pendente_so_conta_pedido_pendente_da_propria_tarefa() {
+        assert!(!Aprovacoes::default().tarefa_tem_pendente(TAREFA_1));
+        assert!(com([na_tarefa(TAREFA_1, aprovacao(1))]).tarefa_tem_pendente(TAREFA_1));
+        assert!(!com([na_tarefa(TAREFA_1, aprovacao(1))]).tarefa_tem_pendente(TAREFA_2));
+        assert!(!com([na_tarefa(TAREFA_1, resolvida(1, Aprovada))]).tarefa_tem_pendente(TAREFA_1));
+        // O pedido da conversa do bot não é de tarefa nenhuma.
+        assert!(!com([aprovacao(1)]).tarefa_tem_pendente(TAREFA_1));
+    }
+
+    #[test]
+    fn pendente_em_tarefa_do_bot_e_o_mais_antigo_dos_pendentes_de_tarefa_dele() {
+        assert_eq!(Aprovacoes::default().pendente_em_tarefa_do_bot(BOT_A), None);
+        // Pedido da conversa, pedido de tarefa já resolvido e pedido de tarefa de outro bot não contam.
+        let sem = com([aprovacao(1), na_tarefa(TAREFA_1, resolvida(2, Negada)), do_bot_b(na_tarefa(TAREFA_2, aprovacao(3)))]);
+        assert_eq!(sem.pendente_em_tarefa_do_bot(BOT_A), None);
+        assert_eq!(sem.pendente_em_tarefa_do_bot(BOT_B).map(|aprovacao| aprovacao.criada_em), Some(3));
+
+        let dois = com([na_tarefa(TAREFA_1, aprovacao(7)), aprovacao(1), na_tarefa(TAREFA_2, aprovacao(4))]);
+        assert_eq!(dois.pendente_em_tarefa_do_bot(BOT_A), Some(&na_tarefa(TAREFA_2, aprovacao(4))));
+    }
+
+    #[test]
+    fn o_pedido_de_tarefa_continua_contando_na_situacao_do_bot() {
+        // A lateral segue dizendo que o bot espera a pessoa, seja o pedido da conversa ou de uma tarefa.
+        let estado = com([na_tarefa(TAREFA_1, aprovacao(1))]);
+        assert!(estado.tem_pendente(BOT_A));
+        assert_eq!(situacao_do_bot(&bot(true), &estado), Some(Situacao::AguardandoAprovacao));
     }
 
     // --- situacao_do_bot --------------------------------------------------------------------

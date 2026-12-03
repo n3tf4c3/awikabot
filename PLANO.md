@@ -99,7 +99,7 @@ Um bot executa comandos, então o servidor equivale a um terminal remoto no Pi.
    Verificar: os fluxos 1 a 5 percorridos no Windows e num Mac, com o app instalado pelo pacote assinado.
 7. Papéis, motores e decisores: mais de um motor, escolhido em cada bot; equipes em que um bot orquestra e outros executam; e modelos de decisão que respondem a perguntas fechadas. Em 26/11 foram feitos os passos 1 a 4: a prova dos motores, no Docker local; o catálogo e o motor por bot; o Codex como segundo motor, pronto no catálogo depois do runbook no Pi; e o juiz, primeiro decisor, que passou por teste e com os dois motores num contêiner local e que nenhuma tela usa ainda. Em 27/11 o Antigravity entrou como terceiro motor, ainda em prova: faltam a chave de API e o Pi. Não estão feitos a equipe, que depende do aviso push da etapa 3, nem o decisor rápido. Ver "Etapa 7: plano dos papéis, dos motores e dos decisores" e os resultados: "Etapa 7, passo 1: resultado da prova", "Etapa 7, passo 2: resultado do catálogo e do motor por bot", "Etapa 7, passo 3: resultado do segundo motor", "Etapa 7, passo 4: resultado do juiz" e "Etapa 7: resultado do driver do Antigravity".
    Verificar: um pedido feito a uma equipe, no aparelho, com dois motores diferentes, cada ação aprovada pela pessoa e a entrega conferida por um decisor.
-8. Esteira de tarefas, pedida em 02/12: ambientes com mais de um bot, templates, tarefas que andam por colunas e o acesso (assinatura ou chave de API) escolhido em cada bot. Ver "Etapa 8: plano da esteira de tarefas". Em 02/12 foram feitos os passos 1 e 2, no servidor, por teste: ver "Etapa 8, passo 1: resultado do acesso por bot e dos templates" e "Etapa 8, passo 2: resultado do ambiente e das tarefas no servidor". Nenhum app tem quadro ainda, e nenhum turno de tarefa rodou com motor real.
+8. Esteira de tarefas, pedida em 02/12: ambientes com mais de um bot, templates, tarefas que andam por colunas e o acesso (assinatura ou chave de API) escolhido em cada bot. Ver "Etapa 8: plano da esteira de tarefas". Em 02/12 foram feitos os passos 1 e 2, no servidor, por teste: ver "Etapa 8, passo 1: resultado do acesso por bot e dos templates" e "Etapa 8, passo 2: resultado do ambiente e das tarefas no servidor". O passo 3 está feito no desktop, com o quadro (ver "Etapa 8, passo 3: resultado do quadro no desktop"); o celular ainda não tem quadro, e nenhum turno de tarefa rodou com motor real.
    Verificar: num ambiente com dois bots, uma tarefa criada no quadro, rodada por um bot, revisada e concluída, com cada ação aprovada pela pessoa.
 
 ## Etapa 0: resultado (2026-11-23)
@@ -1673,6 +1673,7 @@ Hoje um bot é uma conversa só, numa pasta só dele, e o acesso (assinatura ou 
    Feito em 02/12: passou por teste e pelo `pnpm verificar`, com o motor simulado e motores de mentira, sem motor real e sem ver tela. Ver "Etapa 8, passo 2: resultado do ambiente e das tarefas no servidor".
 3. **Quadro no desktop**, depois no celular: as colunas, o cartão da tarefa, criar e mover, a conversa da tarefa e o aviso de aprovação pendente no cartão.
    Verificar: os botões novos com teste que clica, e a prova visual no Windows e no macOS.
+   Feito em 02/12 no desktop: o quadro passou por teste que clica nos botões e pela prova visual no Windows, sem motor real e sem app instalado. Pendentes: o celular, que é a segunda parte do passo, com desenho próprio, e a prova visual no macOS, que só a CI roda. Ver "Etapa 8, passo 3: resultado do quadro no desktop".
 4. **Revisão**: o juiz e, depois, um bot com o template de revisor; as rodadas e a volta ao executor.
    Verificar: entrega aprovada e reprovada; a resposta do juiz fora do esquema sobe à pessoa; duas rodadas sem acordo param na pessoa.
 5. **Tentativas e custo por tarefa**: quantas vezes rodou e quanto gastou, onde o motor informar.
@@ -1793,6 +1794,70 @@ Não feito nem visto:
 - um bot revisor do passo 4, escrevendo na mesma tarefa, teria o `seq` de outro bot: a ordem das mensagens da tarefa vai pedir uma coluna própria.
 
 O trabalho está no branch `esteira-ambiente-e-tarefas`, em cima de `5266cec`, o commit do passo 1.
+
+## Etapa 8, passo 3: resultado do quadro no desktop (2026-12-02)
+
+O desktop ganhou o quadro de tarefas. O servidor não mudou, e o celular não tem quadro: é a segunda parte do passo 3, com desenho próprio.
+
+O que entrou:
+
+- **Navegação**: a seção "Ambientes" da lateral, entre a lista de bots e o rodapé. Clicar num ambiente troca a conversa pelo quadro; clicar num bot volta à conversa. A janela continua 980x680.
+- **Quadro**: Backlog, Pronta, Rodando, Falhou e Concluída, e "Revisão" só com tarefa. Mover é por botão, sem arrastar: Backlog "Pôr na fila", Pronta "Tirar da fila", Rodando "Parar", Falhou "Mandar de novo" e Concluída "Arquivar". As outras ações ficam na tarefa aberta. Todas passam por `agir_na_tarefa`, que recusa a ação fora da lista da coluna e o segundo pedido da mesma tarefa.
+- **Formulários**: de ambiente (criar, renomear, apagar o vazio) e de tarefa (título, descrição, bot, template e prioridade). A edição manda só o que mudou, e o bot fica travado depois da primeira tentativa.
+- **Tarefa aberta**: os dados, o histórico (as passagens), a conversa só de leitura, com mensagens anteriores e botão de descer, e uma rolagem própria. A rolagem foi extraída da conversa do bot num tipo, `Leitura`, sem mudar o comportamento dela.
+- **Arquivadas**: uma lista à parte, buscada a cada abertura e só de leitura.
+- **Templates**: a tela pelo cabeçalho do quadro, com a lista e o formulário de criar, editar (só o que mudou) e apagar; o 409 `template_em_uso` vira frase. Abrir outra coisa fecha a tela.
+- **Aprovação**: o pedido de uma tarefa só tem botões na tarefa aberta, intercalado na conversa dela. Na conversa do bot o cartão não é desenhado, e entra a linha com "Abrir a tarefa". O clique no aviso do sistema leva à tarefa, e busca a tarefa que o app não conhece; se a busca falha, vai à conversa do bot. A lateral diz "aguardando aprovação" no bot e no ambiente.
+- **Estado sem GPUI**, em `crates/cliente`: `lista_viva.rs`, `quadro.rs` e `formulario_tarefa.rs`, mais `aplicar_da_tarefa`, em `conversa.rs`, e `da_tarefa`, `da_conversa_do_bot` e `pendente_em_tarefa_do_bot`, em `aprovacoes.rs`. O `api.rs` ganhou 20 métodos, com o id conferido antes de entrar no caminho (`caminho_com_id`, erro `IdInvalido`).
+- **Regras de corrida** (R1 a R6): o evento do fluxo sempre vale, menos o de `tentativas` menor que o guardado; a resposta de um pedido do app só vale se a revisão daquele item é a de antes do pedido; a foto só troca tudo se a revisão geral não mudou, senão só acrescenta o desconhecido e a busca é refeita; um pedido por tarefa de cada vez; `esteira_mudou` sempre vale; a resposta que depende de onde a pessoa está é presa à abertura. A foto é buscada ao entrar na sessão e a cada `Ressincronizar`.
+- **Servidor anterior ao quadro**, sem `/v1/ambientes`: a lateral mostra uma frase e não busca de novo (`Foto::ServidorAnterior`).
+- **Tabela compartilhada nova**: `packages/core/casos/tarefa-entrada.json`, testada no `core` (`tarefa-entrada.test.ts`) e no lado em Rust (`formulario_tarefa.rs`), como a do bot.
+- **Defeito antigo consertado de passagem**: Tab na tela "Motores", sem campo de chave, derrubava o app, porque o percurso do Tab vinha vazio (`andar_entre_campos`). Ganhou retorno cedo e teste.
+- **Dois testes mudaram de afirmação por decisão do desenho**: o de janela `o_pedido_de_uma_tarefa_fica_fora_da_conversa_do_bot_que_leva_a_tarefa_e_o_parar_do_bot_para_a_tarefa` e o de contrato `turno_de_tarefa_visto_da_conversa_do_bot`. Os dois afirmavam o cartão da tarefa na conversa do bot.
+
+Decisões que o titular pode rever (detalhe em `docs/decisoes.md`):
+
+1. O quadro abre pela lateral, abaixo dos bots, e não é a tela inicial do app.
+2. Mover tarefa é por botão; não há arrastar.
+3. O pedido de aprovação de uma tarefa só se decide na tarefa aberta; a conversa do bot tem um atalho.
+4. A coluna "Revisão" fica escondida enquanto vazia.
+5. As arquivadas saem das colunas e vão para uma lista à parte, só de leitura.
+6. Apagar ambiente não pede confirmação, porque só o vazio se apaga.
+7. A tela de templates entrou neste passo, pelo cabeçalho do quadro.
+8. O aviso do sistema não leva o título da tarefa.
+9. A janela continua 980x680, com as colunas estreitas.
+10. O cartão não mostra "Normal" nem "tentativa 1", e o histórico não tem hora.
+
+Divergências do desenho para o código:
+
+- O contador de abertura da tarefa (`aberturas_de_tarefa`) mora na sessão, e não em `QuadroAberto`.
+- A lista de arquivadas é uma camada por cima da tarefa aberta, e não uma tela que a substitui.
+- O painel da tarefa tem uma rolagem só.
+- Abrir outra coisa fecha a tela de templates.
+
+| Verificação | Resultado |
+|---|---|
+| Os botões novos com teste que clica | Passa por teste. Os testes de `janela/quadro.rs` clicam nos botões do quadro, dos formulários, da tarefa aberta, das arquivadas e dos templates, contra o servidor de verdade com o motor simulado e contra servidores de mentira. A lista, com o teste de cada fluxo, está em `docs/fluxos.md` (F7 e F8 do desktop). |
+| O estado e as regras de corrida | Passa por teste. `lista_viva.rs`, `quadro.rs` e `formulario_tarefa.rs`, sem GPUI, e `tests/contrato.rs`, contra o servidor de verdade (`resposta_de_mover_contra_evento_mais_novo`, `resposta_de_mover_antes_dos_eventos_do_proprio_pedido` e `foto_atrasada_so_acrescenta`). |
+| A prova visual no Windows | Rodou inteira, numa execução só, com `scripts/desktop-prova-visual.ps1`: 23 capturas novas, de 30 a 52, nos temas escuro e claro. Mostram a seção de ambientes e o formulário de ambiente, o quadro vazio, o formulário de tarefa, as cinco colunas com cartões, o selo "espera aprovação", a conversa do bot com "Abrir a tarefa", a tarefa aberta com o pedido, o foco no "Aprovar" pelo Tab e a aprovação pelo Espaço, arquivar, a lista de arquivadas e a arquivada aberta, e a tela e o formulário de templates. Cada passo novo confere o estado pelo servidor antes da captura. A captura achou um defeito de desenho, que foi consertado: o título do cartão era cortado sem reticências. |
+| Quebras de propósito | Uma em cada fatia, com o teste que pegou cada uma. As que ninguém pegou na primeira rodada ganharam afirmação nova. Três ficaram sem prova: um botão apagado do cartão que continuasse clicável (a ação é recusada de novo em `agir_na_tarefa`; só a aparência não se prova), uma condição de foco em `mostrar_tarefa` que nenhuma quebra distingue, e o atraso real de uma resposta pela rede na tela de templates (o tratamento da resposta é chamado direto no teste). |
+
+Provas finais do passo 3, em 02/12, no Windows, nesta árvore:
+
+- Desktop: `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` limpos; `cargo test --workspace` com 293 (cliente), 17 (atualização), 19 (contrato, contra o servidor de verdade), 13 (fluxo) e 218 (janela) testes, todos passaram.
+- Suíte do pnpm e `pnpm verificar`: `pnpm lint` e `pnpm typecheck` limpos; `pnpm test` com 207 (core), 1166 (celular) e 827 (servidor) testes, todos passaram; `pnpm verificar` com 44 de 44 verificações, com o motor simulado.
+- Um teste do atualizador que ninguém tocou, `pacote_alterado_no_disco_depois_de_conferido_nao_e_instalado`, falhou em 2 de umas 35 rodadas seguidas, com a máquina carregada, e passou nas demais.
+
+Não feito nem visto:
+
+- o quadro no celular: não existe ainda, e é a segunda parte do passo 3, com desenho próprio;
+- o macOS: os mesmos passos estão em `scripts/macos/prova-visual.sh`, com as coordenadas medidas no Windows, e nunca rodaram; a fonte do Mac pode deslocar os cliques nos cartões. Só a CI roda, depois de um push;
+- nenhuma tarefa rodou com motor de verdade, e nada foi visto num app instalado; nenhum teste reinicia o servidor: a volta depois do reinício, com a fila parada e o "Retomar", só tem teste com servidor de mentira;
+- a prova visual não clica em "Pôr na fila", "Tirar da fila", "Mandar de novo" nem "Negar" na tarefa, em renomear e apagar ambiente, em editar tarefa, em editar e apagar template, nem em "Retomar"; não mostra os avisos de erro, a coluna "Revisão", o aviso do sistema de um pedido de tarefa nem nomes muito longos de bot e de ambiente;
+- os botões do quadro (colunas, cabeçalho, listas) não entram no percurso do Tab e não têm papel nem rótulo para leitor de tela; só os botões do cartão de aprovação e os campos dos formulários têm teclado;
+- ficou fora do passo, por decisão: arrastar cartões, escrever à tarefa, desarquivar, apagar tarefa, rascunho do formulário de tarefa, hora no histórico e paginação das arquivadas.
+
+O que falta do passo 3 é o celular: o quadro numa tela estreita, com os mesmos casos do desktop em `contrato-app.test.ts` e o mesmo cuidado com a corrida das respostas. O trabalho está no branch `esteira-quadro`, em cima de `0b99fb7`, o commit do passo 2.
 
 ## Riscos
 
