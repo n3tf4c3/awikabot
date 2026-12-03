@@ -63,7 +63,7 @@ $falhas = New-Object System.Collections.ArrayList
 $casos = 0
 function Anotar-Caso([string]$nome, [string[]]$motivos) {
     $script:casos++
-    if ($motivos.Count -eq 0) { "PASSOU  $nome" } else { "FALHOU  ${nome}: $($motivos -join '; ')"; [void]$falhas.Add($nome) }
+    if ($motivos.Count -eq 0) { "PASSOU  $nome" } else { "FALHOU  ${nome}: $($motivos -join '; ')"; [void]$falhas.Add("$nome ($($motivos -join '; '))") }
 }
 # Os passos têm de sair aprovados e reprovados nesta ordem (1 e 0), e o detalhe de um reprovado, trazer o trecho.
 function Esperar-Passos([string]$nome, $passos, [string]$padrao, [string]$trecho = '') {
@@ -433,5 +433,5 @@ try {
     Remove-Item -LiteralPath $area -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
 }
 
-if ($falhas.Count -gt 0) { throw "teste da conferencia da atualizacao: $($falhas.Count) de $casos casos falharam" }
+if ($falhas.Count -gt 0) { throw "teste da conferencia da atualizacao: $($falhas.Count) de $casos casos falharam: $($falhas -join '; ')" }
 "teste da conferencia da atualizacao: $casos de $casos casos passaram"
