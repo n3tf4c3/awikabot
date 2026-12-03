@@ -1069,6 +1069,22 @@ A 0.1.9 leva a quem já instalou a escolha da cor do bot (PR 108): a linha "Cor"
 
 Segue o roteiro: o PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular.
 
+### Release 0.1.9: resultado (2026-12-03)
+
+Em 03/12 saiu a versão 0.1.9, de `e580f13` (merge do PR 109). O roteiro de release rodou inteiro pela décima vez. O gate de `dd030a9` valeu para `e580f13`: até ele entraram só os documentos da preparação, sem código do app.
+
+| Verificação | Resultado |
+|---|---|
+| Conferências do candidato, em `e580f13` | 14 de 14 passos, sem mudança pendente, na primeira rodada. A sessão do certificado só foi pedida depois delas, para não cair na espera. |
+| Pacote assinado e conferência dos artefatos | Executável e instalador assinados com o mesmo certificado da 0.1.8, com o Inno Setup 6.7.3, de primeira. Os artefatos foram conferidos. |
+| Sandbox, pacote assinado, partindo da 0.1.8 publicada, sem rede | 43 de 43 passos, com o Smart App Control ligado, de primeira. |
+| Sandbox, pacote assinado, partindo da 0.1.8 publicada, com rede e marca de download | 43 de 43 passos, com o Smart App Control ligado, na quinta tentativa. A primeira foi recusada porque o Sandbox da rodada sem rede ainda fechava. As três seguintes estouraram o prazo de 20 minutos: numa, a instalação terminou e o roteiro parou ao abrir o app; noutra, nada chegou à pasta de saída; na terceira, observada de fora, as capturas deste computador mostravam a tela bloqueada. A quarta andou devagar e o prazo acabou antes da parte que parte da 0.1.8. A quinta, com a tela desbloqueada do começo ao fim e prazo de 45 minutos, passou em quatro minutos. |
+| Rascunho no GitHub | Criado com os três arquivos, baixado de volta e comparado com os conferidos. As notas levam, antes do modelo, um texto sobre a escolha da cor e o servidor que a guarda. |
+| Publicação | Feita pelo titular em 03/12. Lido no GitHub depois: o release é público e o mais recente, a etiqueta `desktop-v0.1.9` aponta para `e580f13`, e o `publicado.json` foi gravado. |
+| Atualização vista num app instalado, com `-Clicar` | 6 de 6 passos, sem ninguém na frente, da 0.1.8 para a 0.1.9, em cerca de seis segundos do aviso ao app reaberto. As três capturas saíram. O app novo apagou o pacote baixado. |
+
+Não coberto, desta versão: uma cor marcada no formulário e um bot com a cor escolhida na lateral, num app instalado ou na prova visual; a causa da quarta tentativa, que andou devagar sem que a tela fosse observada.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
