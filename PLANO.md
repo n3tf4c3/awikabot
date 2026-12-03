@@ -1056,6 +1056,19 @@ Em 03/12 saiu a versão 0.1.8, de `34c0b20` (merge do PR 106). O roteiro de rele
 
 Não coberto, desta versão: a barra recolhida e a animação da resposta num app instalado (a prova visual viu a barra recolhida e aberta de novo no build de desenvolvimento, e o QA só passa pela tela de pareamento e pela conversa); o caso do teste de publicação que reprovou duas vezes em `4e79ba0`.
 
+### Release 0.1.9: preparação (2026-12-03)
+
+A 0.1.9 leva a quem já instalou a escolha da cor do bot (PR 108): a linha "Cor" do formulário, com "Automática" e os seis fantasminhas. O servidor que grava a cor já roda no Pi desde 03/12, na `3372ba7`, com o banco no esquema 6.
+
+- **Versão 0.1.9** declarada, para o QA partir da 0.1.8 publicada.
+
+| Verificação | Resultado |
+|---|---|
+| Sandbox, pacote 0.1.9 sem assinatura, partindo da 0.1.8 publicada, sem rede | 44 de 44 passos, na primeira rodada. Os cliques no campo de mensagem e no "Desparear" caíram onde caíam: a linha nova só fica no formulário de bot. |
+| Gate de segurança sobre `dd030a9`, com o código de `3372ba7` (`relatorios/seguranca-2026-12-03-124914.md`) | Aprovado: 30 PASS, 0 PARCIAL, 0 FALHA e 22 N-A, sem observação nova. Olhou a cor do bot de ponta a ponta: a entrada e a edição só aceitam os seis nomes, as duas rotas validam pelo esquema antes de gravar, a gravação vai por parâmetro, a migração só acrescenta uma linha no fim da lista, e a cor não chega ao motor, ao juiz, ao gancho, ao aviso push nem a log. Deixou duas notas menores: a coluna `cor` não tem `CHECK`, e um banco mexido à mão com uma cor fora do formato faria o celular recusar a lista de bots, como já valia para o nome; no contrato em Rust a cor da resposta é texto livre, o que não pesa porque o desktop só a compara com os nomes conhecidos. |
+
+Segue o roteiro: o PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
