@@ -4,8 +4,8 @@
 # receber o aviso do sistema com a janela minimizada, levar o teclado aos botões do cartão com Tab,
 # carregar as mensagens anteriores de uma conversa longa, ver o botão de descer avisar de mensagem
 # nova sem puxar a leitura para o fim, fechar e reabrir com a sessão que estava no cofre do
-# sistema, no tema claro, e desparear com o servidor fora do ar, que deixa um aviso na tela de
-# pareamento até o "Tentar de novo" depois de o servidor voltar.
+# sistema, no tema claro, recolher e abrir a barra dos bots, e desparear com o servidor fora do
+# ar, que deixa um aviso na tela de pareamento até o "Tentar de novo" depois de o servidor voltar.
 #
 #   pnpm server:build
 #   cargo build -p awikabot-desktop      (em apps/desktop)
@@ -192,6 +192,8 @@ $carregarAnteriores = @(610, 88) # no alto da conversa, rolada até o começo
 $descer = @(884, 594)        # no canto de baixo da conversa, acima do campo de mensagem
 $parar = @(938, 653)         # à direita do campo de mensagem, no lugar do "Enviar"
 $desparear = @(119, 653)     # no pé da lateral
+$recolherBarra = @(212, 615) # à direita do estado da conexão, acima do "Desparear"
+$abrirBarra = @(28, 615)     # na barra recolhida, acima do ícone de desparear
 $tentarDesparear = @(356, 274) # abaixo do aviso do despareamento sem servidor, que ocupa três linhas
 
 try {
@@ -324,6 +326,13 @@ try {
     Capturar '14-formulario-no-tema-claro.png'
     Tecla 0x1B                 # Esc fecha o formulário
     Start-Sleep -Milliseconds 500
+    # A barra recolhe para os fantasminhas e abre de novo, com o "Desparear" no lugar de sempre.
+    Clicar $recolherBarra[0] $recolherBarra[1]
+    Start-Sleep -Milliseconds 800
+    Capturar '14b-barra-recolhida.png'
+    Clicar $abrirBarra[0] $abrirBarra[1]
+    Start-Sleep -Milliseconds 800
+    Capturar '14c-barra-aberta-de-novo.png'
 
     # --- Desparear com o servidor fora do ar: a tela diz que o acesso pode continuar -----
     "aparelhos ativos no servidor antes de desparear: $(AparelhosAtivos)"

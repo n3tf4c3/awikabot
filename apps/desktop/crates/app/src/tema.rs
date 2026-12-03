@@ -32,7 +32,16 @@ struct Paleta {
     estado_ok: u32,
     estado_de_aviso: u32,
     estado_de_erro: u32,
+    /// O corpo do fantasminha de cada bot, na ordem de `awikabot_cliente::cor_do_bot`: menta,
+    /// coral, âmbar, lavanda, céu e rosa.
+    bots: [u32; CORES_DE_BOT],
 }
+
+const CORES_DE_BOT: usize = awikabot_cliente::cor_do_bot::CORES;
+
+/// Os olhos do fantasminha e do orquestrador: iguais nos dois temas, como num desenho.
+const OLHO: u32 = 0xFFFFFF;
+const PUPILA: u32 = 0x15171C;
 
 const ESCURA: Paleta = Paleta {
     fundo: 0x1E1E1E,
@@ -52,6 +61,7 @@ const ESCURA: Paleta = Paleta {
     estado_ok: 0x69C27E,
     estado_de_aviso: 0xE9B452,
     estado_de_erro: 0xF47B74,
+    bots: [0x4FD1A5, 0xFF8A7A, 0xF5C044, 0xB59CFF, 0x5CC0FF, 0xFF7AC0],
 };
 
 const CLARA: Paleta = Paleta {
@@ -72,6 +82,7 @@ const CLARA: Paleta = Paleta {
     estado_ok: 0x2F7D32,
     estado_de_aviso: 0x8A6A00,
     estado_de_erro: 0xC5352C,
+    bots: [0x13896A, 0xD9472F, 0x9A6A00, 0x7454E8, 0x1A7FD1, 0xD23C86],
 };
 
 /// O tema em uso. Vale para o processo inteiro: o app tem uma janela só.
@@ -191,6 +202,19 @@ pub fn estado_de_erro() -> Rgba {
     rgb(paleta().estado_de_erro)
 }
 
+/// O corpo do fantasminha do bot. `indice` vem de `awikabot_cliente::cor_do_bot`.
+pub fn cor_de_bot(indice: usize) -> Rgba {
+    rgb(paleta().bots[indice % CORES_DE_BOT])
+}
+
+pub fn olho() -> Rgba {
+    rgb(OLHO)
+}
+
+pub fn pupila() -> Rgba {
+    rgb(PUPILA)
+}
+
 /// Texto da interface, em pixels.
 pub const TAMANHO_DO_TEXTO: f32 = 13.0;
 /// Rótulos pequenos e a linha de estado.
@@ -247,6 +271,34 @@ mod testes {
             }
             // O cursor e a borda de foco só precisam se destacar do campo.
             assert!(contraste(paleta.destaque, paleta.elevado) >= 3.0, "tema {nome}: destaque sobre o campo");
+        }
+    }
+
+    #[test]
+    fn os_fantasminhas_se_destacam_de_onde_aparecem_e_os_olhos_do_corpo() {
+        for (nome, paleta) in [("escuro", &ESCURA), ("claro", &CLARA)] {
+            let fundos = [
+                ("fundo", paleta.fundo),
+                ("painel", paleta.painel),
+                ("linha selecionada", paleta.selecionado),
+                ("linha sob o mouse", paleta.sob_o_mouse),
+            ];
+            for (indice, corpo) in paleta.bots.iter().copied().enumerate() {
+                // Um desenho, não texto: o mínimo é o de um ícone, 3:1.
+                for (do_fundo, fundo) in fundos {
+                    let medido = contraste(corpo, fundo);
+                    assert!(medido >= 3.0, "tema {nome}: cor de bot {indice} sobre {do_fundo} tem contraste {medido:.2}");
+                }
+                // A pupila se vê sobre o branco do olho; o olho se vê sobre o corpo.
+                assert!(contraste(OLHO, corpo) >= 1.4, "tema {nome}: olho sobre a cor de bot {indice}");
+            }
+            assert!(contraste(PUPILA, OLHO) >= 4.5, "tema {nome}: pupila sobre o olho");
+            let mut unicas = paleta.bots.to_vec();
+            unicas.sort_unstable();
+            unicas.dedup();
+            assert_eq!(unicas.len(), CORES_DE_BOT, "tema {nome}: duas cores de bot iguais");
+            // Nenhum bot usa o azul do orquestrador, que é o destaque.
+            assert!(!paleta.bots.contains(&paleta.destaque), "tema {nome}: um bot com a cor do orquestrador");
         }
     }
 
