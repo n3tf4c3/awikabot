@@ -92,8 +92,10 @@ function Esperar([string]$nome, $resultado, [bool]$aprova, [string]$trecho, [str
     if ($motivos.Count -eq 0) { "PASSOU  $nome" }
     else {
         "FALHOU  ${nome}: $($motivos -join '; ')"
-        ($resultado.Saida -split "`n" | Select-Object -Last 12) | ForEach-Object { "          $_" }
-        [void]$falhas.Add($nome)
+        $fimDaSaida = @($resultado.Saida -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Last 12)
+        $fimDaSaida | ForEach-Object { "          $_" }
+        # A conferência do candidato só mostra a mensagem do erro: o motivo e o fim da saída vão nela.
+        [void]$falhas.Add("${nome} ($($motivos -join '; '); fim da saida: $(($fimDaSaida | Select-Object -Last 3) -join ' | '))")
     }
 }
 # Um defeito plantado num candidato bom: o publicar tem de recusar por ele, sem criar rascunho.
@@ -259,10 +261,10 @@ try {
     Invoke-Programa 'git' ($autor + @('commit', '--quiet', '-m', 'um')) $repo | Out-Null
     function Recusa-Da-Origem([string]$nome, [string]$trecho, [scriptblock]$acao) {
         $script:casos++
-        try { & $acao; "FALHOU  ${nome}: nao recusou"; [void]$falhas.Add($nome) }
+        try { & $acao; "FALHOU  ${nome}: nao recusou"; [void]$falhas.Add("$nome (nao recusou)") }
         catch {
             if ("$_".Contains($trecho)) { "PASSOU  $nome" }
-            else { "FALHOU  ${nome}: recusou por outro motivo: $_"; [void]$falhas.Add($nome) }
+            else { "FALHOU  ${nome}: recusou por outro motivo: $_"; [void]$falhas.Add("$nome (recusou por outro motivo: $_)") }
         }
     }
     $raizVerdadeira = $script:RaizDoRepositorio
@@ -287,5 +289,5 @@ try {
     Remove-Item -LiteralPath $area -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
 }
 
-if ($falhas.Count -gt 0) { throw "teste da publicacao: $($falhas.Count) de $casos casos falharam" }
+if ($falhas.Count -gt 0) { throw "teste da publicacao: $($falhas.Count) de $casos casos falharam: $($falhas -join '; ')" }
 "teste da publicacao: $casos de $casos casos passaram"
