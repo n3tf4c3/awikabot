@@ -47,6 +47,7 @@ Status: `ABERTO`, `PARCIAL`, `RESOLVIDO`, `ACEITO`, `ADIADO`, `FALSO POSITIVO (j
 | 2026-11-30 | Resolução das observações 23 a 25, registradas como achados 65 a 67 (PR 89); gate reemitido e aprovado, com a observação 26 | `3567d6e` | `relatorios/seguranca-2026-11-30-114905.md` |
 | 2026-11-30 | Resolução da observação 26, registrada como achado 68 (PR 90); gate reemitido e aprovado, sem observação nova | `875ff9f` | `relatorios/seguranca-2026-11-30-123449.md` |
 | 2026-11-30 | Verificação de segurança (estática), antes do release 0.1.7 do desktop, com o arquivo de rascunhos no disco: aprovada como gate, sem achado nem observação nova | `277178b` | `relatorios/seguranca-2026-11-30-174321.md` |
+| 2026-12-03 | Verificação de segurança (estática), antes do release 0.1.8 do desktop, com o código do macOS, a CI nova e o backup diário: aprovada como gate, sem achado nem observação nova | `8b78346` | `relatorios/seguranca-2026-12-03-025500.md` |
 
 ## Achados
 

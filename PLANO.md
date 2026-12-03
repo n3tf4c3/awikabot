@@ -1028,6 +1028,19 @@ O pé da janela fica cinco pontos abaixo da tela da CI, sem cobrir nada que a pr
 - A máquina da CI pode não desenhar nem capturar. Nesse caso, a parte visual espera um Mac.
 - Cada rodada da CI precisa de um envio ao GitHub, que pede a autorização do titular.
 
+### Release 0.1.8: preparação (2026-12-03)
+
+A 0.1.8 leva a quem já instalou o redesenho do PR 104: os bots como fantasminhas coloridos, o servidor como o orquestrador, a resposta em andamento com o trem e a barra dos bots que recolhe. Entra junto o código do macOS dos PRs 95 a 99, que no Windows não muda nada.
+
+- **Versão 0.1.8** declarada, para o QA partir da 0.1.7 publicada.
+
+| Verificação | Resultado |
+|---|---|
+| Sandbox, pacote 0.1.8 sem assinatura, partindo da 0.1.7 publicada, sem rede | 44 de 44 passos, na primeira rodada. Os cliques no campo de mensagem e no "Desparear" caíram onde caíam: o redesenho não mexeu nesses lugares. Na captura do rascunho de volta, o app instalado já mostra o orquestrador, o fantasminha do bot e o botão de recolher a barra. |
+| Gate de segurança sobre `8b78346` (`relatorios/seguranca-2026-12-03-025500.md`) | Aprovado: 30 PASS, 0 PARCIAL, 0 FALHA e 22 N-A, sem observação nova. Olhou o atualizador nos dois sistemas, a cifra dos rascunhos do macOS, a CI nova do macOS, as dependências novas, só do macOS, e o backup diário. O H3 deixou de ser N-A: a tarefa da cópia rodou em 02/12 com resultado 0, e o cron do Pi vem do relato de 01/12. Deixou três notas menores: a chave do tamanho errado trocada nas Chaves, o intervalo entre conferir e montar a imagem no macOS, e o nome do Mac como nome sugerido do aparelho. |
+
+Segue o roteiro: o PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
