@@ -78,6 +78,7 @@ mod testes {
             modelo: None,
             motor: "claude-code".into(),
             esforco: None,
+            cor: None,
             criado_em: 1,
             atualizado_em: 1,
             turno_ativo: false,

@@ -74,6 +74,11 @@ const MIGRACOES: string[] = [
   `
   ALTER TABLE dispositivos ADD COLUMN aviso_endereco TEXT;
   `,
+  // A cor que a pessoa escolheu para o bot. Sem escolha, ou bot de antes, é a automática, que o
+  // app tira do id do bot.
+  `
+  ALTER TABLE bots ADD COLUMN cor TEXT;
+  `,
 ];
 
 /** A versão do esquema que este servidor grava: o `user_version` depois de todas as migrações. */

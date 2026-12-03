@@ -113,13 +113,16 @@ describe('cliente do app contra o servidor', () => {
       modelo: motor.modelos[0]!.id,
       motor: motor.id,
       esforco: motor.esforcos[0]!.id,
+      // O celular não escolhe a cor; o bot vem com uma, como se o desktop o tivesse criado.
+      cor: 'lavanda',
     });
     expect(bot).toMatchObject({ motor: 'claude-code', modelo: 'fable', esforco: 'low' });
     // O Codex, pronto, entra na lista de motores do formulário, com os modelos e esforços dele.
     expect(motoresParaCriar(catalogo).map((opcao) => opcao.valor)).toEqual(['claude-code', 'codex']);
     expect(opcoesDeModelo(catalogo, 'codex').map((opcao) => opcao.valor)).toEqual(['', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna']);
     const editado = await api.editarBot(bot.id, { nome: 'Scout 2', modelo: null, esforco: null });
-    expect(editado).toMatchObject({ id: bot.id, nome: 'Scout 2', instrucoes: 'Seja breve.', motor: 'claude-code', modelo: null, esforco: null });
+    // A edição do celular não manda a cor, e ela continua a do bot.
+    expect(editado).toMatchObject({ id: bot.id, nome: 'Scout 2', instrucoes: 'Seja breve.', motor: 'claude-code', modelo: null, esforco: null, cor: 'lavanda' });
     expect((await api.listarBots()).bots.map((b) => b.nome)).toEqual(['Scout 2']);
     await esperar(() => doTipo('bot_salvo').length === 2);
   });

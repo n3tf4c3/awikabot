@@ -9,6 +9,7 @@ interface LinhaBot {
   modelo: string | null;
   motor: string;
   esforco: string | null;
+  cor: string | null;
   sessao_motor: string | null;
   criado_em: number;
   atualizado_em: number;
@@ -23,12 +24,14 @@ export interface BotInterno {
   /** Escolhido na criação e nunca mais mudado: a sessão que guarda a conversa é desse motor. */
   motor: string;
   esforco: string | null;
+  /** `null` é a cor automática, que o app tira do id do bot. */
+  cor: string | null;
   sessaoMotor: string | null;
   criadoEm: number;
   atualizadoEm: number;
 }
 
-const COLUNAS = 'id, nome, instrucoes, modelo, motor, esforco, sessao_motor, criado_em, atualizado_em';
+const COLUNAS = 'id, nome, instrucoes, modelo, motor, esforco, cor, sessao_motor, criado_em, atualizado_em';
 
 function deLinha(linha: LinhaBot): BotInterno {
   return {
@@ -38,6 +41,7 @@ function deLinha(linha: LinhaBot): BotInterno {
     modelo: linha.modelo,
     motor: linha.motor,
     esforco: linha.esforco,
+    cor: linha.cor,
     sessaoMotor: linha.sessao_motor,
     criadoEm: linha.criado_em,
     atualizadoEm: linha.atualizado_em,
@@ -52,6 +56,7 @@ export function paraContrato(bot: BotInterno, turnoAtivo: boolean): Bot {
     modelo: bot.modelo,
     motor: bot.motor,
     esforco: bot.esforco,
+    cor: bot.cor,
     criadoEm: bot.criadoEm,
     atualizadoEm: bot.atualizadoEm,
     turnoAtivo,
@@ -68,8 +73,9 @@ export function obterBot(banco: Banco, id: string): BotInterno | null {
   return linha ? deLinha(linha) : null;
 }
 
-/** Sem motor nem esforço, como o esquema: o motor padrão e o esforço padrão. */
-export type NovoBot = Omit<BotEntrada, 'motor' | 'esforco'> & Partial<Pick<BotEntrada, 'motor' | 'esforco'>>;
+/** Sem motor, esforço nem cor, como o esquema: o motor padrão, o esforço padrão e a cor automática. */
+export type NovoBot = Omit<BotEntrada, 'motor' | 'esforco' | 'cor'> &
+  Partial<Pick<BotEntrada, 'motor' | 'esforco' | 'cor'>>;
 
 /** Quem chama confere antes que o motor e o esforço estão no catálogo. */
 export function criarBot(banco: Banco, entrada: NovoBot, agora = Date.now()): BotInterno {
@@ -80,15 +86,16 @@ export function criarBot(banco: Banco, entrada: NovoBot, agora = Date.now()): Bo
     modelo: entrada.modelo,
     motor: entrada.motor ?? MOTOR_PADRAO,
     esforco: entrada.esforco ?? null,
+    cor: entrada.cor ?? null,
     sessaoMotor: null,
     criadoEm: agora,
     atualizadoEm: agora,
   };
   banco
     .prepare(
-      'INSERT INTO bots (id, nome, instrucoes, modelo, motor, esforco, criado_em, atualizado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO bots (id, nome, instrucoes, modelo, motor, esforco, cor, criado_em, atualizado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
-    .run(bot.id, bot.nome, bot.instrucoes, bot.modelo, bot.motor, bot.esforco, agora, agora);
+    .run(bot.id, bot.nome, bot.instrucoes, bot.modelo, bot.motor, bot.esforco, bot.cor, agora, agora);
   return bot;
 }
 
@@ -97,12 +104,13 @@ export function editarBot(banco: Banco, id: string, edicao: BotEdicao, agora = D
   const atual = obterBot(banco, id);
   if (!atual) return null;
   banco
-    .prepare('UPDATE bots SET nome = ?, instrucoes = ?, modelo = ?, esforco = ?, atualizado_em = ? WHERE id = ?')
+    .prepare('UPDATE bots SET nome = ?, instrucoes = ?, modelo = ?, esforco = ?, cor = ?, atualizado_em = ? WHERE id = ?')
     .run(
       edicao.nome ?? atual.nome,
       edicao.instrucoes ?? atual.instrucoes,
       edicao.modelo === undefined ? atual.modelo : edicao.modelo,
       edicao.esforco === undefined ? atual.esforco : edicao.esforco,
+      edicao.cor === undefined ? atual.cor : edicao.cor,
       agora,
       id,
     );

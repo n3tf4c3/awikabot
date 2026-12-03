@@ -10,6 +10,7 @@ const bot: Bot = {
   modelo: 'modelo-x',
   motor: 'claude-code',
   esforco: 'high',
+  cor: null,
   criadoEm: 1,
   atualizadoEm: 2,
   turnoAtivo: false,

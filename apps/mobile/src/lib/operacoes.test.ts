@@ -8,7 +8,7 @@ import { criarOperacoes } from './operacoes';
 const BOT = 'bot0000000000001';
 
 function bot(extra: Partial<Bot> = {}): Bot {
-  return { id: BOT, nome: 'Ajudante', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null, criadoEm: 1, atualizadoEm: 1, turnoAtivo: false, ...extra };
+  return { id: BOT, nome: 'Ajudante', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null, cor: null, criadoEm: 1, atualizadoEm: 1, turnoAtivo: false, ...extra };
 }
 
 function msg(seq: number, estado: Mensagem['estado'] = 'completa'): Mensagem {

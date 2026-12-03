@@ -329,7 +329,7 @@ describe('bots (F2)', () => {
   it('não expõe a sessão do motor', async () => {
     const criado = await ambiente.pedir('/v1/bots', { token, corpo: { nome: 'Scout' } });
     expect(Object.keys((await criado.json()) as object).sort()).toEqual(
-      ['atualizadoEm', 'criadoEm', 'esforco', 'id', 'instrucoes', 'modelo', 'motor', 'nome', 'turnoAtivo'].sort(),
+      ['atualizadoEm', 'cor', 'criadoEm', 'esforco', 'id', 'instrucoes', 'modelo', 'motor', 'nome', 'turnoAtivo'].sort(),
     );
   });
 
@@ -405,6 +405,35 @@ describe('bots (F2)', () => {
     const comMotor = EsquemaBot.parse(await (await editar({ nome: 'Scout 2', motor: 'outro' })).json());
     expect(comMotor).toMatchObject({ nome: 'Scout 2', motor: 'claude-code' });
     expect((await editar({ motor: 'outro' })).status).toBe(400);
+  });
+
+  it('grava a cor escolhida, e a edição sem cor não a apaga', async () => {
+    const semCor = EsquemaBot.parse(await (await ambiente.pedir('/v1/bots', { token, corpo: { nome: 'Scout' } })).json());
+    expect(semCor.cor).toBeNull();
+
+    const criado = await ambiente.pedir('/v1/bots', { token, corpo: { nome: 'Coral', cor: 'coral' } });
+    expect(criado.status).toBe(201);
+    const bot = EsquemaBot.parse(await criado.json());
+    expect(bot.cor).toBe('coral');
+    const editar = (corpo: unknown) => ambiente.pedir(`/v1/bots/${bot.id}`, { token, metodo: 'PATCH', corpo });
+
+    // O celular não tem a escolha da cor: a edição dele não manda o campo, e a cor fica.
+    expect(EsquemaBot.parse(await (await editar({ nome: 'Coral 2' })).json()).cor).toBe('coral');
+    expect(EsquemaBot.parse(await (await editar({ cor: 'ceu' })).json()).cor).toBe('ceu');
+    for (const cor of ['azul', '#ff0000', 'Ceu']) {
+      const recusado = await editar({ cor });
+      expect(recusado.status).toBe(400);
+      expect(await erroDe(recusado)).toBe('dados_invalidos');
+    }
+    expect((await ambiente.pedir('/v1/bots', { token, corpo: { nome: 'Azul', cor: 'azul' } })).status).toBe(400);
+    expect(EsquemaBot.parse(await (await editar({ cor: null })).json()).cor).toBeNull();
+
+    const lista = EsquemaListaBots.parse(await (await ambiente.pedir('/v1/bots', { token })).json());
+    // Os dois nascem no mesmo milissegundo, e a ordem entre eles sai do id, que é sorteado.
+    expect(lista.bots.map((item) => [item.nome, item.cor]).sort()).toEqual([
+      ['Coral 2', null],
+      ['Scout', null],
+    ]);
   });
 
   it('responde 400 a JSON quebrado e 404 a bot inexistente', async () => {

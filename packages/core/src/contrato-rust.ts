@@ -30,6 +30,7 @@ const RESPOSTAS: Record<string, ZodType> = {
 /** O que o cliente manda, como a pessoa digita: antes de o servidor normalizar. */
 const PEDIDOS: Record<string, ZodType> = {
   PedidoPareamento: core.EsquemaPedidoPareamento,
+  CorDeBot: core.EsquemaCorDeBot,
   BotEntrada: core.EsquemaBotEntrada,
   BotEdicao: core.EsquemaBotEdicao,
   PedidoTurno: core.EsquemaPedidoTurno,
@@ -83,6 +84,10 @@ class Gerador {
   /** O tipo Rust de um campo. Enums de texto ganham um tipo próprio, com o nome do dono e do campo. */
   private tipo(esquema: Json, dono: string, campo: string): string {
     if (typeof esquema.$ref === 'string') return esquema.$ref;
+    // Um tipo com nome, usado num campo opcional, vem embrulhado numa lista de um só.
+    if (Array.isArray(esquema.allOf) && esquema.allOf.length === 1 && ehObjeto(esquema.allOf[0])) {
+      return this.tipo(esquema.allOf[0], dono, campo);
+    }
     const interno = semNulo(esquema);
     if (interno) return `Option<${this.tipo(interno, dono, campo)}>`;
 
@@ -182,9 +187,11 @@ class Gerador {
 
   declarar(esquemas: Record<string, Json>): void {
     for (const [nome, esquema] of Object.entries(esquemas)) {
+      const valores = valoresDeTexto(esquema);
       if (Array.isArray(esquema.oneOf)) this.uniao(nome, esquema.oneOf.filter(ehObjeto));
       else if (esquema.type === 'object') this.estrutura(nome, esquema);
-      else throw new Error(`contrato-rust: ${nome} não é objeto nem união`);
+      else if (valores) this.enumDeTexto(nome, valores);
+      else throw new Error(`contrato-rust: ${nome} não é objeto, união nem lista de textos`);
     }
   }
 
