@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { EsquemaBot, EsquemaCatalogo, MOTOR_PADRAO } from '@awikabot/core';
 import { abrirBanco, VERSAO_DO_ESQUEMA } from './banco';
-import { criarBot, editarBot, listarBots, obterBot, paraContrato } from './bots';
+import { criarBot, editarBot, esquecerSessoesDoMotor, gravarSessaoMotor, listarBots, obterBot, paraContrato } from './bots';
 import { CATALOGO, esforcoValido, MOTOR_ANTIGRAVITY, MOTOR_CODEX, motorDoCatalogo, motorParaCriarBot } from './catalogo';
 import { Barramento } from './eventos';
 import type { Motor, PedidoMotor } from './motor';
@@ -40,6 +40,7 @@ describe('bot criado antes do motor por bot', () => {
       motor: MOTOR_PADRAO,
       esforco: null,
       cor: null,
+      acesso: null,
       sessaoMotor: 'sessao-antiga',
       criadoEm: 10,
       atualizadoEm: 20,
@@ -52,9 +53,11 @@ describe('bot criado antes do motor por bot', () => {
       motor: MOTOR_PADRAO,
       esforco: null,
       cor: null,
+      acesso: null,
       criadoEm: 10,
       atualizadoEm: 20,
       turnoAtivo: false,
+      tarefaAtiva: null,
     });
 
     // O turno dele leva ao motor o que levava antes: o mesmo modelo, a mesma sessão, nenhum esforço.
@@ -84,7 +87,79 @@ describe('motor e esforço gravados', () => {
 
   it('sem motor nem esforço na entrada, grava os padrões', () => {
     const banco = abrirBanco(':memory:');
-    expect(criarBot(banco, { nome: 'Scout', instrucoes: '', modelo: null })).toMatchObject({ motor: MOTOR_PADRAO, esforco: null });
+    expect(criarBot(banco, { nome: 'Scout', instrucoes: '', modelo: null })).toMatchObject({ motor: MOTOR_PADRAO, esforco: null, acesso: null });
+    banco.close();
+  });
+});
+
+describe('acesso gravado no bot', () => {
+  /** As seis migrações publicadas antes do acesso por bot. */
+  const VERSAO_SEM_ACESSO = 6;
+
+  it('o bot de antes fica sem escolha, e o turno dele não leva acesso nenhum ao motor', async () => {
+    const arquivo = path.join(pasta, 'sem-acesso.db');
+    const antigo = abrirBanco(arquivo, VERSAO_SEM_ACESSO);
+    antigo
+      .prepare('INSERT INTO bots (id, nome, instrucoes, modelo, motor, esforco, sessao_motor, criado_em, atualizado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('abcdefgh12345678', 'Antigo', '', null, MOTOR_CODEX, 'high', 'sessao-antiga', 10, 20);
+    antigo.close();
+
+    const banco = abrirBanco(arquivo);
+    const bot = obterBot(banco, 'abcdefgh12345678');
+    expect(bot).toMatchObject({ motor: MOTOR_CODEX, esforco: 'high', acesso: null, sessaoMotor: 'sessao-antiga' });
+    const pedidos: PedidoMotor[] = [];
+    const motor: Motor = (pedido) => {
+      pedidos.push(pedido);
+      return { parar: () => {}, fim: Promise.resolve({ estado: 'completa', texto: 'ok', sessao: pedido.sessao }) };
+    };
+    const turnos = new GestorDeTurnos({ banco, barramento: new Barramento(), motor, limite: 1, pastaDosBots: pasta });
+    expect(turnos.iniciar(bot!, 'oi').ok).toBe(true);
+    expect(pedidos[0]).toMatchObject({ motor: MOTOR_CODEX, acesso: null, sessao: 'sessao-antiga' });
+    while (turnos.ativo(bot!.id)) await new Promise((ok) => setTimeout(ok, 5));
+    banco.close();
+  });
+
+  it('a criação e a edição gravam o acesso, a edição que não fala dele o mantém, e o turno o leva ao motor', async () => {
+    const banco = abrirBanco(':memory:');
+    const bot = criarBot(banco, { nome: 'Scout', instrucoes: '', modelo: null, acesso: 'chave' });
+    expect(obterBot(banco, bot.id)).toMatchObject({ acesso: 'chave' });
+    expect(editarBot(banco, bot.id, { nome: 'Outro' })).toMatchObject({ acesso: 'chave' });
+    expect(editarBot(banco, bot.id, { acesso: 'assinatura' })).toMatchObject({ nome: 'Outro', acesso: 'assinatura' });
+    expect(EsquemaBot.parse(paraContrato(obterBot(banco, bot.id)!, false)).acesso).toBe('assinatura');
+
+    const pedidos: PedidoMotor[] = [];
+    const motor: Motor = (pedido) => {
+      pedidos.push(pedido);
+      return { parar: () => {}, fim: Promise.resolve({ estado: 'completa', texto: 'ok', sessao: pedido.sessao }) };
+    };
+    const turnos = new GestorDeTurnos({ banco, barramento: new Barramento(), motor, limite: 1, pastaDosBots: pasta });
+    expect(turnos.iniciar(obterBot(banco, bot.id)!, 'oi').ok).toBe(true);
+    expect(pedidos[0]?.acesso).toBe('assinatura');
+    while (turnos.ativo(bot.id)) await new Promise((ok) => setTimeout(ok, 5));
+
+    expect(editarBot(banco, bot.id, { acesso: null })).toMatchObject({ acesso: null });
+    banco.close();
+  });
+
+  it('o banco recusa um acesso que não é a assinatura nem a chave', () => {
+    const banco = abrirBanco(':memory:');
+    const bot = criarBot(banco, { nome: 'Scout', instrucoes: '', modelo: null });
+    expect(() => banco.prepare("UPDATE bots SET acesso = 'gratis' WHERE id = ?").run(bot.id)).toThrow(/CHECK/);
+    banco.close();
+  });
+
+  it('a troca de acesso do motor esquece só a sessão dos bots que o seguem', () => {
+    const banco = abrirBanco(':memory:');
+    const novo = (nome: string, motor: string, acesso?: 'assinatura' | 'chave') => {
+      const bot = criarBot(banco, { nome, instrucoes: '', modelo: null, motor, acesso });
+      gravarSessaoMotor(banco, bot.id, `sessao-de-${nome}`);
+      return bot.id;
+    };
+    const segue = novo('segue', MOTOR_CODEX);
+    const proprio = novo('proprio', MOTOR_CODEX, 'assinatura');
+    const deOutroMotor = novo('claude', MOTOR_PADRAO);
+    expect(esquecerSessoesDoMotor(banco, MOTOR_CODEX)).toBe(1);
+    expect([segue, proprio, deOutroMotor].map((id) => obterBot(banco, id)?.sessaoMotor)).toEqual([null, 'sessao-de-proprio', 'sessao-de-claude']);
     banco.close();
   });
 });

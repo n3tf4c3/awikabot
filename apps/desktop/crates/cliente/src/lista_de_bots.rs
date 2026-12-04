@@ -79,9 +79,11 @@ mod testes {
             motor: "claude-code".into(),
             esforco: None,
             cor: None,
+            acesso: None,
             criado_em: 1,
             atualizado_em: 1,
             turno_ativo: false,
+            tarefa_ativa: None,
         }
     }
 

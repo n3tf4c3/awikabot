@@ -5,12 +5,13 @@
 //! contra a mesma tabela, em `packages/core/casos/bot-entrada.json`: mudar a regra num deles sem
 //! mudar no outro quebra o teste.
 
-use crate::contrato::{Bot, BotEdicao, BotEntrada, CorDeBot, MOTOR_PADRAO, limites};
+use crate::contrato::{Bot, BotEdicao, BotEntrada, CorDeBot, MOTOR_PADRAO, ModoDeAcesso, limites};
 use crate::cor_do_bot::cor_conhecida;
 
 /// O formulário como a pessoa o preenche. O nome, as instruções e o modelo são texto digitado; o
-/// modelo também pode vir da lista do catálogo. O motor, o esforço e a cor vêm de listas. Modelo vazio é
-/// o "Auto" e esforço vazio é o "Padrão": nos dois casos, o padrão do motor. Sem cor, é a automática.
+/// modelo também pode vir da lista do catálogo. O motor, o esforço, a cor e o acesso vêm de listas.
+/// Modelo vazio é o "Auto", esforço vazio é o "Padrão", sem cor é a automática, e acesso vazio é o
+/// "Padrão do motor": o bot roda com o acesso escolhido para o motor dele.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CamposBot {
     pub nome: String,
@@ -19,6 +20,7 @@ pub struct CamposBot {
     pub motor: String,
     pub esforco: String,
     pub cor: Option<CorDeBot>,
+    pub acesso: String,
 }
 
 /// O formulário como abre para criar: tudo vazio, no motor padrão, com a cor automática.
@@ -31,9 +33,14 @@ impl Default for CamposBot {
             motor: MOTOR_PADRAO.to_owned(),
             esforco: String::new(),
             cor: None,
+            acesso: String::new(),
         }
     }
 }
+
+/// A lista de acesso do formulário: o valor do campo e o texto da tela. O valor vazio segue o acesso
+/// do motor.
+pub const OPCOES_DE_ACESSO: [(&str, &str); 3] = [("", "Padrão do motor"), ("assinatura", "Assinatura"), ("chave", "Chave de API")];
 
 /// A frase de cada campo com problema, igual à do app de celular.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,13 +50,14 @@ pub struct ErrosBot {
     pub modelo: Option<String>,
     pub motor: Option<String>,
     pub esforco: Option<String>,
+    pub acesso: Option<String>,
 }
 
 fn mensagem_do_nome() -> String {
     format!("Informe um nome com até {} caracteres.", limites::NOME_BOT)
 }
 
-fn mensagem_das_instrucoes() -> String {
+pub(crate) fn mensagem_das_instrucoes() -> String {
     format!("As instruções têm no máximo {} caracteres.", limites::INSTRUCOES)
 }
 
@@ -66,6 +74,10 @@ fn mensagem_do_motor() -> String {
 
 fn mensagem_do_esforco() -> String {
     "Escolha um esforço da lista.".to_owned()
+}
+
+fn mensagem_do_acesso() -> String {
+    "Escolha um acesso da lista.".to_owned()
 }
 
 /// O que o `trim()` do JavaScript tira das pontas, que é o que o esquema do contrato usa. Não é
@@ -88,13 +100,14 @@ fn espaco_do_javascript(caractere: char) -> bool {
     )
 }
 
-fn aparar(texto: &str) -> &str {
+/// Tira das pontas o que o `trim()` do JavaScript tira, como os esquemas do contrato fazem.
+pub(crate) fn aparar(texto: &str) -> &str {
     texto.trim_matches(espaco_do_javascript)
 }
 
 /// O tamanho como o esquema do contrato conta: em caracteres Unicode (pontos de código). Um emoji
 /// vale um, embora ocupe duas unidades UTF-16 e quatro bytes; uma letra com acento separado vale dois.
-fn tamanho(texto: &str) -> usize {
+pub(crate) fn tamanho(texto: &str) -> usize {
     texto.chars().count()
 }
 
@@ -118,13 +131,31 @@ fn identificador_valido(texto: &str, maximo: usize) -> bool {
 }
 
 /// Até 40 caracteres, como o esquema `IdMotor` do contrato.
-fn motor_valido(motor: &str) -> bool {
+pub(crate) fn motor_valido(motor: &str) -> bool {
     identificador_valido(motor, 40)
 }
 
 /// Até 20 caracteres, como o esquema `Esforco` do contrato.
 fn esforco_valido(esforco: &str) -> bool {
     identificador_valido(esforco, 20)
+}
+
+/// O acesso como o formulário o guarda: o valor da lista, sem aparo. `None` para o que não está nela.
+fn acesso_do_campo(acesso: &str) -> Option<Option<ModoDeAcesso>> {
+    match acesso {
+        "" => Some(None),
+        "assinatura" => Some(Some(ModoDeAcesso::Assinatura)),
+        "chave" => Some(Some(ModoDeAcesso::Chave)),
+        _ => None,
+    }
+}
+
+fn campo_do_acesso(acesso: Option<ModoDeAcesso>) -> &'static str {
+    match acesso {
+        None => "",
+        Some(ModoDeAcesso::Assinatura) => "assinatura",
+        Some(ModoDeAcesso::Chave) => "chave",
+    }
 }
 
 pub fn campos_do_bot(bot: &Bot) -> CamposBot {
@@ -135,20 +166,28 @@ pub fn campos_do_bot(bot: &Bot) -> CamposBot {
         motor: bot.motor.clone(),
         esforco: bot.esforco.clone().unwrap_or_default(),
         cor: cor_conhecida(bot.cor.as_deref()),
+        acesso: campo_do_acesso(bot.acesso).to_owned(),
     }
 }
 
 /// A entrada pronta para o servidor, ou o erro de cada campo (mesmas mensagens do celular).
 /// O nome e o modelo perdem os espaços das pontas; as instruções vão como foram digitadas.
+// O erro é a frase de cada campo, e sai uma vez por tentativa de salvar: o tamanho dele não pesa.
+#[allow(clippy::result_large_err)]
 pub fn validar_bot(campos: &CamposBot) -> Result<BotEntrada, ErrosBot> {
     let nome = aparar(&campos.nome);
     let modelo = aparar(&campos.modelo);
+    let acesso = acesso_do_campo(&campos.acesso);
     let erros = ErrosBot {
         nome: (!(1..=limites::NOME_BOT).contains(&tamanho(nome))).then(mensagem_do_nome),
         instrucoes: (tamanho(&campos.instrucoes) > limites::INSTRUCOES).then(mensagem_das_instrucoes),
         modelo: (!modelo.is_empty() && !modelo_valido(modelo)).then(mensagem_do_modelo),
         motor: (!motor_valido(&campos.motor)).then(mensagem_do_motor),
         esforco: (!campos.esforco.is_empty() && !esforco_valido(&campos.esforco)).then(mensagem_do_esforco),
+        acesso: acesso.is_none().then(mensagem_do_acesso),
+    };
+    let Some(acesso) = acesso else {
+        return Err(erros);
     };
     if erros != ErrosBot::default() {
         return Err(erros);
@@ -160,14 +199,15 @@ pub fn validar_bot(campos: &CamposBot) -> Result<BotEntrada, ErrosBot> {
         motor: Some(campos.motor.clone()),
         esforco: (!campos.esforco.is_empty()).then(|| campos.esforco.clone()),
         cor: campos.cor,
+        acesso,
     })
 }
 
 /// Só o que mudou em relação ao bot, para o `PATCH`. `None` quando nada mudou. Instruções
 /// ausentes na entrada valem o mesmo que no servidor: texto vazio. Modelo ausente quer dizer
-/// "padrão do motor", e sai como `Some(None)` quando o bot tinha um; o esforço e a cor, igual. A cor
-/// é comparada com a que o formulário abriu: uma cor gravada que este app não conhece abre como a
-/// automática e só é trocada se a pessoa escolher outra. O motor nunca vai: é da criação.
+/// "padrão do motor", e sai como `Some(None)` quando o bot tinha um; o esforço, a cor e o acesso,
+/// igual. A cor é comparada com a que o formulário abriu: uma cor gravada que este app não conhece
+/// abre como a automática e só é trocada se a pessoa escolher outra. O motor nunca vai: é da criação.
 pub fn edicao_do_bot(bot: &Bot, entrada: &BotEntrada) -> Option<BotEdicao> {
     let instrucoes = entrada.instrucoes.as_deref().unwrap_or_default();
     let edicao = BotEdicao {
@@ -176,8 +216,9 @@ pub fn edicao_do_bot(bot: &Bot, entrada: &BotEntrada) -> Option<BotEdicao> {
         modelo: (entrada.modelo != bot.modelo).then(|| entrada.modelo.clone()),
         esforco: (entrada.esforco != bot.esforco).then(|| entrada.esforco.clone()),
         cor: (entrada.cor != cor_conhecida(bot.cor.as_deref())).then_some(entrada.cor),
+        acesso: (entrada.acesso != bot.acesso).then_some(entrada.acesso),
     };
-    (edicao != BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: None, cor: None }).then_some(edicao)
+    (edicao != BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None }).then_some(edicao)
 }
 
 #[cfg(test)]
@@ -195,9 +236,11 @@ mod testes {
             motor: "claude-code".into(),
             esforco: Some("high".into()),
             cor: None,
+            acesso: None,
             criado_em: 1,
             atualizado_em: 2,
             turno_ativo: false,
+            tarefa_ativa: None,
         }
     }
 
@@ -213,12 +256,14 @@ mod testes {
             motor: Some(MOTOR_PADRAO.into()),
             esforco: None,
             cor: None,
+            acesso: None,
         }
     }
 
     /// Os nomes dos campos com erro, em ordem alfabética, como a tabela de casos os lista.
     fn campos_com_erro(erros: &ErrosBot) -> Vec<&'static str> {
         [
+            ("acesso", &erros.acesso),
             ("esforco", &erros.esforco),
             ("instrucoes", &erros.instrucoes),
             ("modelo", &erros.modelo),
@@ -272,6 +317,8 @@ mod testes {
         motor: Option<Texto>,
         /// Ausente ou nulo: o esforço padrão.
         esforco: Option<Texto>,
+        /// Ausente ou nulo: o acesso do motor.
+        acesso: Option<Texto>,
     }
 
     #[derive(Deserialize)]
@@ -285,6 +332,8 @@ mod testes {
         motor: Option<Texto>,
         /// Ausente: o "Padrão", texto vazio.
         esforco: Option<Texto>,
+        /// Ausente: o "Padrão do motor", texto vazio.
+        acesso: Option<Texto>,
         entrada: Option<EntradaEsperada>,
         erros: Option<Vec<String>>,
     }
@@ -308,6 +357,7 @@ mod testes {
                 motor: caso.motor.as_ref().map_or_else(|| MOTOR_PADRAO.to_owned(), Texto::montar),
                 esforco: caso.esforco.as_ref().map(Texto::montar).unwrap_or_default(),
                 cor: None,
+                acesso: caso.acesso.as_ref().map(Texto::montar).unwrap_or_default(),
             };
             let obtido = validar_bot(&digitado);
             match (&caso.entrada, &caso.erros) {
@@ -319,6 +369,11 @@ mod testes {
                         motor: Some(esperada.motor.as_ref().map_or_else(|| MOTOR_PADRAO.to_owned(), Texto::montar)),
                         esforco: esperada.esforco.as_ref().map(Texto::montar),
                         cor: None,
+                        acesso: esperada.acesso.as_ref().map(|acesso| {
+                            acesso_do_campo(&acesso.montar())
+                                .flatten()
+                                .unwrap_or_else(|| panic!("acesso esperado fora da lista: {:?}", caso.caso))
+                        }),
                     };
                     assert_eq!(obtido, Ok(esperada), "caso {:?}", caso.caso);
                 }
@@ -436,6 +491,7 @@ mod testes {
             modelo: modelo.map(|modelo| modelo.map(str::to_owned)),
             esforco: None,
             cor: None,
+            acesso: None,
         }
     }
 
@@ -523,6 +579,55 @@ mod testes {
         assert_eq!(baixo, Some(BotEdicao { esforco: Some(Some("low".into())), ..edicao(None, None, None) }));
         let padrao = edicao_do_bot(&bot(), &BotEntrada { esforco: None, ..igual() });
         assert_eq!(serde_json::to_string(&padrao).expect("json"), r#"{"esforco":null}"#);
+    }
+
+    // --- acesso -------------------------------------------------------------------------
+
+    #[test]
+    fn o_formulario_abre_seguindo_o_acesso_do_motor_e_o_manda_como_ausente() {
+        let lido = validar_bot(&campos("Ajudante", "", "")).expect("válido");
+        assert_eq!(lido.acesso, None);
+        assert_eq!(serde_json::to_value(&lido).expect("json")["acesso"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn leva_o_acesso_escolhido_na_lista_e_recusa_o_que_nao_esta_nela() {
+        for (valor, esperado) in [("assinatura", ModoDeAcesso::Assinatura), ("chave", ModoDeAcesso::Chave)] {
+            let lido = validar_bot(&CamposBot { acesso: valor.into(), ..campos("Ajudante", "", "") }).expect("válido");
+            assert_eq!(lido.acesso, Some(esperado));
+            assert_eq!(serde_json::to_value(&lido).expect("json")["acesso"], valor);
+        }
+        let erros = validar_bot(&CamposBot { acesso: "Chave".into(), ..campos("Ajudante", "", "") }).expect_err("fora da lista");
+        assert_eq!(erros, ErrosBot { acesso: Some("Escolha um acesso da lista.".into()), ..ErrosBot::default() });
+    }
+
+    #[test]
+    fn todo_valor_da_lista_de_acesso_passa_na_validacao() {
+        for (valor, rotulo) in OPCOES_DE_ACESSO {
+            assert!(!rotulo.is_empty());
+            assert!(validar_bot(&CamposBot { acesso: valor.into(), ..campos("Ajudante", "", "") }).is_ok(), "{valor:?}");
+        }
+    }
+
+    #[test]
+    fn preenche_o_acesso_do_bot_e_o_formulario_salvo_sem_mexer_nao_gera_edicao() {
+        assert_eq!(campos_do_bot(&bot()).acesso, "");
+        for acesso in [ModoDeAcesso::Assinatura, ModoDeAcesso::Chave] {
+            let com_acesso = Bot { acesso: Some(acesso), ..bot() };
+            let lido = validar_bot(&campos_do_bot(&com_acesso)).expect("o bot do servidor é válido");
+            assert_eq!(lido.acesso, Some(acesso));
+            assert_eq!(edicao_do_bot(&com_acesso, &lido), None);
+        }
+    }
+
+    #[test]
+    fn a_edicao_manda_o_acesso_que_mudou_e_nulo_para_voltar_a_seguir_o_motor() {
+        let pela_chave = edicao_do_bot(&bot(), &BotEntrada { acesso: Some(ModoDeAcesso::Chave), ..igual() });
+        assert_eq!(serde_json::to_string(&pela_chave).expect("json"), r#"{"acesso":"chave"}"#);
+        let com_chave = Bot { acesso: Some(ModoDeAcesso::Chave), ..bot() };
+        let de_volta = edicao_do_bot(&com_chave, &igual());
+        assert_eq!(de_volta, Some(BotEdicao { acesso: Some(None), ..edicao(None, None, None) }));
+        assert_eq!(serde_json::to_string(&de_volta).expect("json"), r#"{"acesso":null}"#);
     }
 
     #[test]

@@ -2,25 +2,48 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { streamSSE } from 'hono/streaming';
 import {
+  EsquemaAmbienteEdicao,
+  EsquemaAmbienteEntrada,
   EsquemaBotEdicao,
   EsquemaBotEntrada,
   EsquemaAvisoDoDispositivo,
+  EsquemaChaveDoMotor,
   EsquemaDecisaoAprovacao,
+  EsquemaEscolhaDeAcesso,
+  EsquemaMovimentoDaTarefa,
   EsquemaPedidoPareamento,
   EsquemaPedidoTurno,
+  EsquemaTarefaEdicao,
+  EsquemaTarefaEntrada,
+  EsquemaTemplateEdicao,
+  EsquemaTemplateEntrada,
   INTERVALO_PING_MS,
   LIMITES,
   VERSAO_PROTOCOLO,
+  type Bot,
   type Dispositivo,
   type InfoDoServidor,
+  type ListaMensagens,
+  type ModoDeAcesso,
   type Saude,
 } from '@awikabot/core';
 import type { ZodType } from 'zod';
+import { AcessosDosMotores } from './acessos';
+import { apagarAmbiente, criarAmbiente, editarAmbiente, listarAmbientes, obterAmbiente } from './ambientes';
 import type { GestorDeAprovacoes } from './aprovacoes';
 import type { Banco } from './banco';
-import { criarBot, editarBot, listarBots, obterBot, paraContrato } from './bots';
+import {
+  criarBot,
+  editarBot,
+  esquecerSessoesDoMotor,
+  gravarSessaoMotor,
+  listarBots,
+  obterBot,
+  paraContrato,
+  type BotInterno,
+} from './bots';
 import { CATALOGO, esforcoValido, motorDoCatalogo, motorParaCriarBot } from './catalogo';
-import { listarMensagens } from './conversa';
+import { listarMensagens, listarMensagensDaTarefa } from './conversa';
 import {
   autenticar,
   dispositivoAtivo,
@@ -30,7 +53,23 @@ import {
   revogar,
   type LimitadorDeTentativas,
 } from './dispositivos';
+import type { Esteira } from './esteira';
 import { FilaDeEventos, type Barramento, type LimitesDaFila } from './eventos';
+import {
+  arquivarTarefa,
+  criarTarefa,
+  editarTarefa,
+  esquecerSessoesDasTarefas,
+  esquecerSessoesDasTarefasDoMotor,
+  listarPassagens,
+  listarTarefas,
+  moverTarefa,
+  obterTarefa,
+  tarefaParaContrato,
+  templateEmUso,
+  type ResultadoDeTarefa,
+} from './tarefas';
+import { apagarTemplate, criarTemplate, editarTemplate, listarTemplates } from './templates';
 import type { GestorDeTurnos } from './turnos';
 
 export interface Dependencias {
@@ -38,8 +77,12 @@ export interface Dependencias {
   banco: Banco;
   barramento: Barramento;
   turnos: GestorDeTurnos;
+  /** A fila das tarefas. É a mesma que o gestor de turnos chama quando um turno termina. */
+  esteira: Esteira;
   aprovacoes: GestorDeAprovacoes;
   limitador: LimitadorDeTentativas;
+  /** O acesso de cada motor (`acessos.ts`). Sem ele, as rotas de `/v1/motores` respondem 404. */
+  acessos?: AcessosDosMotores;
   /** Motores ainda não prontos em que este servidor aceita criar bot (`AWIKA_MOTORES_EM_PROVA`). */
   motoresEmProva?: readonly string[];
   /** Intervalo do sinal de vida do fluxo de eventos. Menor nos testes. */
@@ -48,8 +91,9 @@ export interface Dependencias {
   limitesDaFilaDeEventos?: LimitesDaFila;
 }
 
-type Ambiente = { Variables: { dispositivo: Dispositivo; token: string } };
-type Contexto = Context<Ambiente>;
+/** O que o Hono guarda em cada pedido. Não é o ambiente da esteira, que é o `Ambiente` do contrato. */
+type AmbienteDoHono = { Variables: { dispositivo: Dispositivo; token: string } };
+type Contexto = Context<AmbienteDoHono>;
 
 /** O maior texto de turno, no pior caso de UTF-8, mais folga para o JSON em volta. */
 const CORPO_MAXIMO = LIMITES.texto * 4 + 4096;
@@ -73,8 +117,8 @@ function inteiroDaQuery(valor: string | undefined, minimo: number, maximo: numbe
   return numero >= minimo && numero <= maximo ? numero : 'invalido';
 }
 
-export function criarApp(deps: Dependencias): Hono<Ambiente> {
-  const app = new Hono<Ambiente>();
+export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
+  const app = new Hono<AmbienteDoHono>();
   const intervaloPingMs = deps.intervaloPingMs ?? INTERVALO_PING_MS;
   // Versão e protocolo só saem na resposta do pareamento, para quem provou ter um código.
   const servidor = (): InfoDoServidor => ({ versao: deps.versao, protocolo: VERSAO_PROTOCOLO });
@@ -102,7 +146,7 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
     try {
       deps.banco
         .prepare(
-          'SELECT (SELECT 1 FROM dispositivos LIMIT 1), (SELECT 1 FROM codigos_pareamento LIMIT 1), (SELECT 1 FROM bots LIMIT 1), (SELECT 1 FROM mensagens LIMIT 1), (SELECT 1 FROM aprovacoes LIMIT 1)',
+          'SELECT (SELECT 1 FROM dispositivos LIMIT 1), (SELECT 1 FROM codigos_pareamento LIMIT 1), (SELECT 1 FROM bots LIMIT 1), (SELECT 1 FROM mensagens LIMIT 1), (SELECT 1 FROM aprovacoes LIMIT 1), (SELECT 1 FROM templates LIMIT 1), (SELECT 1 FROM ambientes LIMIT 1), (SELECT 1 FROM tarefas LIMIT 1), (SELECT 1 FROM tarefa_passagens LIMIT 1)',
         )
         .get();
     } catch {
@@ -171,9 +215,83 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
   // O que o app oferece nas listas do formulário. O modelo é sugestão; o motor e o esforço, não.
   app.get('/v1/catalogo', (c) => c.json(CATALOGO));
 
+  // O acesso de cada motor: a assinatura ou uma chave de API. A chave entra por aqui e nenhuma
+  // resposta a devolve: todas levam só o acesso, com `chaveGuardada`.
+  app.get('/v1/motores/acessos', (c) => {
+    if (!deps.acessos) return c.json({ erro: 'nao_encontrado' }, 404);
+    return c.json({ acessos: deps.acessos.listar() });
+  });
+
+  // O Codex guarda as conversas numa pasta que depende do acesso: trocá-lo enquanto um bot dele
+  // responde deixaria o turno gravar a sessão de uma pasta que o turno seguinte não lê.
+  // `ativo` vale para o turno da conversa e para a tarefa que o bot roda.
+  const motorEmUso = (motor: string): boolean =>
+    AcessosDosMotores.trocaAsConversas(motor) && listarBots(deps.banco).some((bot) => bot.motor === motor && deps.turnos.ativo(bot.id));
+
+  // A conversa de cada tarefa com o modelo mora na mesma pasta que a do bot que a executa: quando a
+  // dos bots se perde, a das tarefas deles também.
+  const esquecerSessoesDoMotorEDasTarefas = (motor: string): void => {
+    esquecerSessoesDoMotor(deps.banco, motor);
+    esquecerSessoesDasTarefasDoMotor(deps.banco, motor);
+  };
+
+  /** O bot como sai pela API: ocupado se roda um turno, e com a tarefa, se o turno é de uma. */
+  const botDoContrato = (bot: BotInterno): Bot => paraContrato(bot, deps.turnos.ativo(bot.id), deps.turnos.tarefaAtiva(bot.id));
+
+  app.put('/v1/motores/:id/acesso', async (c) => {
+    const acessos = deps.acessos;
+    if (!acessos) return c.json({ erro: 'nao_encontrado' }, 404);
+    const corpo = await lerCorpo(c, EsquemaEscolhaDeAcesso);
+    if ('resposta' in corpo) return corpo.resposta;
+    const motor = c.req.param('id');
+    if (!acessos.acesso(motor)) return c.json({ erro: 'nao_encontrado' }, 404);
+    if (motorEmUso(motor)) return c.json({ erro: 'motor_em_uso' }, 409);
+    const escolhido = acessos.escolher(motor, corpo.dados.modo);
+    if (escolhido === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
+    if (escolhido === 'sem_chave') return c.json({ erro: 'sem_chave' }, 409);
+    // Com o acesso trocado, as conversas do Codex ficam na outra pasta: cada bot dele começa uma nova.
+    if (escolhido.mudou && AcessosDosMotores.trocaAsConversas(motor)) esquecerSessoesDoMotorEDasTarefas(motor);
+    return c.json(escolhido.acesso);
+  });
+
+  app.put('/v1/motores/:id/chave', async (c) => {
+    const acessos = deps.acessos;
+    if (!acessos) return c.json({ erro: 'nao_encontrado' }, 404);
+    const corpo = await lerCorpo(c, EsquemaChaveDoMotor);
+    if ('resposta' in corpo) return corpo.resposta;
+    const motor = c.req.param('id');
+    if (!acessos.acesso(motor)) return c.json({ erro: 'nao_encontrado' }, 404);
+    if (motorEmUso(motor)) return c.json({ erro: 'motor_em_uso' }, 409);
+    const guardado = await acessos.guardarChave(motor, corpo.dados.chave);
+    if (guardado === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
+    if (guardado === 'falhou') return c.json({ erro: 'chave_nao_guardada' }, 500);
+    return c.json(guardado);
+  });
+
+  app.delete('/v1/motores/:id/chave', (c) => {
+    const acessos = deps.acessos;
+    if (!acessos) return c.json({ erro: 'nao_encontrado' }, 404);
+    const motor = c.req.param('id');
+    if (!acessos.acesso(motor)) return c.json({ erro: 'nao_encontrado' }, 404);
+    if (motorEmUso(motor)) return c.json({ erro: 'motor_em_uso' }, 409);
+    const apagado = acessos.apagarChave(motor);
+    if (apagado === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
+    if (apagado.mudou && AcessosDosMotores.trocaAsConversas(motor)) esquecerSessoesDoMotorEDasTarefas(motor);
+    return c.json(apagado.acesso);
+  });
+
   app.get('/v1/bots', (c) =>
-    c.json({ bots: listarBots(deps.banco).map((bot) => paraContrato(bot, deps.turnos.ativo(bot.id))) }),
+    c.json({ bots: listarBots(deps.banco).map(botDoContrato) }),
   );
+
+  // O acesso que um bot escolhe para si só vale num motor que tem acesso a escolher, e a chave, só
+  // depois de guardada para o motor dele: um bot criado para a chave que não existe falharia todo turno.
+  const acessoDoBotRecusado = (motor: string, acesso: ModoDeAcesso | null): 'dados_invalidos' | 'sem_chave' | null => {
+    if (acesso === null) return null;
+    const doMotor = deps.acessos?.acesso(motor);
+    if (!doMotor) return 'dados_invalidos';
+    return acesso === 'chave' && !doMotor.chaveGuardada ? 'sem_chave' : null;
+  };
 
   app.post('/v1/bots', async (c) => {
     const corpo = await lerCorpo(c, EsquemaBotEntrada);
@@ -181,7 +299,9 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
     // Um modelo fora da lista do catálogo vale; um motor ou um esforço que o servidor não sabe rodar, não.
     const motor = motorParaCriarBot(corpo.dados.motor, CATALOGO, deps.motoresEmProva ?? []);
     if (!motor || !esforcoValido(motor, corpo.dados.esforco)) return c.json({ erro: 'dados_invalidos' }, 400);
-    const bot = paraContrato(criarBot(deps.banco, corpo.dados), false);
+    const recusa = acessoDoBotRecusado(motor.id, corpo.dados.acesso);
+    if (recusa) return c.json({ erro: recusa }, recusa === 'sem_chave' ? 409 : 400);
+    const bot = botDoContrato(criarBot(deps.banco, corpo.dados));
     deps.barramento.publicar({ tipo: 'bot_salvo', bot });
     return c.json(bot, 201);
   });
@@ -197,20 +317,179 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
     if (esforco !== undefined && esforco !== null && !(motor && esforcoValido(motor, esforco))) {
       return c.json({ erro: 'dados_invalidos' }, 400);
     }
+    // O acesso só é conferido quando a edição o troca: o bot que já roda pela chave continua editável
+    // depois de a chave ser apagada, e é pela edição que ele sai dela.
+    const acesso = corpo.dados.acesso;
+    const trocaDeAcesso = acesso !== undefined && acesso !== atual.acesso;
+    let esquecerSessao = false;
+    if (trocaDeAcesso) {
+      const recusa = acessoDoBotRecusado(atual.motor, acesso);
+      if (recusa) return c.json({ erro: recusa }, recusa === 'sem_chave' ? 409 : 400);
+      // No Codex, cada acesso guarda as conversas numa pasta: o bot que muda de um para o outro começa
+      // uma conversa nova com o modelo, e a troca espera o turno dele terminar, que ainda grava a sessão.
+      const muda =
+        AcessosDosMotores.trocaAsConversas(atual.motor) &&
+        deps.acessos?.acessoEfetivo(atual.motor, atual.acesso) !== deps.acessos?.acessoEfetivo(atual.motor, acesso);
+      if (muda && deps.turnos.ativo(atual.id)) return c.json({ erro: 'turno_em_andamento' }, 409);
+      esquecerSessao = muda;
+    }
     const editado = editarBot(deps.banco, atual.id, corpo.dados);
     if (!editado) return c.json({ erro: 'nao_encontrado' }, 404);
-    const bot = paraContrato(editado, deps.turnos.ativo(editado.id));
+    if (esquecerSessao) {
+      gravarSessaoMotor(deps.banco, editado.id, null);
+      // As tarefas dele guardam a conversa na mesma pasta: a tentativa seguinte de cada uma começa outra.
+      esquecerSessoesDasTarefas(deps.banco, editado.id);
+    }
+    const bot = botDoContrato(editado);
     deps.barramento.publicar({ tipo: 'bot_salvo', bot });
     return c.json(bot);
   });
 
-  app.get('/v1/bots/:id/mensagens', (c) => {
-    const bot = obterBot(deps.banco, c.req.param('id'));
-    if (!bot) return c.json({ erro: 'nao_encontrado' }, 404);
+  // Os templates: o papel de um bot numa tarefa. Qualquer aparelho pareado os lê e os muda.
+  app.get('/v1/templates', (c) => c.json({ templates: listarTemplates(deps.banco) }));
+
+  app.post('/v1/templates', async (c) => {
+    const corpo = await lerCorpo(c, EsquemaTemplateEntrada);
+    if ('resposta' in corpo) return corpo.resposta;
+    const template = criarTemplate(deps.banco, corpo.dados);
+    deps.barramento.publicar({ tipo: 'template_salvo', template });
+    return c.json(template, 201);
+  });
+
+  app.patch('/v1/templates/:id', async (c) => {
+    const corpo = await lerCorpo(c, EsquemaTemplateEdicao);
+    if ('resposta' in corpo) return corpo.resposta;
+    const template = editarTemplate(deps.banco, c.req.param('id'), corpo.dados);
+    if (!template) return c.json({ erro: 'nao_encontrado' }, 404);
+    deps.barramento.publicar({ tipo: 'template_salvo', template });
+    return c.json(template);
+  });
+
+  app.delete('/v1/templates/:id', (c) => {
+    const id = c.req.param('id');
+    // O template de uma tarefa viva fica: a tentativa seguinte dela rodaria sem o papel escolhido.
+    if (templateEmUso(deps.banco, id)) return c.json({ erro: 'template_em_uso' }, 409);
+    if (!apagarTemplate(deps.banco, id)) return c.json({ erro: 'nao_encontrado' }, 404);
+    deps.barramento.publicar({ tipo: 'template_apagado', templateId: id });
+    return c.body(null, 204);
+  });
+
+  // Os ambientes: cada um é uma pasta de trabalho no servidor, de onde as tarefas dele rodam. O app
+  // manda só o nome; a pasta sai do id, que o servidor gera.
+  app.get('/v1/ambientes', (c) => c.json({ ambientes: listarAmbientes(deps.banco) }));
+
+  app.post('/v1/ambientes', async (c) => {
+    const corpo = await lerCorpo(c, EsquemaAmbienteEntrada);
+    if ('resposta' in corpo) return corpo.resposta;
+    const ambiente = criarAmbiente(deps.banco, corpo.dados);
+    deps.barramento.publicar({ tipo: 'ambiente_salvo', ambiente });
+    return c.json(ambiente, 201);
+  });
+
+  app.patch('/v1/ambientes/:id', async (c) => {
+    const corpo = await lerCorpo(c, EsquemaAmbienteEdicao);
+    if ('resposta' in corpo) return corpo.resposta;
+    const ambiente = editarAmbiente(deps.banco, c.req.param('id'), corpo.dados);
+    if (!ambiente) return c.json({ erro: 'nao_encontrado' }, 404);
+    deps.barramento.publicar({ tipo: 'ambiente_salvo', ambiente });
+    return c.json(ambiente);
+  });
+
+  // Só o ambiente sem tarefa se apaga, e a pasta dele fica no disco: o servidor nunca a apaga.
+  app.delete('/v1/ambientes/:id', (c) => {
+    const id = c.req.param('id');
+    const apagado = apagarAmbiente(deps.banco, id);
+    if (apagado === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
+    if (apagado === 'ambiente_com_tarefas') return c.json({ erro: 'ambiente_com_tarefas' }, 409);
+    deps.barramento.publicar({ tipo: 'ambiente_apagado', ambienteId: id });
+    return c.body(null, 204);
+  });
+
+  // As tarefas. A resposta e o evento levam a tarefa do contrato, sem a sessão do motor. O pedido
+  // que não muda nada, como mover para a coluna em que a tarefa já está, responde e não avisa.
+  const responderTarefa = (c: Contexto, resultado: ResultadoDeTarefa, status: 200 | 201 = 200): Response => {
+    if (!resultado.ok) {
+      const motivo = resultado.motivo;
+      return c.json({ erro: motivo }, motivo === 'nao_encontrado' ? 404 : motivo === 'dados_invalidos' ? 400 : 409);
+    }
+    const tarefa = tarefaParaContrato(resultado.tarefa);
+    if (resultado.mudou) deps.barramento.publicar({ tipo: 'tarefa_salva', tarefa });
+    return c.json(tarefa, status);
+  };
+
+  app.get('/v1/ambientes/:id/tarefas', (c) => {
+    const ambiente = obterAmbiente(deps.banco, c.req.param('id'));
+    if (!ambiente) return c.json({ erro: 'nao_encontrado' }, 404);
+    const arquivadas = c.req.query('arquivadas');
+    if (arquivadas !== undefined && arquivadas !== '1') return c.json({ erro: 'dados_invalidos' }, 400);
+    const tarefas = listarTarefas(deps.banco, ambiente.id, { arquivadas: arquivadas === '1' });
+    return c.json({ tarefas: tarefas.map(tarefaParaContrato) });
+  });
+
+  // A tarefa nasce no Backlog: criar não põe nada para rodar.
+  app.post('/v1/ambientes/:id/tarefas', async (c) => {
+    const corpo = await lerCorpo(c, EsquemaTarefaEntrada);
+    if ('resposta' in corpo) return corpo.resposta;
+    return responderTarefa(c, criarTarefa(deps.banco, c.req.param('id'), corpo.dados), 201);
+  });
+
+  app.get('/v1/tarefas/:id', (c) => {
+    const tarefa = obterTarefa(deps.banco, c.req.param('id'));
+    if (!tarefa) return c.json({ erro: 'nao_encontrado' }, 404);
+    return c.json(tarefaParaContrato(tarefa));
+  });
+
+  // A tarefa que entra em Pronta, ou é editada lá, pode ser a próxima da fila: a esteira olha a fila
+  // no mesmo trecho síncrono da gravação, depois do aviso da mudança. A resposta leva a tarefa como
+  // ficou depois disso, que pode já ser Rodando.
+  const responderEDespachar = (c: Contexto, resultado: ResultadoDeTarefa): Response => {
+    if (!resultado.ok || !resultado.mudou || resultado.tarefa.coluna !== 'pronta') return responderTarefa(c, resultado);
+    deps.barramento.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(resultado.tarefa) });
+    deps.esteira.despachar();
+    return c.json(tarefaParaContrato(obterTarefa(deps.banco, resultado.tarefa.id) ?? resultado.tarefa));
+  };
+
+  // Nas três rotas abaixo a tarefa é lida depois do corpo, dentro da gravação: enquanto o corpo
+  // chegava, outro aparelho pode tê-la movido.
+  app.patch('/v1/tarefas/:id', async (c) => {
+    const corpo = await lerCorpo(c, EsquemaTarefaEdicao);
+    if ('resposta' in corpo) return corpo.resposta;
+    return responderEDespachar(c, editarTarefa(deps.banco, c.req.param('id'), corpo.dados));
+  });
+
+  app.post('/v1/tarefas/:id/mover', async (c) => {
+    const corpo = await lerCorpo(c, EsquemaMovimentoDaTarefa);
+    if ('resposta' in corpo) return corpo.resposta;
+    return responderEDespachar(c, moverTarefa(deps.banco, c.req.param('id'), corpo.dados.para));
+  });
+
+  app.post('/v1/tarefas/:id/arquivar', (c) => responderTarefa(c, arquivarTarefa(deps.banco, c.req.param('id'))));
+
+  // "Parar" na tarefa: pede a parada do turno. Quem leva a tarefa a Falhou é o fim dele.
+  app.post('/v1/tarefas/:id/parar', (c) => {
+    const id = c.req.param('id');
+    if (!obterTarefa(deps.banco, id)) return c.json({ erro: 'nao_encontrado' }, 404);
+    if (!deps.turnos.pararTarefa(id)) return c.json({ erro: 'sem_turno_ativo' }, 409);
+    return c.body(null, 204);
+  });
+
+  app.get('/v1/tarefas/:id/passagens', (c) => {
+    const tarefa = obterTarefa(deps.banco, c.req.param('id'));
+    if (!tarefa) return c.json({ erro: 'nao_encontrado' }, 404);
+    return c.json({ passagens: listarPassagens(deps.banco, tarefa.id) });
+  });
+
+  // A esteira anda ou espera a pessoa. Depois de uma partida com tarefa em Pronta, ela espera.
+  app.get('/v1/esteira', (c) => c.json(deps.esteira.estado()));
+
+  app.post('/v1/esteira/retomar', (c) => c.json(deps.esteira.retomar()));
+
+  // Uma página de mensagens, da conversa de um bot ou de uma tarefa: as duas saem iguais.
+  const responderPagina = (c: Contexto, listar: (antes: number | null, limite: number) => ListaMensagens): Response => {
     const antes = inteiroDaQuery(c.req.query('antes'), 1, Number.MAX_SAFE_INTEGER);
     const limite = inteiroDaQuery(c.req.query('limite'), 1, LIMITES.mensagensPorPagina);
     if (antes === 'invalido' || limite === 'invalido') return c.json({ erro: 'dados_invalidos' }, 400);
-    const pagina = listarMensagens(deps.banco, bot.id, antes, limite ?? LIMITES.mensagensPorPagina);
+    const pagina = listar(antes, limite ?? LIMITES.mensagensPorPagina);
     // A resposta em andamento sai com o que já chegou; o banco só recebe o texto no fim do turno.
     const mensagens = pagina.mensagens.map((mensagem) =>
       mensagem.estado === 'em_andamento'
@@ -221,7 +500,20 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
     const aprovacoes = deps.aprovacoes.resolvidasDasMensagens(
       mensagens.filter((mensagem) => mensagem.papel === 'bot').map((mensagem) => mensagem.id),
     );
-    return c.json({ mensagens, temMais: pagina.temMais, aprovacoes });
+    return c.json({ mensagens, temMais: pagina.temMais, aprovacoes } satisfies ListaMensagens);
+  };
+
+  // A conversa do bot não traz as mensagens das tarefas que ele executa: essas saem pela tarefa.
+  app.get('/v1/bots/:id/mensagens', (c) => {
+    const bot = obterBot(deps.banco, c.req.param('id'));
+    if (!bot) return c.json({ erro: 'nao_encontrado' }, 404);
+    return responderPagina(c, (antes, limite) => listarMensagens(deps.banco, bot.id, antes, limite));
+  });
+
+  app.get('/v1/tarefas/:id/mensagens', (c) => {
+    const tarefa = obterTarefa(deps.banco, c.req.param('id'));
+    if (!tarefa) return c.json({ erro: 'nao_encontrado' }, 404);
+    return responderPagina(c, (antes, limite) => listarMensagensDaTarefa(deps.banco, tarefa.id, antes, limite));
   });
 
   app.post('/v1/bots/:id/turnos', async (c) => {
@@ -240,6 +532,7 @@ export function criarApp(deps: Dependencias): Hono<Ambiente> {
     return c.json({ usuario: inicio.usuario, bot: inicio.bot }, 201);
   });
 
+  // Para o que o bot estiver rodando, tarefa inclusive: o app sem quadro vê o bot ocupado e só tem este "Parar".
   app.post('/v1/bots/:id/turnos/atual/parar', (c) => {
     if (!obterBot(deps.banco, c.req.param('id'))) return c.json({ erro: 'nao_encontrado' }, 404);
     if (!deps.turnos.parar(c.req.param('id'))) return c.json({ erro: 'sem_turno_ativo' }, 409);

@@ -8,9 +8,16 @@ use ureq::tls::{RootCerts, TlsConfig};
 use ureq::{Agent, Body, http};
 
 use crate::contrato::{
-    Aprovacao, Bot, BotEdicao, BotEntrada, Catalogo, DecisaoAprovacao, Erro, ListaAprovacoes, ListaBots, ListaMensagens, PedidoPareamento,
-    PedidoTurno, RespostaPareamento, RespostaTurno, Saude,
+    AcessoDoMotor, Ambiente, AmbienteEdicao, AmbienteEntrada, Aprovacao, Bot, BotEdicao, BotEntrada, Catalogo, ChaveDoMotor,
+    DecisaoAprovacao, Erro, EscolhaDeAcesso, Esteira, ListaAcessos, ListaAmbientes, ListaAprovacoes, ListaBots, ListaMensagens,
+    ListaPassagens, ListaTarefas, ListaTemplates, ModoDeAcesso, MovimentoDaTarefa, MovimentoDaTarefaPara, PedidoPareamento, PedidoTurno,
+    RespostaPareamento, RespostaTurno, Saude, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada,
 };
+use crate::formulario_bot::motor_valido;
+
+/// Quanto o pedido que guarda a chave de um motor pode levar. Para o Codex, o servidor roda o
+/// `codex login` antes de responder, e dá a ele até 30 segundos.
+const PRAZO_DE_GUARDAR_A_CHAVE: Duration = Duration::from_secs(45);
 
 /// Código que o servidor manda quando recusa o token do aparelho.
 const NAO_AUTENTICADO: &str = "nao_autenticado";
@@ -164,6 +171,18 @@ impl Api {
         ler(pedido.send_json(corpo))
     }
 
+    /// `PATCH` com corpo: só os campos presentes mudam.
+    fn alterar<T: DeserializeOwned>(&self, credencial: &Credencial, caminho: &str, corpo: &impl Serialize) -> Result<T, ErroApi> {
+        let url = format!("{}{caminho}", credencial.servidor);
+        ler(self.agente.patch(url).header("accept", "application/json").header("authorization", portador(credencial)).send_json(corpo))
+    }
+
+    /// `POST` sem corpo, com resposta do contrato.
+    fn pedir<T: DeserializeOwned>(&self, credencial: &Credencial, caminho: &str) -> Result<T, ErroApi> {
+        let url = format!("{}{caminho}", credencial.servidor);
+        ler(self.agente.post(url).header("accept", "application/json").header("authorization", portador(credencial)).send_empty())
+    }
+
     /// `GET /healthz`: não pede token e só diz se o servidor está de pé.
     pub fn saude(&self, servidor: &str) -> Result<Saude, ErroApi> {
         ler(self.agente.get(format!("{servidor}/healthz")).header("accept", "application/json").call())
@@ -250,6 +269,182 @@ impl Api {
         }
         self.enviar(&credencial.servidor, Some(&credencial.token), &format!("/v1/aprovacoes/{aprovacao_id}"), decisao)
     }
+
+    // --- Acesso dos motores -----------------------------------------------------------------
+    //
+    // Nenhuma resposta destas rotas traz a chave: todas levam só o acesso, com `chave_guardada`.
+
+    /// `GET /v1/motores/acessos`: o acesso de cada motor de agente, na ordem do catálogo. Um
+    /// servidor anterior à rota responde 404 `nao_encontrado`.
+    pub fn listar_acessos(&self, credencial: &Credencial) -> Result<ListaAcessos, ErroApi> {
+        self.obter(credencial, "/v1/motores/acessos")
+    }
+
+    /// `PUT /v1/motores/:id/acesso`: a assinatura ou a chave, para os bots do motor sem acesso próprio.
+    /// Sem chave guardada, a chave é recusada com 409 `sem_chave`; no Codex, com um bot dele
+    /// respondendo, 409 `motor_em_uso`.
+    pub fn escolher_acesso(&self, credencial: &Credencial, motor: &str, modo: ModoDeAcesso) -> Result<AcessoDoMotor, ErroApi> {
+        let url = url_do_motor(credencial, motor, "acesso")?;
+        ler(self
+            .agente
+            .put(url)
+            .header("accept", "application/json")
+            .header("authorization", portador(credencial))
+            .send_json(EscolhaDeAcesso { modo }))
+    }
+
+    /// `PUT /v1/motores/:id/chave`: guarda a chave, ou troca a guardada. O modo não muda. A chave vai
+    /// só no corpo do pedido, nunca no endereço nem num cabeçalho.
+    pub fn guardar_chave(&self, credencial: &Credencial, motor: &str, chave: &str) -> Result<AcessoDoMotor, ErroApi> {
+        let url = url_do_motor(credencial, motor, "chave")?;
+        let corpo = ChaveDoMotor { chave: chave.to_owned() };
+        let pedido = self.agente.put(url).config().timeout_global(Some(PRAZO_DE_GUARDAR_A_CHAVE)).build();
+        ler(pedido.header("accept", "application/json").header("authorization", portador(credencial)).send_json(corpo))
+    }
+
+    /// `DELETE /v1/motores/:id/chave`: se a chave estava em uso, o motor volta à assinatura.
+    pub fn apagar_chave(&self, credencial: &Credencial, motor: &str) -> Result<AcessoDoMotor, ErroApi> {
+        let url = url_do_motor(credencial, motor, "chave")?;
+        ler(self.agente.delete(url).header("accept", "application/json").header("authorization", portador(credencial)).call())
+    }
+
+    // --- Ambientes, tarefas e a esteira -----------------------------------------------------
+    //
+    // Um servidor anterior à esteira responde 404 `nao_encontrado` a todas estas rotas. Todo id
+    // passa por `caminho_com_id` antes de entrar no endereço.
+
+    /// `GET /v1/ambientes`: do mais antigo para o mais novo.
+    pub fn listar_ambientes(&self, credencial: &Credencial) -> Result<ListaAmbientes, ErroApi> {
+        self.obter(credencial, "/v1/ambientes")
+    }
+
+    pub fn criar_ambiente(&self, credencial: &Credencial, entrada: &AmbienteEntrada) -> Result<Ambiente, ErroApi> {
+        self.enviar(&credencial.servidor, Some(&credencial.token), "/v1/ambientes", entrada)
+    }
+
+    /// `PATCH /v1/ambientes/:id`: o nome é tudo o que se edita.
+    pub fn renomear_ambiente(&self, credencial: &Credencial, ambiente_id: &str, edicao: &AmbienteEdicao) -> Result<Ambiente, ErroApi> {
+        self.alterar(credencial, &caminho_com_id("/v1/ambientes/", ambiente_id, "")?, edicao)
+    }
+
+    /// `DELETE /v1/ambientes/:id`: responde 204 sem corpo. Com qualquer tarefa, arquivada inclusive,
+    /// 409 `ambiente_com_tarefas`.
+    pub fn apagar_ambiente(&self, credencial: &Credencial, ambiente_id: &str) -> Result<(), ErroApi> {
+        let url = format!("{}{}", credencial.servidor, caminho_com_id("/v1/ambientes/", ambiente_id, "")?);
+        ler_sem_corpo(self.agente.delete(url).header("accept", "application/json").header("authorization", portador(credencial)).call())
+    }
+
+    /// `GET /v1/ambientes/:id/tarefas`: as tarefas do ambiente. As arquivadas só vêm com
+    /// `com_arquivadas`, junto das outras.
+    pub fn listar_tarefas(&self, credencial: &Credencial, ambiente_id: &str, com_arquivadas: bool) -> Result<ListaTarefas, ErroApi> {
+        let consulta = if com_arquivadas { "/tarefas?arquivadas=1" } else { "/tarefas" };
+        self.obter(credencial, &caminho_com_id("/v1/ambientes/", ambiente_id, consulta)?)
+    }
+
+    /// `POST /v1/ambientes/:id/tarefas`: a tarefa nasce no Backlog.
+    pub fn criar_tarefa(&self, credencial: &Credencial, ambiente_id: &str, entrada: &TarefaEntrada) -> Result<Tarefa, ErroApi> {
+        let caminho = caminho_com_id("/v1/ambientes/", ambiente_id, "/tarefas")?;
+        self.enviar(&credencial.servidor, Some(&credencial.token), &caminho, entrada)
+    }
+
+    pub fn obter_tarefa(&self, credencial: &Credencial, tarefa_id: &str) -> Result<Tarefa, ErroApi> {
+        self.obter(credencial, &caminho_com_id("/v1/tarefas/", tarefa_id, "")?)
+    }
+
+    /// `PATCH /v1/tarefas/:id`: só os campos presentes mudam, e `template_id` `Some(None)` vai como
+    /// `null`, que tira o template. Rodando, 409 `tarefa_rodando`; trocar o bot depois da primeira
+    /// tentativa, 409 `tarefa_ja_rodou`.
+    pub fn editar_tarefa(&self, credencial: &Credencial, tarefa_id: &str, edicao: &TarefaEdicao) -> Result<Tarefa, ErroApi> {
+        self.alterar(credencial, &caminho_com_id("/v1/tarefas/", tarefa_id, "")?, edicao)
+    }
+
+    /// `POST /v1/tarefas/:id/mover`. A resposta é a tarefa lida depois de a fila andar: movida para
+    /// Pronta com o bot e o ambiente livres, ela já volta rodando. Movimento que a coluna não
+    /// admite, 409 `movimento_invalido`.
+    pub fn mover_tarefa(&self, credencial: &Credencial, tarefa_id: &str, para: MovimentoDaTarefaPara) -> Result<Tarefa, ErroApi> {
+        let caminho = caminho_com_id("/v1/tarefas/", tarefa_id, "/mover")?;
+        self.enviar(&credencial.servidor, Some(&credencial.token), &caminho, &MovimentoDaTarefa { para })
+    }
+
+    /// `POST /v1/tarefas/:id/arquivar`: só do Backlog, de Falhou ou de Concluída.
+    pub fn arquivar_tarefa(&self, credencial: &Credencial, tarefa_id: &str) -> Result<Tarefa, ErroApi> {
+        self.pedir(credencial, &caminho_com_id("/v1/tarefas/", tarefa_id, "/arquivar")?)
+    }
+
+    /// `POST /v1/tarefas/:id/parar`: responde 204 sem corpo; sem tentativa em curso, 409
+    /// `sem_turno_ativo`. A tarefa parada chega pelo fluxo, em `tarefa_salva`.
+    pub fn parar_tarefa(&self, credencial: &Credencial, tarefa_id: &str) -> Result<(), ErroApi> {
+        let url = format!("{}{}", credencial.servidor, caminho_com_id("/v1/tarefas/", tarefa_id, "/parar")?);
+        ler_sem_corpo(self.agente.post(url).header("accept", "application/json").header("authorization", portador(credencial)).send_empty())
+    }
+
+    /// `GET /v1/tarefas/:id/passagens`: o histórico de colunas, em ordem crescente de `seq`.
+    pub fn listar_passagens(&self, credencial: &Credencial, tarefa_id: &str) -> Result<ListaPassagens, ErroApi> {
+        self.obter(credencial, &caminho_com_id("/v1/tarefas/", tarefa_id, "/passagens")?)
+    }
+
+    /// A página mais recente da conversa da tarefa, igual à de um bot.
+    pub fn listar_mensagens_da_tarefa(&self, credencial: &Credencial, tarefa_id: &str) -> Result<ListaMensagens, ErroApi> {
+        self.obter(credencial, &caminho_com_id("/v1/tarefas/", tarefa_id, "/mensagens")?)
+    }
+
+    /// A página anterior à mensagem de `seq` igual a `antes`, como em `listar_mensagens_anteriores`.
+    pub fn listar_mensagens_anteriores_da_tarefa(
+        &self,
+        credencial: &Credencial,
+        tarefa_id: &str,
+        antes: u64,
+    ) -> Result<ListaMensagens, ErroApi> {
+        self.obter(credencial, &caminho_com_id("/v1/tarefas/", tarefa_id, &format!("/mensagens?antes={antes}"))?)
+    }
+
+    /// `GET /v1/esteira`: parada, nenhuma tarefa em Pronta começa.
+    pub fn esteira(&self, credencial: &Credencial) -> Result<Esteira, ErroApi> {
+        self.obter(credencial, "/v1/esteira")
+    }
+
+    /// `POST /v1/esteira/retomar`: com a esteira já andando, só olha a fila.
+    pub fn retomar_esteira(&self, credencial: &Credencial) -> Result<Esteira, ErroApi> {
+        self.pedir(credencial, "/v1/esteira/retomar")
+    }
+
+    /// `GET /v1/templates`: do mais antigo para o mais novo.
+    pub fn listar_templates(&self, credencial: &Credencial) -> Result<ListaTemplates, ErroApi> {
+        self.obter(credencial, "/v1/templates")
+    }
+
+    /// `POST /v1/templates`: o template novo, sem tarefa nenhuma usando.
+    pub fn criar_template(&self, credencial: &Credencial, entrada: &TemplateEntrada) -> Result<Template, ErroApi> {
+        self.enviar(&credencial.servidor, Some(&credencial.token), "/v1/templates", entrada)
+    }
+
+    /// `PATCH /v1/templates/:id`: só os campos presentes mudam.
+    pub fn editar_template(&self, credencial: &Credencial, template_id: &str, edicao: &TemplateEdicao) -> Result<Template, ErroApi> {
+        self.alterar(credencial, &caminho_com_id("/v1/templates/", template_id, "")?, edicao)
+    }
+
+    /// `DELETE /v1/templates/:id`: responde 204 sem corpo. O template de uma tarefa viva fica: 409
+    /// `template_em_uso`.
+    pub fn apagar_template(&self, credencial: &Credencial, template_id: &str) -> Result<(), ErroApi> {
+        let url = format!("{}{}", credencial.servidor, caminho_com_id("/v1/templates/", template_id, "")?);
+        ler_sem_corpo(self.agente.delete(url).header("accept", "application/json").header("authorization", portador(credencial)).call())
+    }
+}
+
+/// O caminho de uma rota com um id no meio. Só um id com a forma dos do servidor entra nele.
+fn caminho_com_id(antes: &str, id: &str, depois: &str) -> Result<String, ErroApi> {
+    if !id_valido(id) {
+        return Err(ErroApi::IdInvalido);
+    }
+    Ok(format!("{antes}{id}{depois}"))
+}
+
+/// O endereço de uma rota de um motor. Só um id com a forma dos do catálogo entra no caminho.
+fn url_do_motor(credencial: &Credencial, motor: &str, rota: &str) -> Result<String, ErroApi> {
+    if !motor_valido(motor) {
+        return Err(ErroApi::IdInvalido);
+    }
+    Ok(format!("{}/v1/motores/{motor}/{rota}", credencial.servidor))
 }
 
 #[cfg(test)]
@@ -308,6 +503,65 @@ mod testes {
         let credencial = Credencial { servidor: morto, token: "t".repeat(43) };
         let resposta = Api::com_prazo(Duration::from_secs(5)).listar_bots(&credencial);
         assert!(matches!(resposta, Err(ErroApi::Rede(_))), "{resposta:?}");
+    }
+
+    #[test]
+    fn so_ids_de_motor_do_catalogo_entram_no_caminho() {
+        let credencial = Credencial { servidor: "https://bots.exemplo.com".into(), token: "t".repeat(43) };
+        assert_eq!(url_do_motor(&credencial, "claude-code", "chave"), Ok("https://bots.exemplo.com/v1/motores/claude-code/chave".into()));
+        for ruim in ["", "Codex", "../dispositivo", "codex/acesso", "codex?x=1", "-codex", &"m".repeat(41)] {
+            assert_eq!(url_do_motor(&credencial, ruim, "acesso"), Err(ErroApi::IdInvalido), "{ruim}");
+        }
+        // Recusado antes de sair: nem a chave chega a ir.
+        let api = Api::com_prazo(Duration::from_millis(1));
+        assert_eq!(api.guardar_chave(&credencial, "../dispositivo", "sk-ant-12345678"), Err(ErroApi::IdInvalido));
+    }
+
+    #[test]
+    fn so_ids_do_servidor_entram_nos_caminhos_de_ambiente_e_de_tarefa() {
+        assert_eq!(caminho_com_id("/v1/tarefas/", "abcdefgh12345678", "/mover"), Ok("/v1/tarefas/abcdefgh12345678/mover".into()));
+        for ruim in ["", "abc", "../dispositivo", "abcdefgh1234567/", "abcdefgh1234567?", "ABCDEFGH12345678", "abcdefgh123456789"] {
+            assert_eq!(caminho_com_id("/v1/tarefas/", ruim, ""), Err(ErroApi::IdInvalido), "{ruim}");
+        }
+
+        // Cada pedido novo com id recusa antes de sair: ninguém ouve no endereço, e quem tentasse a
+        // rede voltaria com outro erro.
+        let credencial = Credencial { servidor: "http://127.0.0.1:9".into(), token: "t".repeat(43) };
+        let api = Api::com_prazo(Duration::from_millis(1));
+        let ruim = "../dispositivo";
+        let entrada =
+            TarefaEntrada { bot_id: "abcdefgh12345678".into(), template_id: None, titulo: "t".into(), descricao: None, prioridade: None };
+        let edicao = TarefaEdicao { titulo: Some("t".into()), descricao: None, prioridade: None, bot_id: None, template_id: None };
+        let recusados = [
+            ("renomear_ambiente", api.renomear_ambiente(&credencial, ruim, &AmbienteEdicao { nome: "n".into() }).err()),
+            ("apagar_ambiente", api.apagar_ambiente(&credencial, ruim).err()),
+            ("listar_tarefas", api.listar_tarefas(&credencial, ruim, false).err()),
+            ("listar_tarefas com arquivadas", api.listar_tarefas(&credencial, ruim, true).err()),
+            ("criar_tarefa", api.criar_tarefa(&credencial, ruim, &entrada).err()),
+            ("obter_tarefa", api.obter_tarefa(&credencial, ruim).err()),
+            ("editar_tarefa", api.editar_tarefa(&credencial, ruim, &edicao).err()),
+            ("mover_tarefa", api.mover_tarefa(&credencial, ruim, MovimentoDaTarefaPara::Pronta).err()),
+            ("arquivar_tarefa", api.arquivar_tarefa(&credencial, ruim).err()),
+            ("parar_tarefa", api.parar_tarefa(&credencial, ruim).err()),
+            ("listar_passagens", api.listar_passagens(&credencial, ruim).err()),
+            ("listar_mensagens_da_tarefa", api.listar_mensagens_da_tarefa(&credencial, ruim).err()),
+            ("listar_mensagens_anteriores_da_tarefa", api.listar_mensagens_anteriores_da_tarefa(&credencial, ruim, 3).err()),
+        ];
+        for (pedido, erro) in recusados {
+            assert_eq!(erro, Some(ErroApi::IdInvalido), "{pedido}");
+        }
+    }
+
+    #[test]
+    fn so_ids_do_servidor_entram_nos_caminhos_de_template() {
+        // Recusado antes de sair: ninguém ouve no endereço.
+        let credencial = Credencial { servidor: "http://127.0.0.1:9".into(), token: "t".repeat(43) };
+        let api = Api::com_prazo(Duration::from_millis(1));
+        let edicao = TemplateEdicao { nome: Some("n".into()), instrucoes: None };
+        for ruim in ["", "abc", "../dispositivo", "abcdefgh1234567?", "ABCDEFGH12345678"] {
+            assert_eq!(api.editar_template(&credencial, ruim, &edicao).err(), Some(ErroApi::IdInvalido), "editar {ruim}");
+            assert_eq!(api.apagar_template(&credencial, ruim).err(), Some(ErroApi::IdInvalido), "apagar {ruim}");
+        }
     }
 
     #[test]

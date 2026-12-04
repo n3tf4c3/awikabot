@@ -12,6 +12,7 @@ const CODIGOS_DO_SERVIDOR = [
   'limite_de_turnos',
   'sem_turno_ativo',
   'ja_resolvida',
+  'sem_chave',
 ];
 
 describe('mensagemDoCodigo', () => {

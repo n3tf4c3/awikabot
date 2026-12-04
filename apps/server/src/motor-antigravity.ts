@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { comandoNaPastaDoBot, prepararConfiguracaoDoAntigravity, prepararPastaDaSessao } from './configuracao-antigravity';
 import { consultarServidor, type ConsultaDeFerramenta } from './gancho';
-import type { Motor, ResultadoMotor } from './motor';
+import { ajustarAmbiente, type Motor, type ResultadoMotor } from './motor';
 
 /**
  * Dirige o Antigravity sem modificação, pelo servidor ACP dele (`agy acp`): JSON-RPC 2.0, uma
@@ -147,16 +147,20 @@ export function criarMotorAntigravity(opcoes: {
   comandoDoGancho: string;
   prazoDaParadaMs?: number;
 }): Motor {
-  const comChave = textoOuNulo(opcoes.ambiente.GEMINI_API_KEY) !== null;
   return (pedido) => {
     const aoTextoInicial = (texto: string): { parar: () => void; fim: Promise<ResultadoMotor> } => {
       pedido.aoTexto(texto);
       return { parar: () => {}, fim: Promise.resolve({ estado: 'falhou', texto, sessao: pedido.sessao }) };
     };
 
+    // O acesso escolhido para o motor vale a cada turno: com a chave em `GEMINI_API_KEY`, a
+    // configuração manda o Antigravity falar direto com a API; sem ela, vale o login da conta.
+    const ambiente = ajustarAmbiente(opcoes.ambiente, pedido.ajusteDeAmbiente);
+    const comChave = textoOuNulo(ambiente.GEMINI_API_KEY) !== null;
+
     // Antes de o processo subir: a configuração reposta e a pasta da sessão esvaziada. O
     // Antigravity lê as duas no começo do turno; se alguma não ficar como esperado, o turno não começa.
-    const casa = casaDoMotor(opcoes.ambiente);
+    const casa = casaDoMotor(ambiente);
     // A pasta do bot leva só o id gerado pelo servidor; a da sessão repete esse nome, em outro lugar.
     const pastaDaSessao = path.join(path.resolve(opcoes.pastaDasSessoes), path.basename(pedido.pasta));
     const problema =
@@ -172,7 +176,7 @@ export function criarMotorAntigravity(opcoes: {
     const filho = spawn(opcoes.binario, [...(opcoes.prefixo ?? []), 'acp'], {
       cwd: pastaDaSessao,
       // O gancho do Antigravity herda este ambiente: é por ele que sabe de qual pasta o comando parte.
-      env: { ...opcoes.ambiente, AWIKA_PASTA_DO_BOT: pedido.pasta },
+      env: { ...ambiente, AWIKA_PASTA_DO_BOT: pedido.pasta },
       stdio: ['pipe', 'pipe', 'pipe'],
       // Num grupo próprio, para que parar mate também os comandos que o Antigravity abriu.
       detached: unix,

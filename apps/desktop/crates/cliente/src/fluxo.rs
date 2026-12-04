@@ -44,6 +44,9 @@ pub enum Conexao {
     Reconectando,
 }
 
+// Quase todo sinal é um evento, e cada um é entregue e consumido na hora: o tamanho do evento, que
+// cresce com o contrato, não se acumula em lugar nenhum.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sinal {
     Evento(Evento),

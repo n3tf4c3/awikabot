@@ -22,7 +22,7 @@ function id(seq: number): string {
 
 /** Mensagem `seq` do bot: ímpar é da pessoa, par é do bot. */
 function msg(seq: number, estado: Mensagem['estado'] = 'completa', texto = `texto ${seq}`): Mensagem {
-  return { id: id(seq), botId: BOT, seq, papel: seq % 2 === 1 ? 'usuario' : 'bot', texto, estado, criadaEm: seq };
+  return { id: id(seq), botId: BOT, seq, papel: seq % 2 === 1 ? 'usuario' : 'bot', texto, estado, criadaEm: seq, tarefaId: null };
 }
 
 function faixa(de: number, ate: number): Mensagem[] {
@@ -375,7 +375,7 @@ describe('aplicarEvento: turnos e ressincronização', () => {
   });
 
   it('bot_salvo não mexe na conversa', () => {
-    const bot = { id: BOT, nome: 'x', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null, cor: null, criadoEm: 1, atualizadoEm: 2, turnoAtivo: false };
+    const bot = { id: BOT, nome: 'x', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null, cor: null, acesso: null, criadoEm: 1, atualizadoEm: 2, turnoAtivo: false, tarefaAtiva: null };
     expect(aplicarEvento(emCurso, BOT, { tipo: 'bot_salvo', bot })).toBe(emCurso);
   });
 

@@ -220,6 +220,7 @@ describe('iniciarFluxoEventos', () => {
         estado: 'pendente',
         criadaEm: 10,
         resolvidaEm: null,
+        tarefaId: null,
       } as const;
       const pedida: Evento = { tipo: 'aprovacao_pedida', aprovacao: pendente };
       const resolvida: Evento = { tipo: 'aprovacao_resolvida', aprovacao: { ...pendente, estado: 'negada', resolvidaEm: 20 } };

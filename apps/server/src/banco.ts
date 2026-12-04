@@ -79,6 +79,103 @@ const MIGRACOES: string[] = [
   `
   ALTER TABLE bots ADD COLUMN cor TEXT;
   `,
+  // O acesso de cada bot: a assinatura ou a chave de API guardada para o motor dele. Bot de antes
+  // fica sem escolha e segue o acesso do motor, que é como ele já rodava.
+  `
+  ALTER TABLE bots ADD COLUMN acesso TEXT CHECK (acesso IN ('assinatura', 'chave'));
+  `,
+  // Os templates: o papel de um bot numa tarefa. Nascem três, que a pessoa pode editar ou apagar.
+  // O texto deles é o desta migração para sempre: mudar o que um banco novo recebe é outra migração.
+  `
+  CREATE TABLE templates (
+    id TEXT PRIMARY KEY,
+    nome TEXT NOT NULL,
+    instrucoes TEXT NOT NULL,
+    criado_em INTEGER NOT NULL,
+    atualizado_em INTEGER NOT NULL
+  ) STRICT;
+
+  INSERT INTO templates (id, nome, instrucoes, criado_em, atualizado_em) VALUES
+    (
+      'tplprogramador01',
+      'Programador',
+      'Faça a tarefa na pasta de trabalho. Antes de mudar algo, leia o que já existe e siga o estilo do projeto. Mude só o que a tarefa pede. Ao terminar, rode os testes que houver e diga o que mudou, em quais arquivos, e o que não foi conferido.',
+      unixepoch() * 1000,
+      unixepoch() * 1000
+    ),
+    (
+      'tplrevisor000001',
+      'Revisor',
+      'Revise a entrega da tarefa sem mudar nenhum arquivo. Leia o que mudou e confira contra o que a tarefa pede. Liste cada problema com o arquivo e o motivo, do mais grave ao menos grave. Se não achar problema, diga isso em uma linha.',
+      unixepoch() * 1000 + 1,
+      unixepoch() * 1000 + 1
+    ),
+    (
+      'tplpesquisador01',
+      'Pesquisador',
+      'Levante o que a tarefa pergunta sem mudar nenhum arquivo. Diga de onde vem cada informação e separe o que foi conferido do que é suposição. Termine com uma recomendação curta.',
+      unixepoch() * 1000 + 2,
+      unixepoch() * 1000 + 2
+    );
+  `,
+  // A esteira: o ambiente, que é uma pasta de trabalho; as tarefas dele; e cada passagem de coluna
+  // de uma tarefa. A pasta não é coluna: sai do id do ambiente. Só tem `CHECK` o que é estável: a
+  // coluna já aceita `revisao`, da etapa de revisão, e `desfecho` e `causa` são texto, porque o
+  // vocabulário deles cresce e um `CHECK` só muda recriando a tabela. Os dois índices únicos são a
+  // trava, no banco, de uma tarefa rodando por ambiente e uma por bot.
+  `
+  CREATE TABLE ambientes (
+    id TEXT PRIMARY KEY,
+    nome TEXT NOT NULL,
+    criado_em INTEGER NOT NULL,
+    atualizado_em INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE tarefas (
+    id TEXT PRIMARY KEY,
+    ambiente_id TEXT NOT NULL REFERENCES ambientes (id),
+    bot_id TEXT NOT NULL REFERENCES bots (id),
+    template_id TEXT REFERENCES templates (id) ON DELETE SET NULL,
+    titulo TEXT NOT NULL,
+    descricao TEXT NOT NULL,
+    prioridade INTEGER NOT NULL CHECK (prioridade >= 0),
+    coluna TEXT NOT NULL CHECK (coluna IN ('backlog', 'pronta', 'rodando', 'revisao', 'falhou', 'concluida')),
+    desfecho TEXT,
+    tentativas INTEGER NOT NULL DEFAULT 0 CHECK (tentativas >= 0),
+    sessao_motor TEXT,
+    pronta_em INTEGER,
+    arquivada_em INTEGER,
+    criada_em INTEGER NOT NULL,
+    atualizada_em INTEGER NOT NULL,
+    CHECK (coluna <> 'pronta' OR pronta_em IS NOT NULL)
+  ) STRICT;
+
+  CREATE TABLE tarefa_passagens (
+    id TEXT PRIMARY KEY,
+    tarefa_id TEXT NOT NULL REFERENCES tarefas (id),
+    seq INTEGER NOT NULL,
+    de TEXT,
+    para TEXT NOT NULL,
+    causa TEXT NOT NULL,
+    mensagem_id TEXT REFERENCES mensagens (id),
+    criada_em INTEGER NOT NULL,
+    UNIQUE (tarefa_id, seq)
+  ) STRICT;
+
+  CREATE INDEX tarefas_por_ambiente ON tarefas (ambiente_id, criada_em, id);
+  CREATE INDEX tarefas_da_fila ON tarefas (prioridade DESC, pronta_em, id)
+    WHERE coluna = 'pronta' AND arquivada_em IS NULL;
+  CREATE UNIQUE INDEX tarefa_rodando_por_ambiente ON tarefas (ambiente_id) WHERE coluna = 'rodando';
+  CREATE UNIQUE INDEX tarefa_rodando_por_bot ON tarefas (bot_id) WHERE coluna = 'rodando';
+  `,
+  // As mensagens e os pedidos de aprovação de uma tarefa moram nas tabelas de sempre, com o bot que
+  // a executa e a ordem dele, e levam a tarefa: `NULL` é a conversa do bot. O índice é a página de
+  // mensagens de uma tarefa, e só tem as linhas de tarefa.
+  `
+  ALTER TABLE mensagens ADD COLUMN tarefa_id TEXT REFERENCES tarefas (id);
+  ALTER TABLE aprovacoes ADD COLUMN tarefa_id TEXT REFERENCES tarefas (id);
+  CREATE INDEX mensagens_por_tarefa ON mensagens (tarefa_id, seq) WHERE tarefa_id IS NOT NULL;
+  `,
 ];
 
 /** A versão do esquema que este servidor grava: o `user_version` depois de todas as migrações. */
@@ -107,8 +204,17 @@ const OBJETOS_DO_ESQUEMA: readonly { tipo: 'table' | 'index'; nome: string }[] =
   { tipo: 'table', nome: 'bots' },
   { tipo: 'table', nome: 'mensagens' },
   { tipo: 'table', nome: 'aprovacoes' },
+  { tipo: 'table', nome: 'templates' },
+  { tipo: 'table', nome: 'ambientes' },
+  { tipo: 'table', nome: 'tarefas' },
+  { tipo: 'table', nome: 'tarefa_passagens' },
   { tipo: 'index', nome: 'aprovacoes_pendentes' },
   { tipo: 'index', nome: 'aprovacoes_por_mensagem' },
+  { tipo: 'index', nome: 'tarefas_por_ambiente' },
+  { tipo: 'index', nome: 'tarefas_da_fila' },
+  { tipo: 'index', nome: 'tarefa_rodando_por_ambiente' },
+  { tipo: 'index', nome: 'tarefa_rodando_por_bot' },
+  { tipo: 'index', nome: 'mensagens_por_tarefa' },
 ];
 
 /**

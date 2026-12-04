@@ -5,6 +5,7 @@ import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { EsquemaBotEntrada, MOTOR_PADRAO } from '@awikabot/core';
 import pacote from '../package.json' with { type: 'json' };
+import { AcessosDosMotores } from './acessos';
 import { criarApp } from './app';
 import { expirarPendentesNaPartida, GestorDeAprovacoes } from './aprovacoes';
 import { AvisoPush } from './aviso';
@@ -13,20 +14,22 @@ import { abrirBanco, EsquemaIncompleto, EsquemaMaisNovo, type Banco } from './ba
 import { marcarInterrompidas } from './conversa';
 import { criarCodigo, LimitadorDeTentativas, listarDispositivos, revogar, revogarTodos } from './dispositivos';
 import { ambienteDoMotor, EnvInvalida, lerEnv, lerEnvDoGancho, lerPastaDoBot, type Env } from './env';
+import { Esteira } from './esteira';
 import { Barramento } from './eventos';
-import { esforcoValido, MOTOR_ANTIGRAVITY, MOTOR_CODEX, motorDoCatalogo } from './catalogo';
+import { CATALOGO, esforcoValido, MOTOR_ANTIGRAVITY, MOTOR_CODEX, motorDoCatalogo } from './catalogo';
 import { EsquemaPergunta, subirEscada, type Pergunta } from './decisao';
 import { criarJuiz } from './juiz';
 import { decidirNoGanchoDoAntigravity } from './configuracao-antigravity';
 import { codexGerenciadoInstalado, configuracaoDoCodexToml, requisitosDoCodexToml } from './configuracao-codex';
 import { configuracaoGerenciada, gerenciadaInstalada } from './configuracao-motor';
 import { criarAppDoGancho, executarGancho, Ganchos } from './gancho';
-import { despacharPorMotor, type Motor } from './motor';
+import { comAcesso, despacharPorMotor, type Motor } from './motor';
 import { criarMotorAntigravity } from './motor-antigravity';
 import { criarMotorClaudeCode } from './motor-claude-code';
 import { criarMotorCodex } from './motor-codex';
 import { criarMotorSimulado } from './motor-simulado';
 import { conferirSaude, registrarProcesso } from './saude';
+import { marcarTarefasInterrompidas } from './tarefas';
 import { GestorDeTurnos } from './turnos';
 
 function lerEnvOuSair(): Env {
@@ -78,10 +81,35 @@ function criarMotores(env: Env): Motor {
       });
 }
 
+/**
+ * O acesso de cada motor, escolhido pelo app: a assinatura ou uma chave de API, guardadas em
+ * `acessos/`, fora do banco e do backup.
+ */
+function criarAcessos(env: Env): AcessosDosMotores {
+  return new AcessosDosMotores({
+    pasta: path.join(env.AWIKA_DADOS, 'acessos'),
+    catalogo: CATALOGO,
+    ambientes: {
+      [MOTOR_PADRAO]: ambienteDoMotor(process.env, 'claude-code'),
+      [MOTOR_CODEX]: ambienteDoMotor(process.env, 'codex'),
+      [MOTOR_ANTIGRAVITY]: ambienteDoMotor(process.env, 'antigravity'),
+    },
+    codex: { binario: env.AWIKA_CODEX_BIN },
+  });
+}
+
+/** Os motores com o acesso aplicado a cada turno: o do bot, se ele escolheu um, ou o do motor, que é também o do juiz. */
+function criarMotoresComAcesso(env: Env, acessos: AcessosDosMotores): Motor {
+  return comAcesso(criarMotores(env), (motor, acesso) => acessos.ajusteDoTurno(motor, acesso));
+}
+
 function servir(env: Env, banco: Banco): void {
-  const motor = criarMotores(env);
+  const acessos = criarAcessos(env);
+  const motor = criarMotoresComAcesso(env, acessos);
   const interrompidas = marcarInterrompidas(banco);
   expirarPendentesNaPartida(banco);
+  // A tarefa que rodava vira falha da tentativa. Nada volta a rodar sozinho, nem ela, nem as da fila.
+  const tarefasInterrompidas = marcarTarefasInterrompidas(banco);
 
   const barramento = new Barramento();
   const aprovacoes = new GestorDeAprovacoes({ banco, barramento });
@@ -95,12 +123,18 @@ function servir(env: Env, banco: Banco): void {
     });
   }
   const ganchos = new Ganchos();
+  // As pastas dos bots e as dos ambientes moram na mesma raiz, que é a que o backup leva.
+  const trabalho = path.join(env.AWIKA_DADOS, 'trabalho');
+  // O gestor chama a esteira, e a esteira precisa do gestor: ela nasce logo depois dele.
+  let esteira: Esteira | null = null;
   const turnos = new GestorDeTurnos({
     banco,
     motor,
     barramento,
     limite: env.AWIKA_TURNOS_SIMULTANEOS,
-    pastaDosBots: path.join(env.AWIKA_DADOS, 'trabalho'),
+    pastaDosBots: trabalho,
+    // Todo turno que termina, de conversa ou de tarefa, solta um bot e uma vaga: a fila é olhada de novo.
+    aoLiberar: () => esteira?.despachar(),
     aprovacoes: {
       ganchos,
       aprovacoes,
@@ -108,13 +142,18 @@ function servir(env: Env, banco: Banco): void {
       porta: env.AWIKA_PORTA_GANCHO,
     },
   });
+  // Criada depois de as tarefas interrompidas virarem falha: com tarefa em Pronta, começa parada.
+  esteira = new Esteira({ banco, turnos, barramento, raiz: trabalho });
+  const esteiraParada = !esteira.estado().andando;
   const app = criarApp({
     versao: pacote.version,
     banco,
     barramento,
     turnos,
+    esteira,
     aprovacoes,
     limitador: new LimitadorDeTentativas(),
+    acessos,
     motoresEmProva: env.AWIKA_MOTORES_EM_PROVA,
   });
 
@@ -129,6 +168,8 @@ function servir(env: Env, banco: Banco): void {
     console.log(`awikabot ${pacote.version} ouvindo em ${env.AWIKA_HOST}:${env.AWIKA_PORTA}, motor ${env.AWIKA_MOTOR === 'simulado' ? 'simulado' : 'de cada bot'}`);
     if (env.AWIKA_MOTORES_EM_PROVA.length > 0) console.log(`Motores em prova, que aceitam bot novo: ${env.AWIKA_MOTORES_EM_PROVA.join(', ')}`);
     if (interrompidas > 0) console.log(`${interrompidas} turno(s) interrompido(s) na última parada foram marcados como falha.`);
+    if (tarefasInterrompidas > 0) console.log(`${tarefasInterrompidas} tarefa(s) que rodavam na última parada foram para "Falhou".`);
+    if (esteiraParada) console.log('Há tarefa em "Pronta": a esteira espera ser retomada pelo app.');
   }) as Server;
   // A vigia da saúde precisa saber qual processo derrubar se o servidor travar.
   const esquecerProcesso = registrarProcesso(env.AWIKA_DADOS);
@@ -198,7 +239,7 @@ async function julgar(env: Env, opcoes: string[]): Promise<void> {
     return;
   }
 
-  const motor = criarMotores(env);
+  const motor = criarMotoresComAcesso(env, criarAcessos(env));
   const ganchos = new Ganchos();
   const servidorDoGancho = serve({ fetch: criarAppDoGancho({ ganchos, aprovacoes: null }).fetch, hostname: '127.0.0.1', port: 0 }) as Server;
   await new Promise<void>((pronto) => servidorDoGancho.once('listening', () => pronto()));

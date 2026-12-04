@@ -1,11 +1,14 @@
-# Prova visual do app de desktop no Windows: abre o app de verdade contra um servidor local com o
+﻿# Prova visual do app de desktop no Windows: abre o app de verdade contra um servidor local com o
 # motor simulado e percorre o que só a tela mostra, gravando capturas da janela dele em cada passo:
 # parear, criar um bot pelo formulário, aprovar e negar um pedido no cartão, parar uma resposta,
 # receber o aviso do sistema com a janela minimizada, levar o teclado aos botões do cartão com Tab,
 # carregar as mensagens anteriores de uma conversa longa, ver o botão de descer avisar de mensagem
-# nova sem puxar a leitura para o fim, fechar e reabrir com a sessão que estava no cofre do
-# sistema, no tema claro, recolher e abrir a barra dos bots, e desparear com o servidor fora do
-# ar, que deixa um aviso na tela de pareamento até o "Tentar de novo" depois de o servidor voltar.
+# nova sem puxar a leitura para o fim, percorrer o quadro de tarefas (criar um ambiente e uma tarefa
+# pelos formulários, ver as tarefas mudarem de coluna, abrir uma tarefa pela conversa do bot e
+# aprovar o pedido dela pelo teclado, arquivar, ver as arquivadas e os templates), fechar e reabrir
+# com a sessão que estava no cofre do sistema, no tema claro, recolher e abrir a barra dos bots,
+# rever o quadro no tema claro, e desparear com o servidor fora do ar, que deixa um aviso na tela de
+# pareamento até o "Tentar de novo" depois de o servidor voltar.
 #
 #   pnpm server:build
 #   cargo build -p awikabot-desktop      (em apps/desktop)
@@ -39,8 +42,14 @@ New-Item -ItemType Directory -Force $dados | Out-Null
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
 public static class JanelaDoApp {
+    public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hwnd, StringBuilder sb, int max);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int comando);
@@ -48,6 +57,24 @@ public static class JanelaDoApp {
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT ponto);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    // A janela principal do app pelo título: em sessão elevada o MainWindowHandle do .NET pode
+    // apontar para a sobreposição UAC_InputIndicatorOverlayWnd (50x50, sem título) em vez da janela.
+    public static IntPtr JanelaPrincipal(uint alvo, string titulo) {
+        IntPtr achada = IntPtr.Zero;
+        EnumWindows((hwnd, _) => {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != alvo || !IsWindowVisible(hwnd)) return true;
+            var sb = new StringBuilder(128);
+            GetWindowTextW(hwnd, sb, sb.Capacity);
+            if (sb.ToString() == titulo) {
+                achada = hwnd;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return achada;
+    }
 }
 '@
 
@@ -72,8 +99,7 @@ function AbrirApp([string]$tema) {
     # A primeira abertura depois de um build pode levar perto de dez segundos.
     for ($i = 0; $i -lt 120 -and $script:janela -eq [IntPtr]::Zero; $i++) {
         Start-Sleep -Milliseconds 250
-        $script:app.Refresh()
-        $script:janela = $script:app.MainWindowHandle
+        $script:janela = [JanelaDoApp]::JanelaPrincipal([uint32]$script:app.Id, 'awikabot')
     }
     if ($script:janela -eq [IntPtr]::Zero) { throw 'a janela do app nao apareceu' }
     Start-Sleep -Milliseconds 1500
@@ -180,6 +206,38 @@ function EsperarTurno([string]$botId, [string]$token) {
     }
     throw "o bot $botId nao terminou a resposta"
 }
+# O servidor responde JSON sem charset, e o Windows PowerShell 5.1 lê isso como Latin-1: o que vem do
+# servidor com acento chega trocado. As conferências abaixo comparam só o que é ASCII.
+# Cria uma tarefa num ambiente, como outro aparelho faria; ela nasce no Backlog.
+function NovaTarefa([string]$ambienteId, [string]$botId, [string]$titulo, [string]$token) {
+    Pedir 'POST' "/v1/ambientes/$ambienteId/tarefas" @{ botId = $botId; titulo = $titulo } $token
+}
+function MoverTarefa([string]$tarefaId, [string]$para, [string]$token) {
+    Pedir 'POST' "/v1/tarefas/$tarefaId/mover" @{ para = $para } $token | Out-Null
+}
+# Espera a tarefa chegar a uma coluna, como outro aparelho a veria: só o servidor diz que chegou.
+function EsperarColuna([string]$tarefaId, [string]$coluna, [string]$token) {
+    for ($i = 0; $i -lt 80; $i++) {
+        if ((Pedir 'GET' "/v1/tarefas/$tarefaId" $null $token).coluna -eq $coluna) { return }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "a tarefa $tarefaId nao chegou a coluna $coluna"
+}
+# Os pedidos de aprovação pendentes de uma tarefa, e a espera por uma quantidade deles.
+function PedidosPendentesDaTarefa([string]$tarefaId, [string]$token) {
+    @((Pedir 'GET' '/v1/aprovacoes' $null $token).aprovacoes | Where-Object { $_.tarefaId -eq $tarefaId })
+}
+function EsperarPedidosDaTarefa([string]$tarefaId, [string]$token, [int]$quantos) {
+    for ($i = 0; $i -lt 80; $i++) {
+        if (@(PedidosPendentesDaTarefa $tarefaId $token).Count -eq $quantos) { return }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "a tarefa $tarefaId nao ficou com $quantos pedido(s) pendente(s)"
+}
+# Uma conferência que para a prova: o que a captura mostra tem de bater com o que o servidor diz.
+function Exigir([bool]$condicao, [string]$oQue) {
+    if (-not $condicao) { throw "a prova esperava: $oQue" }
+}
 
 # Onde ficam os botões, na janela do tamanho em que o app abre (980 por 680).
 $novoBot = @(190, 27)        # no alto da lateral
@@ -192,9 +250,31 @@ $carregarAnteriores = @(610, 88) # no alto da conversa, rolada até o começo
 $descer = @(884, 594)        # no canto de baixo da conversa, acima do campo de mensagem
 $parar = @(938, 653)         # à direita do campo de mensagem, no lugar do "Enviar"
 $desparear = @(119, 653)     # no pé da lateral
-$recolherBarra = @(212, 615) # à direita do estado da conexão, acima do "Desparear"
+$motores = @(119, 615)       # acima do "Desparear"
+$recolherBarra = @(212, 577) # à direita do estado da conexão, acima do "Motores"
 $abrirBarra = @(28, 615)     # na barra recolhida, acima do ícone de desparear
 $tentarDesparear = @(356, 274) # abaixo do aviso do despareamento sem servidor, que ocupa três linhas
+# O quadro de tarefas. Com um ambiente só, ele é a única linha da seção "Ambientes", entre a lista
+# de bots e o rodapé da lateral.
+$novoAmbiente = @(169, 498)      # o botão da seção; com um ambiente na lista ele sobe quatro pontos, e o clique ainda o pega
+$primeiroAmbiente = @(60, 530)   # a linha do ambiente
+$cabecalhoTemplates = @(632, 27) # os botões do cabeçalho do quadro
+$cabecalhoArquivadas = @(728, 27)
+$novaTarefa = @(920, 27)
+$tarefaBotArquivo = @(380, 380)       # no formulário de tarefa: a terceira opção da lista de bots,
+$tarefaTemplateRevisor = @(519, 466)  # o terceiro template,
+$tarefaPrioridadeAlta = @(421, 552)   # a prioridade "Alta"
+$salvarTarefa = @(286, 616)
+$pararDoCartao = @(610, 185)     # o botão do primeiro cartão da coluna Rodando, com o selo de espera
+$cartaoRodando = @(610, 125)     # o título do mesmo cartão
+$quartoBot = @(120, 166)          # a quarta linha da lista de bots
+$abrirTarefaDoBot = @(900, 99)   # na conversa de um bot sem mensagens, que roda uma tarefa: a linha da tarefa fica no alto
+$voltarAoQuadro = @(286, 82)     # na tarefa aberta
+$arquivarDoCartao = @(899, 182)  # o botão do primeiro cartão da coluna Concluída
+$primeiraArquivada = @(500, 127) # a primeira linha da lista de arquivadas
+$novoTemplate = @(831, 82)       # na tela de templates
+$fecharTemplates = @(932, 82)
+$salvarTemplate = @(286, 378)    # no formulário de template
 
 try {
     SubirServidor
@@ -316,6 +396,130 @@ try {
     Start-Sleep -Milliseconds 1000
     Capturar '21-de-volta-ao-fim.png'
 
+    # --- O quadro de tarefas: o ambiente criado pelo formulário da lateral ----------------
+    $scout = @((Pedir 'GET' '/v1/bots' $null $outro.token).bots | Where-Object { $_.nome -eq 'Scout' })[0]
+    Exigir ($scout -and $bot -and $arquivo) 'os tres bots da prova no servidor'
+    Capturar '30-lateral-com-a-secao-de-ambientes.png'
+    Clicar $novoAmbiente[0] $novoAmbiente[1]
+    Start-Sleep -Milliseconds 800
+    Digitar 'Obras do site'
+    Capturar '31-formulario-de-ambiente.png'
+    Tecla 0x0D
+    Start-Sleep -Milliseconds 1500
+    $ambientes = @((Pedir 'GET' '/v1/ambientes' $null $outro.token).ambientes)
+    Exigir ($ambientes.Count -eq 1 -and $ambientes[0].nome -eq 'Obras do site') 'o ambiente criado pelo formulario no servidor'
+    $ambiente = $ambientes[0]
+    Capturar '32-quadro-vazio.png'
+
+    # --- A tarefa do formulário: título comprido, bot, template e prioridade escolhidos nas listas
+    $tituloLongo = "Revisar o contrato do servidor e do app para a tela do quadro, conferindo cada rota nova, cada limite e cada aprova$cedilha${til}o"
+    Clicar $novaTarefa[0] $novaTarefa[1]
+    Start-Sleep -Milliseconds 1000
+    Digitar $tituloLongo
+    Tecla 0x09                 # na descrição, Enter quebra a linha
+    Digitar "Ler os esquemas em packages/core e comparar com o que o desktop envia."
+    Tecla 0x0D
+    Digitar "Anotar o que divergir, sem mexer no c$([char]0xF3)digo."
+    Clicar $tarefaBotArquivo[0] $tarefaBotArquivo[1]
+    Clicar $tarefaTemplateRevisor[0] $tarefaTemplateRevisor[1]
+    Clicar $tarefaPrioridadeAlta[0] $tarefaPrioridadeAlta[1]
+    Capturar '33-formulario-de-tarefa.png'
+    Clicar $salvarTarefa[0] $salvarTarefa[1]
+    Start-Sleep -Milliseconds 1500
+    $tarefas = @((Pedir 'GET' "/v1/ambientes/$($ambiente.id)/tarefas" $null $outro.token).tarefas)
+    $t1 = $tarefas[0]
+    Exigir ($tarefas.Count -eq 1 -and $t1.titulo.StartsWith("Revisar o contrato do servidor e do app") -and $t1.titulo.Length -ge $tituloLongo.Length -and $t1.botId -eq $arquivo.id -and $t1.templateId -and $t1.prioridade -eq 2 -and $t1.coluna -eq 'backlog') 'a tarefa do formulario no Backlog, com o bot, o template e a prioridade escolhidos'
+    Capturar '34-quadro-com-a-tarefa-nova.png'
+
+    # --- Outro aparelho põe tarefas para rodar, e o quadro as mostra mudando de coluna ------
+    # A primeira pede aprovação e é parada pelo botão do cartão: vai para Falhou.
+    $t4 = NovaTarefa $ambiente.id $scout.id '!comando date' $outro.token
+    MoverTarefa $t4.id 'pronta' $outro.token
+    EsperarColuna $t4.id 'rodando' $outro.token
+    EsperarPedidosDaTarefa $t4.id $outro.token 1
+    Start-Sleep -Milliseconds 800
+    Capturar '35-cartao-com-o-selo-de-espera-de-aprovacao.png'
+    Clicar $pararDoCartao[0] $pararDoCartao[1]
+    EsperarColuna $t4.id 'falhou' $outro.token
+    Exigir ((Pedir 'GET' "/v1/tarefas/$($t4.id)" $null $outro.token).desfecho -eq 'parada') 'a tarefa parada pelo cartao no Falhou, com o desfecho "parada"'
+    # A segunda conclui sozinha.
+    $t3 = NovaTarefa $ambiente.id $scout.id "Resumir as $([char]0xFA)ltimas mudan$($cedilha)as do ambiente" $outro.token
+    MoverTarefa $t3.id 'pronta' $outro.token
+    EsperarColuna $t3.id 'concluida' $outro.token
+    # A terceira, de um bot novo, pede aprovação e fica esperando; a quarta, do mesmo bot, espera a vez em Pronta.
+    $relator = Pedir 'POST' '/v1/bots' @{ nome = 'Relator' } $outro.token
+    $t2 = NovaTarefa $ambiente.id $relator.id '!comando ls -la /dados' $outro.token
+    MoverTarefa $t2.id 'pronta' $outro.token
+    EsperarColuna $t2.id 'rodando' $outro.token
+    EsperarPedidosDaTarefa $t2.id $outro.token 1
+    $t5 = NovaTarefa $ambiente.id $relator.id 'Conferir as mensagens de erro do formulario' $outro.token
+    MoverTarefa $t5.id 'pronta' $outro.token
+    EsperarColuna $t5.id 'pronta' $outro.token
+    Start-Sleep -Milliseconds 1000
+    Capturar '36-quadro-com-as-cinco-colunas.png'
+
+    # --- A conversa do bot que roda a tarefa leva a ela, e o teclado aprova ---------------
+    Clicar $quartoBot[0] $quartoBot[1]
+    Start-Sleep -Milliseconds 1200
+    Capturar '37-conversa-do-bot-com-a-tarefa.png'
+    Clicar $abrirTarefaDoBot[0] $abrirTarefaDoBot[1]
+    Start-Sleep -Milliseconds 1500
+    Capturar '38-tarefa-aberta-com-o-pedido.png'
+    Tecla 0x09                 # Tab: do campo ao "Aprovar" do cartão da tarefa
+    Start-Sleep -Milliseconds 400
+    Capturar '39-teclado-no-aprovar-da-tarefa.png'
+    Tecla 0x20                 # Espaço aprova
+    EsperarColuna $t2.id 'concluida' $outro.token
+    EsperarColuna $t5.id 'concluida' $outro.token   # a que esperava a vez roda quando o bot fica livre
+    Start-Sleep -Milliseconds 1200
+    Capturar '40-tarefa-aprovada-pelo-teclado.png'
+    "pedidos da tarefa depois do Espaco: $(@(PedidosPendentesDaTarefa $t2.id $outro.token).Count)"
+    Clicar $voltarAoQuadro[0] $voltarAoQuadro[1]
+    Start-Sleep -Milliseconds 800
+    Capturar '41-quadro-depois-de-aprovar.png'
+
+    # --- Arquivar pelo cartão, a lista de arquivadas e uma arquivada aberta --------------
+    Clicar $arquivarDoCartao[0] $arquivarDoCartao[1]
+    Start-Sleep -Milliseconds 1000
+    $arquivadas = @((Pedir 'GET' "/v1/ambientes/$($ambiente.id)/tarefas?arquivadas=1" $null $outro.token).tarefas | Where-Object { $_.arquivadaEm })
+    Exigir ($arquivadas.Count -eq 1 -and $arquivadas[0].id -eq $t5.id) 'a tarefa mais nova da coluna Concluida arquivada pelo botao do cartao'
+    Capturar '42-quadro-depois-de-arquivar.png'
+    Clicar $cabecalhoArquivadas[0] $cabecalhoArquivadas[1]
+    Start-Sleep -Milliseconds 1000
+    Capturar '43-lista-de-arquivadas.png'
+    Clicar $primeiraArquivada[0] $primeiraArquivada[1]
+    Start-Sleep -Milliseconds 1500
+    Capturar '44-arquivada-aberta.png'
+    Tecla 0x1B                 # Esc fecha a arquivada, depois a lista
+    Start-Sleep -Milliseconds 500
+    Tecla 0x1B
+    Start-Sleep -Milliseconds 500
+
+    # --- Templates: a lista, o formulário e o template novo -----------------------------
+    Clicar $cabecalhoTemplates[0] $cabecalhoTemplates[1]
+    Start-Sleep -Milliseconds 1000
+    Capturar '45-templates.png'
+    Clicar $novoTemplate[0] $novoTemplate[1]
+    Start-Sleep -Milliseconds 800
+    Digitar 'Documentador'
+    Tecla 0x09
+    Digitar "Escreva o que mudou, em portugu$([char]0xEA)s claro."
+    Tecla 0x0D
+    Digitar "N$($til)o mude nenhum arquivo de c$([char]0xF3)digo."
+    Capturar '46-formulario-de-template.png'
+    Clicar $salvarTemplate[0] $salvarTemplate[1]
+    Start-Sleep -Milliseconds 1200
+    $templates = @((Pedir 'GET' '/v1/templates' $null $outro.token).templates)
+    Exigir ($templates.Count -eq 4 -and @($templates | Where-Object { $_.nome -eq 'Documentador' }).Count -eq 1) 'o template do formulario no servidor, ao lado dos tres de fabrica'
+    Capturar '47-template-criado.png'
+    Clicar $fecharTemplates[0] $fecharTemplates[1]
+    Start-Sleep -Milliseconds 800
+    # Uma última tarefa pede aprovação e fica esperando, para a prova do tema claro ter um cartão.
+    $t6 = NovaTarefa $ambiente.id $relator.id '!comando date' $outro.token
+    MoverTarefa $t6.id 'pronta' $outro.token
+    EsperarColuna $t6.id 'rodando' $outro.token
+    EsperarPedidosDaTarefa $t6.id $outro.token 1
+
     # --- Fechar e reabrir, agora no tema claro: a sessão volta do cofre -----------------
     FecharApp
     AbrirApp 'claro'
@@ -326,6 +530,12 @@ try {
     Capturar '14-formulario-no-tema-claro.png'
     Tecla 0x1B                 # Esc fecha o formulário
     Start-Sleep -Milliseconds 500
+    # A tela "Motores" abre pelo botão da lateral e fecha com Esc.
+    Clicar $motores[0] $motores[1]
+    Start-Sleep -Milliseconds 800
+    Capturar '14a-motores-no-tema-claro.png'
+    Tecla 0x1B
+    Start-Sleep -Milliseconds 500
     # A barra recolhe para os fantasminhas e abre de novo, com o "Desparear" no lugar de sempre.
     Clicar $recolherBarra[0] $recolherBarra[1]
     Start-Sleep -Milliseconds 800
@@ -333,6 +543,30 @@ try {
     Clicar $abrirBarra[0] $abrirBarra[1]
     Start-Sleep -Milliseconds 800
     Capturar '14c-barra-aberta-de-novo.png'
+
+    # --- O quadro no tema claro: as colunas, a tarefa com o pedido, os templates e o formulário
+    Clicar $primeiroAmbiente[0] $primeiroAmbiente[1]
+    Start-Sleep -Milliseconds 1500
+    Capturar '48-quadro-no-tema-claro.png'
+    Clicar $cartaoRodando[0] $cartaoRodando[1]
+    Start-Sleep -Milliseconds 1500
+    Capturar '49-tarefa-no-tema-claro.png'
+    Tecla 0x09                 # Tab: ao "Aprovar" do cartão da tarefa
+    Start-Sleep -Milliseconds 400
+    Capturar '50-teclado-no-aprovar-no-tema-claro.png'
+    Tecla 0x1B                 # Esc fecha a tarefa
+    Start-Sleep -Milliseconds 600
+    Clicar $cabecalhoTemplates[0] $cabecalhoTemplates[1]
+    Start-Sleep -Milliseconds 1000
+    Capturar '51-templates-no-tema-claro.png'
+    Tecla 0x1B
+    Start-Sleep -Milliseconds 600
+    Clicar $novaTarefa[0] $novaTarefa[1]
+    Start-Sleep -Milliseconds 1000
+    Capturar '52-formulario-de-tarefa-no-tema-claro.png'
+    Tecla 0x1B
+    Start-Sleep -Milliseconds 500
+    "pedidos pendentes da ultima tarefa, que a prova nao decidiu: $(@(PedidosPendentesDaTarefa $t6.id $outro.token).Count)"
 
     # --- Desparear com o servidor fora do ar: a tela diz que o acesso pode continuar -----
     "aparelhos ativos no servidor antes de desparear: $(AparelhosAtivos)"

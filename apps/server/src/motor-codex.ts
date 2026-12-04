@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { configuracaoDoCodexPorOpcao } from './configuracao-codex';
 import { consultarServidor, type ConsultaDeFerramenta } from './gancho';
-import type { Motor, ResultadoMotor } from './motor';
+import { ajustarAmbiente, type Motor, type ResultadoMotor } from './motor';
 
 /**
  * Dirige o Codex sem modificação, pelo servidor de aplicativo (`codex app-server`): JSON-RPC, uma
@@ -232,7 +232,9 @@ export function criarMotorCodex(opcoes: {
     const unix = process.platform !== 'win32';
     const filho = spawn(opcoes.binario, [...(opcoes.prefixo ?? []), ...argumentosDoCodex(opcoes.configuracaoGerenciada)], {
       cwd: pedido.pasta,
-      env: opcoes.ambiente,
+      // Com a chave de API, o `CODEX_HOME` é outra pasta, só com o login por chave: o `app-server`
+      // não lê a chave do ambiente, e o login por chave apagaria o da conta na pasta de sempre.
+      env: ajustarAmbiente(opcoes.ambiente, pedido.ajusteDeAmbiente),
       stdio: ['pipe', 'pipe', 'pipe'],
       // Num grupo próprio, para que parar mate também os comandos que o Codex abriu.
       detached: unix,

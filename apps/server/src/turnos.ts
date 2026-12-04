@@ -3,15 +3,32 @@ import path from 'node:path';
 import type { Mensagem } from '@awikabot/core';
 import type { GestorDeAprovacoes } from './aprovacoes';
 import { emTransacao, type Banco } from './banco';
-import { gravarSessaoMotor, type BotInterno } from './bots';
+import { gravarSessaoMotor, obterBot, paraContrato, type BotInterno } from './bots';
 import { concluirMensagem, gravarParcial, inserirMensagem } from './conversa';
 import type { Barramento } from './eventos';
 import type { Ganchos } from './gancho';
 import type { Motor, ResultadoMotor, TurnoEmCurso } from './motor';
+import { fecharTentativa, fimDaTentativa, marcarRodando, tarefaParaContrato, type TarefaInterna } from './tarefas';
 
 export type InicioDeTurno =
   | { ok: true; usuario: Mensagem; bot: Mensagem }
   | { ok: false; motivo: 'turno_em_andamento' | 'limite_de_turnos' | 'servidor_encerrando' };
+
+/** O começo da tentativa de uma tarefa. `tarefa` já vem em Rodando, com a tentativa contada. */
+export type InicioDeTarefa =
+  | { ok: true; tarefa: TarefaInterna; usuario: Mensagem; bot: Mensagem }
+  | { ok: false; motivo: 'servidor_encerrando' | 'turno_em_andamento' | 'ambiente_ocupado' | 'limite_de_turnos' };
+
+/** O que a esteira entrega para uma tarefa rodar: tudo lido do banco no mesmo trecho síncrono da chamada. */
+export interface PedidoDeTarefa {
+  bot: BotInterno;
+  tarefa: TarefaInterna;
+  /** A pasta do ambiente, absoluta. */
+  pasta: string;
+  /** As instruções do bot e as do template. */
+  instrucoes: string;
+  texto: string;
+}
 
 /** O que liga os turnos às aprovações. Sem isto, o motor nega o que pediria aprovação. */
 export interface LigacaoDeAprovacoes {
@@ -31,9 +48,33 @@ const MOTOR_NAO_INICIOU = 'O motor não conseguiu começar este turno.';
 /** Quanto o servidor espera os turnos fecharem ao ser encerrado. Cabe no prazo de parada do contêiner. */
 export const PRAZO_PARADA_MS = 5000;
 
-/** Dono dos turnos em curso: um por bot, e um teto para o servidor inteiro. */
+/** A tarefa de que um turno é a tentativa; o turno da conversa do bot não tem tarefa. */
+interface TarefaDoTurno {
+  id: string;
+  ambienteId: string;
+}
+
+/** Um turno em curso: o processo do motor, a resposta que ele escreve e de onde o turno veio. */
+interface Ativo {
+  turno: TurnoEmCurso;
+  mensagemId: string;
+  tarefa: TarefaDoTurno | null;
+}
+
+/** De onde vem um turno e o que ele leva ao motor. */
+interface Origem {
+  bot: BotInterno;
+  texto: string;
+  /** Pasta de trabalho do turno, absoluta. */
+  pasta: string;
+  instrucoes: string;
+  sessao: string | null;
+  tarefa: TarefaDoTurno | null;
+}
+
+/** Dono dos turnos em curso: um por bot, de conversa ou de tarefa, e um teto para o servidor inteiro. */
 export class GestorDeTurnos {
-  private readonly ativos = new Map<string, TurnoEmCurso>();
+  private readonly ativos = new Map<string, Ativo>();
   /** Fecho de cada turno em curso: resolve depois de a resposta estar gravada. */
   private readonly fechos = new Map<string, Promise<void>>();
   /** Texto já recebido de cada resposta em andamento, por id da mensagem. */
@@ -49,6 +90,7 @@ export class GestorDeTurnos {
   private readonly pastaDosBots: string;
   private readonly ligacao: LigacaoDeAprovacoes | null;
   private readonly intervaloGravacaoMs: number;
+  private readonly aoLiberar: (() => void) | null;
 
   constructor(deps: {
     banco: Banco;
@@ -59,6 +101,11 @@ export class GestorDeTurnos {
     aprovacoes?: LigacaoDeAprovacoes;
     /** Menor nos testes. */
     intervaloGravacaoMs?: number;
+    /**
+     * Chamado quando um turno termina e solta o bot, o ambiente e a vaga do limite: é quando a
+     * esteira procura a próxima tarefa. Com o servidor saindo, não é chamado.
+     */
+    aoLiberar?: () => void;
   }) {
     this.banco = deps.banco;
     this.motor = deps.motor;
@@ -67,10 +114,23 @@ export class GestorDeTurnos {
     this.pastaDosBots = deps.pastaDosBots;
     this.ligacao = deps.aprovacoes ?? null;
     this.intervaloGravacaoMs = deps.intervaloGravacaoMs ?? INTERVALO_GRAVACAO_PARCIAL_MS;
+    this.aoLiberar = deps.aoLiberar ?? null;
   }
 
+  /** O bot está ocupado: num turno da conversa dele ou numa tarefa. */
   ativo(botId: string): boolean {
     return this.ativos.has(botId);
+  }
+
+  /** A tarefa que o bot roda; `null` se ele está livre ou se o turno é da conversa. */
+  tarefaAtiva(botId: string): string | null {
+    return this.ativos.get(botId)?.tarefa?.id ?? null;
+  }
+
+  /** Há uma tarefa do ambiente rodando: a pasta dele é de um turno por vez. */
+  ambienteOcupado(ambienteId: string): boolean {
+    for (const ativo of this.ativos.values()) if (ativo.tarefa?.ambienteId === ambienteId) return true;
+    return false;
   }
 
   /** O que já chegou de uma resposta em andamento; `undefined` se ela não está em curso. */
@@ -86,60 +146,126 @@ export class GestorDeTurnos {
 
     // A pasta leva só o id gerado pelo servidor: nada vindo do app entra no caminho.
     const pasta = path.resolve(this.pastaDosBots, bot.id);
+    const { usuario, resposta } = this.comecar({ bot, texto, pasta, instrucoes: bot.instrucoes, sessao: bot.sessaoMotor, tarefa: null });
+    return { ok: true, usuario, bot: resposta };
+  }
+
+  /**
+   * Começa a tentativa de uma tarefa: o turno roda na pasta do ambiente, com a sessão da tarefa, e
+   * ocupa o bot como um turno da conversa dele. Pode lançar, se a gravação do começo não entra: a
+   * tarefa fica em Pronta, sem mensagem.
+   */
+  iniciarDaTarefa(pedido: PedidoDeTarefa): InicioDeTarefa {
+    const { bot, tarefa } = pedido;
+    if (this.encerrando) return { ok: false, motivo: 'servidor_encerrando' };
+    if (this.ativos.has(bot.id)) return { ok: false, motivo: 'turno_em_andamento' };
+    // A pasta do ambiente é de um turno por vez, mesmo com outro bot livre.
+    if (this.ambienteOcupado(tarefa.ambienteId)) return { ok: false, motivo: 'ambiente_ocupado' };
+    // O teto é um só: o turno de conversa e o de tarefa ocupam a mesma vaga.
+    if (this.ativos.size >= this.limite) return { ok: false, motivo: 'limite_de_turnos' };
+
+    const comeco = this.comecar({
+      bot,
+      texto: pedido.texto,
+      pasta: pedido.pasta,
+      instrucoes: pedido.instrucoes,
+      // A conversa da tarefa com o modelo é dela: a sessão do bot não é lida nem gravada.
+      sessao: tarefa.sessaoMotor,
+      tarefa: { id: tarefa.id, ambienteId: tarefa.ambienteId },
+    });
+    return { ok: true, tarefa: comeco.tarefa ?? tarefa, usuario: comeco.usuario, bot: comeco.resposta };
+  }
+
+  /** Grava a pergunta e a resposta em andamento, sobe o motor e registra o turno. Quem chama já conferiu as recusas. */
+  private comecar(origem: Origem): { usuario: Mensagem; resposta: Mensagem; tarefa: TarefaInterna | null } {
+    const { bot, texto, pasta } = origem;
+    const tarefaId = origem.tarefa?.id ?? null;
     mkdirSync(pasta, { recursive: true });
 
     // A mensagem da pessoa e a resposta em andamento entram juntas: se a segunda não entra, a
-    // primeira não fica sozinha na conversa.
-    const { usuario, resposta } = emTransacao(this.banco, () => ({
-      usuario: inserirMensagem(this.banco, { botId: bot.id, papel: 'usuario', texto, estado: 'completa' }),
-      resposta: inserirMensagem(this.banco, { botId: bot.id, papel: 'bot', texto: '', estado: 'em_andamento' }),
-    }));
+    // primeira não fica sozinha na conversa. Numa tarefa, a saída da fila entra com elas: a tarefa
+    // nunca fica em Rodando sem resposta, nem com resposta fora de Rodando.
+    const { usuario, resposta, tarefa } = emTransacao(this.banco, () => {
+      const pergunta = inserirMensagem(this.banco, { botId: bot.id, papel: 'usuario', texto, estado: 'completa', tarefaId });
+      const emAndamento = inserirMensagem(this.banco, { botId: bot.id, papel: 'bot', texto: '', estado: 'em_andamento', tarefaId });
+      return {
+        usuario: pergunta,
+        resposta: emAndamento,
+        tarefa: tarefaId === null ? null : marcarRodando(this.banco, tarefaId, emAndamento.id),
+      };
+    });
 
     const ligacao = this.ligacao;
-    const token = ligacao?.ganchos.registrar({ botId: bot.id, mensagemId: resposta.id, pasta }) ?? null;
+    const token = ligacao?.ganchos.registrar({ botId: bot.id, mensagemId: resposta.id, pasta, tarefaId }) ?? null;
 
     this.parciais.set(resposta.id, '');
     let turno: TurnoEmCurso;
     try {
       turno = this.motor({
         motor: bot.motor,
+        acesso: bot.acesso,
         pasta,
         texto,
-        instrucoes: bot.instrucoes,
+        instrucoes: origem.instrucoes,
         modelo: bot.modelo,
         esforco: bot.esforco,
-        sessao: bot.sessaoMotor,
+        sessao: origem.sessao,
         gancho: ligacao && token ? { comando: ligacao.comando, porta: ligacao.porta, token } : null,
         aoTexto: (trecho) => {
           const anterior = this.parciais.get(resposta.id) ?? '';
           this.parciais.set(resposta.id, anterior + trecho);
           this.marcarGravacao(resposta.id);
-          this.barramento.publicar({ tipo: 'texto', botId: bot.id, mensagemId: resposta.id, posicao: anterior.length, trecho });
+          // O texto de uma tarefa tem evento próprio: no de sempre, um app que não conhece tarefas o
+          // tomaria por texto da conversa do bot.
+          this.barramento.publicar(
+            tarefaId === null
+              ? { tipo: 'texto', botId: bot.id, mensagemId: resposta.id, posicao: anterior.length, trecho }
+              : { tipo: 'tarefa_texto', tarefaId, mensagemId: resposta.id, posicao: anterior.length, trecho },
+          );
         },
       });
     } catch (erro) {
       // Um driver que quebra antes de devolver o turno deixaria a resposta em andamento para sempre,
       // com o token do gancho valendo. O turno fecha como falha, pelo mesmo caminho dos outros.
       console.error(`turnos: o motor não iniciou: ${erro instanceof Error ? erro.message : 'erro desconhecido'}`);
-      turno = { parar: () => {}, fim: Promise.resolve({ estado: 'falhou', texto: MOTOR_NAO_INICIOU, sessao: bot.sessaoMotor }) };
+      turno = { parar: () => {}, fim: Promise.resolve({ estado: 'falhou', texto: MOTOR_NAO_INICIOU, sessao: origem.sessao }) };
     }
-    this.ativos.set(bot.id, turno);
-    this.barramento.publicar({ tipo: 'turno_iniciado', botId: bot.id, mensagemId: resposta.id });
+    this.ativos.set(bot.id, { turno, mensagemId: resposta.id, tarefa: origem.tarefa });
+    if (tarefa === null) {
+      this.barramento.publicar({ tipo: 'turno_iniciado', botId: bot.id, mensagemId: resposta.id });
+    } else {
+      // O `bot_salvo` é o que diz a um app sem quadro que o bot ficou ocupado: ele troca "Enviar" por "Parar".
+      this.barramento.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(tarefa) });
+      this.barramento.publicar({ tipo: 'bot_salvo', bot: paraContrato(bot, true, tarefa.id) });
+      this.barramento.publicar({ tipo: 'tarefa_turno_iniciado', tarefaId: tarefa.id, botId: bot.id, mensagemId: resposta.id });
+    }
     this.fechos.set(
       bot.id,
       turno.fim.then((resultado) => {
-        this.concluir(bot.id, resposta.id, token, resultado);
+        this.concluir(bot.id, resposta.id, token, origem.tarefa, resultado);
       }),
     );
 
-    return { ok: true, usuario, bot: resposta };
+    return { usuario, resposta, tarefa };
   }
 
+  /** Para o que o bot estiver rodando: o turno da conversa dele ou a tarefa. */
   parar(botId: string): boolean {
-    const turno = this.ativos.get(botId);
-    if (!turno) return false;
-    turno.parar();
+    const ativo = this.ativos.get(botId);
+    if (!ativo) return false;
+    ativo.turno.parar();
     return true;
+  }
+
+  /** Para a tentativa em curso de uma tarefa. O fim do turno é que a leva a Falhou. */
+  pararTarefa(tarefaId: string): boolean {
+    for (const ativo of this.ativos.values()) {
+      if (ativo.tarefa?.id === tarefaId) {
+        ativo.turno.parar();
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -171,7 +297,7 @@ export class GestorDeTurnos {
     // Antes de qualquer espera: daqui em diante, `iniciar` recusa, também para o pedido que já lia o corpo.
     this.encerrando = true;
     const fechos = [...this.fechos.values()];
-    for (const turno of this.ativos.values()) turno.parar();
+    for (const ativo of this.ativos.values()) ativo.turno.parar();
     let relogio: NodeJS.Timeout | undefined;
     const prazo = new Promise<void>((ok) => {
       relogio = setTimeout(ok, prazoMs);
@@ -186,20 +312,53 @@ export class GestorDeTurnos {
     this.gravacoes.clear();
   }
 
-  private concluir(botId: string, mensagemId: string, token: string | null, resultado: ResultadoMotor): void {
+  private concluir(botId: string, mensagemId: string, token: string | null, tarefa: TarefaDoTurno | null, resultado: ResultadoMotor): void {
     this.ativos.delete(botId);
     this.fechos.delete(botId);
     this.parciais.delete(mensagemId);
     // A gravação marcada não roda mais: a resposta vai inteira para o banco logo abaixo.
     clearTimeout(this.gravacoes.get(mensagemId));
     this.gravacoes.delete(mensagemId);
+    // Antes de expirar o que sobrou: o pedido que já consta como vencido venceu pelo prazo, com o
+    // turno em curso. O que o fim do turno expira logo abaixo não conta.
+    const aprovacaoVencida = tarefa !== null && (this.ligacao?.aprovacoes.algumVencido(mensagemId) ?? false);
     if (this.ligacao && token) {
       // O token deixa de valer com o turno, e o que ainda esperava resposta não vai mais rodar.
       this.ligacao.ganchos.remover(token);
       this.ligacao.aprovacoes.expirarDaMensagem(mensagemId);
     }
-    gravarSessaoMotor(this.banco, botId, resultado.sessao);
-    const mensagem = concluirMensagem(this.banco, mensagemId, resultado.texto, resultado.estado);
-    this.barramento.publicar({ tipo: 'turno_terminado', botId, mensagem });
+    if (tarefa === null) {
+      gravarSessaoMotor(this.banco, botId, resultado.sessao);
+      const mensagem = concluirMensagem(this.banco, mensagemId, resultado.texto, resultado.estado);
+      this.barramento.publicar({ tipo: 'turno_terminado', botId, mensagem });
+    } else {
+      this.concluirDaTarefa(botId, mensagemId, tarefa, resultado, aprovacaoVencida);
+    }
+    // O estado já está limpo: quem é chamado aqui pode começar outro turno.
+    if (!this.encerrando) this.aoLiberar?.();
+  }
+
+  /**
+   * O fim da tentativa de uma tarefa. A resposta, a sessão da tarefa, a coluna, o desfecho e a
+   * passagem entram numa gravação só: a tarefa não sai de Rodando com a resposta em andamento. A
+   * sessão do bot fica como estava.
+   */
+  private concluirDaTarefa(
+    botId: string,
+    mensagemId: string,
+    tarefa: TarefaDoTurno,
+    resultado: ResultadoMotor,
+    aprovacaoVencida: boolean,
+  ): void {
+    const fim = fimDaTentativa(resultado.estado, { servidorSaindo: this.encerrando, aprovacaoVencida });
+    const { mensagem, salva } = emTransacao(this.banco, () => ({
+      mensagem: concluirMensagem(this.banco, mensagemId, resultado.texto, resultado.estado),
+      salva: fecharTentativa(this.banco, { tarefaId: tarefa.id, fim, sessao: resultado.sessao, mensagemId }),
+    }));
+    this.barramento.publicar({ tipo: 'tarefa_turno_terminado', tarefaId: tarefa.id, mensagem });
+    if (salva) this.barramento.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(salva) });
+    // O bot é lido de novo: a pessoa pode tê-lo editado enquanto a tarefa rodava.
+    const bot = obterBot(this.banco, botId);
+    if (bot) this.barramento.publicar({ tipo: 'bot_salvo', bot: paraContrato(bot, false) });
   }
 }

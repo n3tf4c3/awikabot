@@ -67,6 +67,7 @@ const MENSAGENS: Readonly<Record<string, string>> = {
   limite_de_turnos: 'O servidor já está com o máximo de respostas em andamento. Tente de novo em instantes.',
   sem_turno_ativo: 'O bot já terminou de responder.',
   ja_resolvida: 'Este pedido de aprovação já tinha sido resolvido.',
+  sem_chave: 'Não há chave de API guardada para o motor deste bot. Guarde a chave do motor ou escolha outro acesso.',
   erro_interno: 'O servidor encontrou um erro. Tente de novo.',
   [CODIGOS_DO_APP.rede]: 'Não foi possível falar com o servidor. Confira o endereço e a conexão.',
   [CODIGOS_DO_APP.tempoEsgotado]: 'O servidor demorou demais para responder. Tente de novo.',

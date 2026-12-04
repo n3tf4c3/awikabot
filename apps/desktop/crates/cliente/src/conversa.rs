@@ -118,33 +118,62 @@ impl Conversa {
         }
     }
 
+    /// O começo de uma resposta: se o app não tem a mensagem, o turno nasceu fora dele.
+    fn turno_iniciado(&self, mensagem_id: &str) -> Efeito {
+        if self.mensagens.iter().any(|mensagem| mensagem.id == mensagem_id) { Efeito::Nada } else { Efeito::Recarregar }
+    }
+
+    /// Um trecho da resposta em andamento, na posição que o servidor contou.
+    fn juntar_trecho(&mut self, mensagem_id: &str, posicao: u64, trecho: &str) -> Efeito {
+        let Some(mensagem) = self.mensagens.iter_mut().find(|mensagem| mensagem.id == mensagem_id) else {
+            return Efeito::Recarregar;
+        };
+        if mensagem.estado != MensagemEstado::EmAndamento {
+            return Efeito::Nada;
+        }
+        let tenho = tamanho_utf16(&mensagem.texto);
+        if posicao == tenho {
+            mensagem.texto.push_str(trecho);
+            Efeito::Nada
+        } else if posicao < tenho {
+            // Trecho que a busca da mensagem em andamento já tinha trazido.
+            Efeito::Nada
+        } else {
+            // Buraco: um trecho se perdeu no caminho.
+            Efeito::Recarregar
+        }
+    }
+
     /// Aplica um evento do fluxo à conversa do bot `bot_id`. Eventos de outros bots não mexem em nada.
     pub fn aplicar(&mut self, bot_id: &str, evento: &Evento) -> Efeito {
         match evento {
             Evento::Ressincronizar => Efeito::Recarregar,
-            Evento::TurnoIniciado { bot_id: do_evento, mensagem_id } if do_evento == bot_id => {
-                if self.mensagens.iter().any(|mensagem| &mensagem.id == mensagem_id) { Efeito::Nada } else { Efeito::Recarregar }
-            }
+            Evento::TurnoIniciado { bot_id: do_evento, mensagem_id } if do_evento == bot_id => self.turno_iniciado(mensagem_id),
             Evento::Texto { bot_id: do_evento, mensagem_id, posicao, trecho } if do_evento == bot_id => {
-                let Some(mensagem) = self.mensagens.iter_mut().find(|mensagem| &mensagem.id == mensagem_id) else {
-                    return Efeito::Recarregar;
-                };
-                if mensagem.estado != MensagemEstado::EmAndamento {
-                    return Efeito::Nada;
-                }
-                let tenho = tamanho_utf16(&mensagem.texto);
-                if *posicao == tenho {
-                    mensagem.texto.push_str(trecho);
-                    Efeito::Nada
-                } else if *posicao < tenho {
-                    // Trecho que a busca da mensagem em andamento já tinha trazido.
-                    Efeito::Nada
-                } else {
-                    // Buraco: um trecho se perdeu no caminho.
-                    Efeito::Recarregar
-                }
+                self.juntar_trecho(mensagem_id, *posicao, trecho)
             }
             Evento::TurnoTerminado { bot_id: do_evento, mensagem } if do_evento == bot_id => {
+                self.guardar(mensagem.clone());
+                Efeito::Nada
+            }
+            _ => Efeito::Nada,
+        }
+    }
+
+    /// Aplica um evento do fluxo à conversa da tarefa `tarefa_id`, com as regras da conversa de um
+    /// bot. Só os eventos de turno de tarefa valem aqui, e os de outra tarefa não mexem em nada. A
+    /// tentativa que começa traz duas mensagens que o app não tem, o pedido e a resposta: por isso
+    /// o começo dela pede a página de novo.
+    pub fn aplicar_da_tarefa(&mut self, tarefa_id: &str, evento: &Evento) -> Efeito {
+        match evento {
+            Evento::Ressincronizar => Efeito::Recarregar,
+            Evento::TarefaTurnoIniciado { tarefa_id: do_evento, mensagem_id, .. } if do_evento == tarefa_id => {
+                self.turno_iniciado(mensagem_id)
+            }
+            Evento::TarefaTexto { tarefa_id: do_evento, mensagem_id, posicao, trecho } if do_evento == tarefa_id => {
+                self.juntar_trecho(mensagem_id, *posicao, trecho)
+            }
+            Evento::TarefaTurnoTerminado { tarefa_id: do_evento, mensagem } if do_evento == tarefa_id => {
                 self.guardar(mensagem.clone());
                 Efeito::Nada
             }
@@ -186,7 +215,7 @@ mod testes {
     const BOT: &str = "botbotbotbotbot1";
 
     fn mensagem(id: &str, seq: u64, papel: MensagemPapel, texto: &str, estado: MensagemEstado) -> Mensagem {
-        Mensagem { id: id.into(), bot_id: BOT.into(), seq, papel, texto: texto.into(), estado, criada_em: 1 }
+        Mensagem { id: id.into(), bot_id: BOT.into(), seq, papel, texto: texto.into(), estado, criada_em: 1, tarefa_id: None }
     }
 
     fn em_andamento(texto: &str) -> Conversa {
@@ -448,6 +477,98 @@ mod testes {
         assert_eq!(seqs(&conversa), (1..=54).collect::<Vec<_>>());
         // Quem sabe que não há nada antes da 1 é a página que a trouxe, não a mais recente.
         assert_eq!(conversa.cursor_das_anteriores(), None);
+    }
+
+    // --- A conversa de uma tarefa -----------------------------------------------------------
+
+    const TAREFA: &str = "tarefa0000000001";
+
+    fn da_tarefa(id: &str, seq: u64, papel: MensagemPapel, texto: &str, estado: MensagemEstado) -> Mensagem {
+        Mensagem { tarefa_id: Some(TAREFA.into()), ..mensagem(id, seq, papel, texto, estado) }
+    }
+
+    /// A conversa da tarefa com a tentativa em andamento, como a página a traz.
+    fn tentativa_em_andamento(texto: &str) -> Conversa {
+        Conversa {
+            mensagens: vec![
+                da_tarefa("pergunta00000001", 1, MensagemPapel::Usuario, "Fazer o site", MensagemEstado::Completa),
+                da_tarefa("resposta00000002", 2, MensagemPapel::Bot, texto, MensagemEstado::EmAndamento),
+            ],
+            ..Conversa::default()
+        }
+    }
+
+    fn trecho_da_tarefa(posicao: u64, texto: &str) -> Evento {
+        Evento::TarefaTexto { tarefa_id: TAREFA.into(), mensagem_id: "resposta00000002".into(), posicao, trecho: texto.into() }
+    }
+
+    #[test]
+    fn a_conversa_da_tarefa_junta_os_trechos_pela_mesma_conta_de_posicao() {
+        let mut conversa = tentativa_em_andamento("");
+        assert_eq!(conversa.aplicar_da_tarefa(TAREFA, &trecho_da_tarefa(0, "Você ")), Efeito::Nada);
+        assert_eq!(conversa.aplicar_da_tarefa(TAREFA, &trecho_da_tarefa(5, "disse")), Efeito::Nada);
+        // Repetido não entra de novo; depois de um buraco, só a página resolve.
+        assert_eq!(conversa.aplicar_da_tarefa(TAREFA, &trecho_da_tarefa(5, "disse")), Efeito::Nada);
+        assert_eq!(conversa.aplicar_da_tarefa(TAREFA, &trecho_da_tarefa(40, "depois")), Efeito::Recarregar);
+        assert_eq!(conversa.mensagens[1].texto, "Você disse");
+    }
+
+    #[test]
+    fn a_tentativa_que_comeca_pede_a_pagina_e_a_que_o_app_ja_tem_nao() {
+        let mut conversa = tentativa_em_andamento("");
+        let nova = Evento::TarefaTurnoIniciado { tarefa_id: TAREFA.into(), bot_id: BOT.into(), mensagem_id: "novaresposta0004".into() };
+        assert_eq!(conversa.aplicar_da_tarefa(TAREFA, &nova), Efeito::Recarregar);
+        let conhecida =
+            Evento::TarefaTurnoIniciado { tarefa_id: TAREFA.into(), bot_id: BOT.into(), mensagem_id: "resposta00000002".into() };
+        assert_eq!(conversa.aplicar_da_tarefa(TAREFA, &conhecida), Efeito::Nada);
+        // O trecho de uma mensagem que o app não tem também pede a página.
+        assert_eq!(Conversa::default().aplicar_da_tarefa(TAREFA, &trecho_da_tarefa(0, "x")), Efeito::Recarregar);
+    }
+
+    #[test]
+    fn o_fim_da_tentativa_guarda_a_mensagem_e_trecho_atrasado_nao_mexe_nela() {
+        let mut conversa = tentativa_em_andamento("Você");
+        let final_ = da_tarefa("resposta00000002", 2, MensagemPapel::Bot, "Você disse: Fazer o site", MensagemEstado::Parada);
+        let fim = Evento::TarefaTurnoTerminado { tarefa_id: TAREFA.into(), mensagem: final_.clone() };
+        assert_eq!(conversa.aplicar_da_tarefa(TAREFA, &fim), Efeito::Nada);
+        assert_eq!(conversa.mensagens[1], final_);
+        assert_eq!(conversa.aplicar_da_tarefa(TAREFA, &trecho_da_tarefa(24, " de novo")), Efeito::Nada);
+        assert_eq!(conversa.mensagens[1], final_);
+        // A página pedida antes do fim não devolve a resposta a `em_andamento`.
+        let velha = tentativa_em_andamento("Você").mensagens;
+        conversa.aplicar_pagina_recente(velha, false);
+        assert_eq!(conversa.mensagens[1], final_);
+    }
+
+    #[test]
+    fn evento_de_outra_tarefa_ou_de_conversa_de_bot_nao_mexe_na_conversa_da_tarefa() {
+        let mut conversa = tentativa_em_andamento("a");
+        let antes = conversa.clone();
+        let de_outra = Evento::TarefaTexto {
+            tarefa_id: "outratarefa00009".into(),
+            mensagem_id: "resposta00000002".into(),
+            posicao: 1,
+            trecho: "b".into(),
+        };
+        let fim_de_outra = Evento::TarefaTurnoTerminado {
+            tarefa_id: "outratarefa00009".into(),
+            mensagem: da_tarefa("resposta00000002", 2, MensagemPapel::Bot, "fim", MensagemEstado::Completa),
+        };
+        // Os eventos da conversa do bot têm outro tipo, mesmo com o id da mensagem igual.
+        let do_bot = trecho(1, "b");
+        for evento in [de_outra, fim_de_outra, do_bot] {
+            assert_eq!(conversa.aplicar_da_tarefa(TAREFA, &evento), Efeito::Nada, "{evento:?}");
+        }
+        assert_eq!(conversa, antes);
+        assert_eq!(conversa.aplicar_da_tarefa(TAREFA, &Evento::Ressincronizar), Efeito::Recarregar);
+    }
+
+    #[test]
+    fn os_eventos_de_tarefa_nao_mexem_na_conversa_do_bot() {
+        let mut conversa = em_andamento("a");
+        let antes = conversa.clone();
+        assert_eq!(conversa.aplicar(BOT, &trecho_da_tarefa(1, "b")), Efeito::Nada);
+        assert_eq!(conversa, antes);
     }
 
     // --- Marca de turno ativo ---------------------------------------------------------------

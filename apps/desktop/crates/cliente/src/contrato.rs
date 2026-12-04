@@ -17,12 +17,19 @@ pub const MOTOR_PADRAO: &str = "claude-code";
 pub mod limites {
     pub const NOME_DISPOSITIVO: usize = 60;
     pub const NOME_BOT: usize = 60;
+    pub const NOME_TEMPLATE: usize = 60;
+    pub const NOME_AMBIENTE: usize = 60;
+    pub const TITULO_TAREFA: usize = 120;
+    pub const DESCRICAO_TAREFA: usize = 16000;
+    pub const PRIORIDADE_MAXIMA: usize = 3;
+    pub const TAREFAS_ATIVAS_POR_AMBIENTE: usize = 200;
     pub const INSTRUCOES: usize = 8000;
     pub const MODELO: usize = 80;
     pub const TEXTO: usize = 20000;
     pub const MENSAGENS_POR_PAGINA: usize = 50;
     pub const FERRAMENTA: usize = 100;
     pub const RESUMO_APROVACAO: usize = 4000;
+    pub const CHAVE_DE_API: usize = 512;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -116,6 +123,41 @@ pub struct Catalogo {
     pub motores: Vec<MotorDoCatalogo>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ModoDeAcesso {
+    #[serde(rename = "assinatura")]
+    Assinatura,
+    #[serde(rename = "chave")]
+    Chave,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AcessoDoMotorAssinatura {
+    #[serde(rename = "conectada")]
+    Conectada,
+    #[serde(rename = "ausente")]
+    Ausente,
+    #[serde(rename = "desconhecida")]
+    Desconhecida,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcessoDoMotor {
+    pub motor: String,
+    pub nome: String,
+    pub pronto: bool,
+    pub modo: ModoDeAcesso,
+    pub chave_guardada: bool,
+    pub assinatura: AcessoDoMotorAssinatura,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaAcessos {
+    pub acessos: Vec<AcessoDoMotor>,
+}
+
 fn padrao_bot_motor() -> String {
     "claude-code".to_owned()
 }
@@ -133,15 +175,35 @@ pub struct Bot {
     pub esforco: Option<String>,
     #[serde(default)]
     pub cor: Option<String>,
+    #[serde(default)]
+    pub acesso: Option<ModoDeAcesso>,
     pub criado_em: u64,
     pub atualizado_em: u64,
     pub turno_ativo: bool,
+    #[serde(default)]
+    pub tarefa_ativa: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListaBots {
     pub bots: Vec<Bot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Template {
+    pub id: String,
+    pub nome: String,
+    pub instrucoes: String,
+    pub criado_em: u64,
+    pub atualizado_em: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaTemplates {
+    pub templates: Vec<Template>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -174,6 +236,8 @@ pub struct Mensagem {
     pub texto: String,
     pub estado: MensagemEstado,
     pub criada_em: u64,
+    #[serde(default)]
+    pub tarefa_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -215,12 +279,95 @@ pub struct Aprovacao {
     pub estado: AprovacaoEstado,
     pub criada_em: u64,
     pub resolvida_em: Option<u64>,
+    #[serde(default)]
+    pub tarefa_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListaAprovacoes {
     pub aprovacoes: Vec<Aprovacao>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ambiente {
+    pub id: String,
+    pub nome: String,
+    pub criado_em: u64,
+    pub atualizado_em: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaAmbientes {
+    pub ambientes: Vec<Ambiente>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ColunaDaTarefa {
+    #[serde(rename = "backlog")]
+    Backlog,
+    #[serde(rename = "pronta")]
+    Pronta,
+    #[serde(rename = "rodando")]
+    Rodando,
+    #[serde(rename = "revisao")]
+    Revisao,
+    #[serde(rename = "falhou")]
+    Falhou,
+    #[serde(rename = "concluida")]
+    Concluida,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tarefa {
+    pub id: String,
+    pub ambiente_id: String,
+    pub bot_id: String,
+    pub template_id: Option<String>,
+    pub titulo: String,
+    pub descricao: String,
+    pub prioridade: u64,
+    pub coluna: ColunaDaTarefa,
+    pub desfecho: Option<String>,
+    pub tentativas: u64,
+    pub pronta_em: Option<u64>,
+    pub arquivada_em: Option<u64>,
+    pub criada_em: u64,
+    pub atualizada_em: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaTarefas {
+    pub tarefas: Vec<Tarefa>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PassagemDaTarefa {
+    pub id: String,
+    pub tarefa_id: String,
+    pub seq: u64,
+    pub de: Option<ColunaDaTarefa>,
+    pub para: ColunaDaTarefa,
+    pub causa: String,
+    pub mensagem_id: Option<String>,
+    pub criada_em: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaPassagens {
+    pub passagens: Vec<PassagemDaTarefa>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Esteira {
+    pub andando: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -254,6 +401,48 @@ pub enum Evento {
     #[serde(rename = "aprovacao_resolvida", rename_all = "camelCase")]
     AprovacaoResolvida {
         aprovacao: Aprovacao,
+    },
+    #[serde(rename = "template_salvo", rename_all = "camelCase")]
+    TemplateSalvo {
+        template: Template,
+    },
+    #[serde(rename = "template_apagado", rename_all = "camelCase")]
+    TemplateApagado {
+        template_id: String,
+    },
+    #[serde(rename = "ambiente_salvo", rename_all = "camelCase")]
+    AmbienteSalvo {
+        ambiente: Ambiente,
+    },
+    #[serde(rename = "ambiente_apagado", rename_all = "camelCase")]
+    AmbienteApagado {
+        ambiente_id: String,
+    },
+    #[serde(rename = "tarefa_salva", rename_all = "camelCase")]
+    TarefaSalva {
+        tarefa: Tarefa,
+    },
+    #[serde(rename = "tarefa_turno_iniciado", rename_all = "camelCase")]
+    TarefaTurnoIniciado {
+        tarefa_id: String,
+        bot_id: String,
+        mensagem_id: String,
+    },
+    #[serde(rename = "tarefa_texto", rename_all = "camelCase")]
+    TarefaTexto {
+        tarefa_id: String,
+        mensagem_id: String,
+        posicao: u64,
+        trecho: String,
+    },
+    #[serde(rename = "tarefa_turno_terminado", rename_all = "camelCase")]
+    TarefaTurnoTerminado {
+        tarefa_id: String,
+        mensagem: Mensagem,
+    },
+    #[serde(rename = "esteira_mudou", rename_all = "camelCase")]
+    EsteiraMudou {
+        andando: bool,
     },
     #[serde(rename = "ressincronizar")]
     Ressincronizar,
@@ -296,6 +485,8 @@ pub struct BotEntrada {
     pub esforco: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cor: Option<CorDeBot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acesso: Option<ModoDeAcesso>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -311,6 +502,79 @@ pub struct BotEdicao {
     pub esforco: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::opcional_nulo")]
     pub cor: Option<Option<CorDeBot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::opcional_nulo")]
+    pub acesso: Option<Option<ModoDeAcesso>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateEntrada {
+    pub nome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrucoes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateEdicao {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrucoes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmbienteEntrada {
+    pub nome: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmbienteEdicao {
+    pub nome: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TarefaEntrada {
+    pub bot_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
+    pub titulo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descricao: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prioridade: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TarefaEdicao {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titulo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descricao: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prioridade: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::opcional_nulo")]
+    pub template_id: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MovimentoDaTarefaPara {
+    #[serde(rename = "backlog")]
+    Backlog,
+    #[serde(rename = "pronta")]
+    Pronta,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovimentoDaTarefa {
+    pub para: MovimentoDaTarefaPara,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -337,4 +601,16 @@ pub struct DecisaoAprovacao {
 #[serde(rename_all = "camelCase")]
 pub struct AvisoDoDispositivo {
     pub endereco: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EscolhaDeAcesso {
+    pub modo: ModoDeAcesso,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChaveDoMotor {
+    pub chave: String,
 }

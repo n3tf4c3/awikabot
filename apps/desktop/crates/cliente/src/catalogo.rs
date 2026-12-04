@@ -5,7 +5,7 @@
 //! da família dos agentes para criar. Sem catálogo (um servidor anterior à rota, ou fora do ar),
 //! o formulário segue com o "Auto", o "Outro" e o motor padrão.
 
-use crate::contrato::{Catalogo, MOTOR_PADRAO, MotorDoCatalogo, MotorDoCatalogoFamilia};
+use crate::contrato::{Bot, Catalogo, MOTOR_PADRAO, MotorDoCatalogo, MotorDoCatalogoFamilia};
 use crate::formulario_bot::CamposBot;
 
 /// Um item de uma lista. `valor` é o que vai para o campo; vazio é o padrão do motor.
@@ -32,6 +32,22 @@ pub fn motor_do_catalogo<'a>(catalogo: Option<&'a Catalogo>, id: &str) -> Option
 /// O nome do motor para a tela; sem catálogo, o próprio id.
 pub fn nome_do_motor(catalogo: Option<&Catalogo>, id: &str) -> String {
     motor_do_catalogo(catalogo, id).map_or_else(|| id.to_owned(), |motor| motor.nome.clone())
+}
+
+/// O que o bot roda quando não tem modelo gravado.
+pub const ROTULO_MODELO_PADRAO: &str = "modelo padrão";
+
+/// A linha de um bot na lista do formulário de tarefa: o nome, o motor e o modelo. O modelo que o
+/// catálogo sugere sai com o nome de lá; o que ele não tem, e o de quando não há catálogo, com o
+/// próprio id.
+pub fn rotulo_do_bot(catalogo: Option<&Catalogo>, bot: &Bot) -> String {
+    let modelo = match bot.modelo.as_deref() {
+        None => ROTULO_MODELO_PADRAO,
+        Some(id) => motor_do_catalogo(catalogo, &bot.motor)
+            .and_then(|motor| motor.modelos.iter().find(|modelo| modelo.id == id))
+            .map_or(id, |modelo| modelo.nome.as_str()),
+    };
+    format!("{} · {} · {modelo}", bot.nome, nome_do_motor(catalogo, &bot.motor))
 }
 
 /// Os motores em que dá para criar um bot. Sem nenhum pronto, só o motor padrão.
@@ -134,6 +150,32 @@ mod testes {
 
     fn com_modelo(modelo: &str) -> CamposBot {
         CamposBot { modelo: modelo.into(), ..CamposBot::default() }
+    }
+
+    #[test]
+    fn a_linha_do_bot_diz_o_nome_o_motor_e_o_modelo() {
+        let bot = |motor: &str, modelo: Option<&str>| Bot {
+            id: "bot0000000000001".into(),
+            nome: "Scout".into(),
+            instrucoes: String::new(),
+            modelo: modelo.map(str::to_owned),
+            motor: motor.into(),
+            esforco: None,
+            acesso: None,
+            cor: None,
+            criado_em: 1,
+            atualizado_em: 1,
+            turno_ativo: false,
+            tarefa_ativa: None,
+        };
+        let catalogo = catalogo();
+        assert_eq!(rotulo_do_bot(Some(&catalogo), &bot("claude-code", None)), "Scout · Claude Code · modelo padrão");
+        assert_eq!(rotulo_do_bot(Some(&catalogo), &bot("claude-code", Some("opus"))), "Scout · Claude Code · Opus");
+        // O modelo que a lista do motor não tem, o de outro motor inclusive, sai como foi gravado.
+        assert_eq!(rotulo_do_bot(Some(&catalogo), &bot("claude-code", Some("rapido"))), "Scout · Claude Code · rapido");
+        // Sem catálogo, e com um motor que ele não conhece, vale o id.
+        assert_eq!(rotulo_do_bot(None, &bot("claude-code", Some("opus"))), "Scout · claude-code · opus");
+        assert_eq!(rotulo_do_bot(Some(&catalogo), &bot("novo", None)), "Scout · novo · modelo padrão");
     }
 
     #[test]

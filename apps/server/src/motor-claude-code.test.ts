@@ -9,7 +9,8 @@ import { abrirBanco } from './banco';
 import { criarBot } from './bots';
 import { listarMensagens } from './conversa';
 import { Barramento } from './eventos';
-import { criarMotorClaudeCode } from './motor-claude-code';
+import { avisoDeBotSemChave, comAcesso, type PedidoMotor } from './motor';
+import { criarMotorClaudeCode, prepararChamada } from './motor-claude-code';
 import { GestorDeTurnos } from './turnos';
 
 const CLAUDE = fileURLToPath(new URL('./claude-de-mentira.ts', import.meta.url));
@@ -36,6 +37,98 @@ const esperar = async (condicao: () => boolean, limiteMs = 5000): Promise<void> 
   while (!condicao() && Date.now() < fim) await new Promise((ok) => setTimeout(ok, 10));
   expect(condicao()).toBe(true);
 };
+
+describe('acesso escolhido no turno do Claude Code', () => {
+  const pedido: Pick<PedidoMotor, 'instrucoes' | 'modelo' | 'esforco' | 'sessao' | 'gancho' | 'saida' | 'ajusteDeAmbiente'> = {
+    instrucoes: '',
+    modelo: null,
+    esforco: null,
+    sessao: null,
+    gancho: null,
+  };
+  const partida = { ambiente: { HOME: '/casa', ANTHROPIC_API_KEY: 'chave-do-ambiente' }, ganchoGerenciado: true };
+
+  it('a chave guardada chega ao processo em ANTHROPIC_API_KEY, sem ir para a linha de comando', () => {
+    const { args, ambiente } = prepararChamada({ ...pedido, ajusteDeAmbiente: { definir: { ANTHROPIC_API_KEY: 'chave-guardada' }, tirar: [] } }, partida);
+    expect(ambiente).toEqual({ HOME: '/casa', ANTHROPIC_API_KEY: 'chave-guardada' });
+    expect(args.join(' ')).not.toContain('chave-guardada');
+    // O ambiente da partida não muda: o turno seguinte começa dele de novo.
+    expect(partida.ambiente.ANTHROPIC_API_KEY).toBe('chave-do-ambiente');
+  });
+
+  it('com a assinatura escolhida, a chave do ambiente da partida não chega; sem escolha, chega como antes', () => {
+    expect(prepararChamada({ ...pedido, ajusteDeAmbiente: { definir: {}, tirar: ['ANTHROPIC_API_KEY'] } }, partida).ambiente).toEqual({ HOME: '/casa' });
+    expect(prepararChamada(pedido, partida).ambiente).toEqual(partida.ambiente);
+  });
+
+  it('o motor com acesso leva a cada pedido o ajuste do motor do pedido', () => {
+    const vistos: { motor: string; ajuste: PedidoMotor['ajusteDeAmbiente'] }[] = [];
+    const motor = comAcesso(
+      (recebido) => {
+        vistos.push({ motor: recebido.motor, ajuste: recebido.ajusteDeAmbiente });
+        return { parar: () => {}, fim: Promise.resolve({ estado: 'completa', texto: '', sessao: null }) };
+      },
+      (id) => (id === 'codex' ? { definir: { CODEX_HOME: '/acessos/codex' }, tirar: [] } : undefined),
+    );
+    const base = { pasta: '/bot', texto: 'oi', instrucoes: '', modelo: null, esforco: null, sessao: null, gancho: null, aoTexto: () => {} };
+    motor({ ...base, motor: 'codex' });
+    motor({ ...base, motor: 'claude-code' });
+    expect(vistos).toEqual([
+      { motor: 'codex', ajuste: { definir: { CODEX_HOME: '/acessos/codex' }, tirar: [] } },
+      { motor: 'claude-code', ajuste: undefined },
+    ]);
+  });
+
+  it('o motor com acesso pergunta pelo acesso do bot, e o do juiz, que não tem bot, vai como nulo', () => {
+    const perguntas: [string, string | null][] = [];
+    const motor = comAcesso(
+      () => ({ parar: () => {}, fim: Promise.resolve({ estado: 'completa', texto: '', sessao: null }) }),
+      (id, acesso) => {
+        perguntas.push([id, acesso]);
+        return undefined;
+      },
+    );
+    const base = { motor: 'claude-code', pasta: '/bot', texto: 'oi', instrucoes: '', modelo: null, esforco: null, sessao: null, gancho: null, aoTexto: () => {} };
+    motor({ ...base, acesso: 'chave' });
+    motor({ ...base, acesso: null });
+    motor(base);
+    expect(perguntas).toEqual([
+      ['claude-code', 'chave'],
+      ['claude-code', null],
+      ['claude-code', null],
+    ]);
+  });
+
+  it('o bot da chave sem chave guardada não sobe o motor: o turno falha com o aviso, e a sessão fica', async () => {
+    let subiu = 0;
+    const trechos: string[] = [];
+    const motor = comAcesso(
+      () => {
+        subiu += 1;
+        return { parar: () => {}, fim: Promise.resolve({ estado: 'completa', texto: '', sessao: null }) };
+      },
+      () => 'sem_chave',
+    );
+    const turno = motor({
+      motor: 'codex',
+      acesso: 'chave',
+      pasta: '/bot',
+      texto: 'oi',
+      instrucoes: '',
+      modelo: null,
+      esforco: null,
+      sessao: 'sessao-de-antes',
+      gancho: null,
+      aoTexto: (trecho) => trechos.push(trecho),
+    });
+    turno.parar();
+    const fim = await turno.fim;
+    expect(subiu).toBe(0);
+    expect(fim).toEqual({ estado: 'falhou', texto: avisoDeBotSemChave('codex'), sessao: 'sessao-de-antes' });
+    expect(trechos).toEqual([avisoDeBotSemChave('codex')]);
+    expect(fim.texto).toContain('chave de API');
+  });
+});
 
 describe('motor do Claude Code', () => {
   it('o processo que ignora a parada é morto no prazo, com o que abriu, e o turno fecha com o que chegou', async () => {

@@ -32,6 +32,7 @@ function aprovacao(n: number, extra: Partial<Aprovacao> = {}): Aprovacao {
     estado: 'pendente',
     criadaEm: n,
     resolvidaEm: null,
+    tarefaId: null,
     ...extra,
   };
 }
@@ -49,6 +50,7 @@ function mensagem(seq: number, estado: Mensagem['estado'] = 'completa'): Mensage
     texto: `texto ${seq}`,
     estado,
     criadaEm: seq,
+    tarefaId: null,
   };
 }
 

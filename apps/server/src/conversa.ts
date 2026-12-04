@@ -10,9 +10,10 @@ interface LinhaMensagem {
   texto: string;
   estado: Mensagem['estado'];
   criada_em: number;
+  tarefa_id: string | null;
 }
 
-const COLUNAS = 'id, bot_id, seq, papel, texto, estado, criada_em';
+const COLUNAS = 'id, bot_id, seq, papel, texto, estado, criada_em, tarefa_id';
 
 function deLinha(linha: LinhaMensagem): Mensagem {
   return {
@@ -23,36 +24,60 @@ function deLinha(linha: LinhaMensagem): Mensagem {
     texto: linha.texto,
     estado: linha.estado,
     criadaEm: linha.criada_em,
+    tarefaId: linha.tarefa_id,
   };
 }
 
-/** Página de mensagens em ordem crescente. `antes` é o `seq` da mensagem mais antiga já vista. */
-export function listarMensagens(banco: Banco, botId: string, antes: number | null, limite: number): ListaMensagens {
-  const linhas = (
-    antes === null
-      ? banco.prepare(`SELECT ${COLUNAS} FROM mensagens WHERE bot_id = ? ORDER BY seq DESC LIMIT ?`).all(botId, limite + 1)
-      : banco
-          .prepare(`SELECT ${COLUNAS} FROM mensagens WHERE bot_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`)
-          .all(botId, antes, limite + 1)
-  ) as unknown as LinhaMensagem[];
+function pagina(linhas: LinhaMensagem[], limite: number): ListaMensagens {
   return {
     mensagens: linhas.slice(0, limite).reverse().map(deLinha),
     temMais: linhas.length > limite,
   };
 }
 
+/**
+ * Página da conversa do bot, em ordem crescente. `antes` é o `seq` da mensagem mais antiga já
+ * vista. As mensagens das tarefas que o bot executa ficam de fora: moram na mesma tabela, com a
+ * ordem dele, mas são de outra conversa, e a página delas é a da tarefa.
+ */
+export function listarMensagens(banco: Banco, botId: string, antes: number | null, limite: number): ListaMensagens {
+  const linhas = (
+    antes === null
+      ? banco
+          .prepare(`SELECT ${COLUNAS} FROM mensagens WHERE bot_id = ? AND tarefa_id IS NULL ORDER BY seq DESC LIMIT ?`)
+          .all(botId, limite + 1)
+      : banco
+          .prepare(`SELECT ${COLUNAS} FROM mensagens WHERE bot_id = ? AND tarefa_id IS NULL AND seq < ? ORDER BY seq DESC LIMIT ?`)
+          .all(botId, antes, limite + 1)
+  ) as unknown as LinhaMensagem[];
+  return pagina(linhas, limite);
+}
+
+/** Página das mensagens de uma tarefa, como a da conversa do bot. A ordem é o `seq` do bot que a executa. */
+export function listarMensagensDaTarefa(banco: Banco, tarefaId: string, antes: number | null, limite: number): ListaMensagens {
+  const linhas = (
+    antes === null
+      ? banco.prepare(`SELECT ${COLUNAS} FROM mensagens WHERE tarefa_id = ? ORDER BY seq DESC LIMIT ?`).all(tarefaId, limite + 1)
+      : banco
+          .prepare(`SELECT ${COLUNAS} FROM mensagens WHERE tarefa_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`)
+          .all(tarefaId, antes, limite + 1)
+  ) as unknown as LinhaMensagem[];
+  return pagina(linhas, limite);
+}
+
+/** `tarefaId` é a tarefa de que a mensagem faz parte; sem ele, a mensagem é da conversa do bot. */
 export function inserirMensagem(
   banco: Banco,
-  dados: Pick<Mensagem, 'botId' | 'papel' | 'texto' | 'estado'>,
+  dados: Pick<Mensagem, 'botId' | 'papel' | 'texto' | 'estado'> & { tarefaId?: string | null },
   agora = Date.now(),
 ): Mensagem {
   const linha = banco
     .prepare(
-      `INSERT INTO mensagens (id, bot_id, seq, papel, texto, estado, criada_em)
-       VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM mensagens WHERE bot_id = ?), ?, ?, ?, ?)
+      `INSERT INTO mensagens (id, bot_id, seq, papel, texto, estado, criada_em, tarefa_id)
+       VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM mensagens WHERE bot_id = ?), ?, ?, ?, ?, ?)
        RETURNING ${COLUNAS}`,
     )
-    .get(novoId(), dados.botId, dados.botId, dados.papel, dados.texto, dados.estado, agora) as unknown as LinhaMensagem;
+    .get(novoId(), dados.botId, dados.botId, dados.papel, dados.texto, dados.estado, agora, dados.tarefaId ?? null) as unknown as LinhaMensagem;
   return deLinha(linha);
 }
 
@@ -68,7 +93,7 @@ export function gravarParcial(banco: Banco, id: string, texto: string): void {
   banco.prepare("UPDATE mensagens SET texto = ? WHERE id = ? AND estado = 'em_andamento'").run(texto, id);
 }
 
-/** Na partida do servidor: turno que ficou pela metade numa queda não vai terminar. */
+/** Na partida do servidor: turno que ficou pela metade numa queda não vai terminar. Vale também para a resposta de uma tarefa. */
 export function marcarInterrompidas(banco: Banco): number {
   const resultado = banco.prepare("UPDATE mensagens SET estado = 'falhou' WHERE estado = 'em_andamento'").run();
   return Number(resultado.changes);

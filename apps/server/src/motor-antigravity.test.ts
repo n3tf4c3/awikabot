@@ -69,6 +69,8 @@ async function turno(
     parar?: 'no_primeiro_trecho' | 'antes_de_qualquer_trecho';
     modelo?: string;
     ambiente?: Record<string, string>;
+    /** O ajuste do acesso escolhido para o motor, que o servidor põe em cada pedido. */
+    ajusteDeAmbiente?: PedidoMotor['ajusteDeAmbiente'];
   } = {},
 ): Promise<{ resultado: ResultadoMotor; trechos: string[]; recebidas: Record<string, unknown>[]; argv: string[]; cwd: string | null; pastaDoBot: string | null }> {
   rodada += 1;
@@ -92,6 +94,7 @@ async function turno(
     esforco: 'high',
     sessao: opcoes.sessao ?? null,
     gancho: opcoes.semGancho ? null : { comando: 'nao-usado', porta: opcoes.gancho?.porta ?? porta, token },
+    ajusteDeAmbiente: opcoes.ajusteDeAmbiente,
     aoTexto: (trecho) => {
       trechos.push(trecho);
       if (opcoes.parar === 'no_primeiro_trecho' && trechos.length === 1) emCurso.parar();
@@ -176,6 +179,17 @@ describe('motor do Antigravity', () => {
     expect(JSON.parse(readFileSync(ajustes, 'utf8'))).toMatchObject({ modelProvider: 'gemini' });
     // No turno seguinte, sem a chave, o provedor sai.
     await turno('eco oi');
+    expect(JSON.parse(readFileSync(ajustes, 'utf8'))).not.toHaveProperty('modelProvider');
+  });
+
+  it('o acesso escolhido vale a cada turno: a chave posta pelo servidor autentica, e a tirada some', async () => {
+    const comChave = await turno('eco oi', { ajusteDeAmbiente: { definir: { GEMINI_API_KEY: 'chave-guardada-pelo-app' }, tirar: [] } });
+    expect(comChave.resultado.estado).toBe('completa');
+    expect(recebido(comChave.recebidas, 'authenticate')).toEqual({ methodId: 'gemini-api-key' });
+    expect(JSON.parse(readFileSync(ajustes, 'utf8'))).toMatchObject({ modelProvider: 'gemini' });
+    // A assinatura escolhida tira a chave que o servidor recebeu no ambiente da partida.
+    const semChave = await turno('eco oi', { ambiente: { GEMINI_API_KEY: 'chave-do-ambiente' }, ajusteDeAmbiente: { definir: {}, tirar: ['GEMINI_API_KEY'] } });
+    expect(recebido(semChave.recebidas, 'authenticate')).toBeUndefined();
     expect(JSON.parse(readFileSync(ajustes, 'utf8'))).not.toHaveProperty('modelProvider');
   });
 

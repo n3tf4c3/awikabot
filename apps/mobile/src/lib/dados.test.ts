@@ -7,7 +7,7 @@ const BOT_A = 'bot0000000000001';
 const BOT_B = 'bot0000000000002';
 
 function bot(id: string, extra: Partial<Bot> = {}): Bot {
-  return { id, nome: `Bot ${id.slice(-1)}`, instrucoes: '', modelo: null, motor: 'claude-code', esforco: null, cor: null, criadoEm: 1, atualizadoEm: 1, turnoAtivo: false, ...extra };
+  return { id, nome: `Bot ${id.slice(-1)}`, instrucoes: '', modelo: null, motor: 'claude-code', esforco: null, cor: null, acesso: null, criadoEm: 1, atualizadoEm: 1, turnoAtivo: false, tarefaAtiva: null, ...extra };
 }
 
 function msg(botId: string, seq: number, estado: Mensagem['estado'] = 'completa', texto = `texto ${seq}`): Mensagem {
@@ -19,6 +19,7 @@ function msg(botId: string, seq: number, estado: Mensagem['estado'] = 'completa'
     texto,
     estado,
     criadaEm: seq,
+    tarefaId: null,
   };
 }
 
@@ -249,6 +250,7 @@ describe('redutorDados: aprovações', () => {
       estado,
       criadaEm: n,
       resolvidaEm: estado === 'pendente' ? null : n + 100,
+      tarefaId: null,
     };
   }
   const estadosDe = (estado: EstadoDados): Record<string, string> =>

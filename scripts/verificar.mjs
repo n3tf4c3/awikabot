@@ -8,7 +8,9 @@
 //
 // Com AWIKA_VERIFICAR_BASE e AWIKA_VERIFICAR_CODIGO: usa um servidor que já
 // está no ar, com o motor real, e um código de pareamento gerado nele. Gasta
-// uso da conta do motor e deixa um bot de teste no banco desse servidor.
+// uso da conta do motor e deixa um bot, um ambiente e uma tarefa de teste no
+// banco desse servidor. Da esteira (F8), só roda a tarefa simples: se a esteira
+// desse servidor estiver parada, a tarefa fica em Pronta e o passo falha.
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -166,6 +168,8 @@ if (!motorReal) {
     AWIKA_DADOS: dados,
     AWIKA_MOTOR: 'simulado',
     AWIKA_AVISO_PUSH: enderecoDoServicoDePush,
+    // O limite que o F8 confere: quatro turnos rodam, o quinto espera a vaga.
+    AWIKA_TURNOS_SIMULTANEOS: '4',
   };
   local = { servidor, dados, ambiente, ...iniciarServidor(servidor, ambiente) };
 }
@@ -450,8 +454,139 @@ try {
         decisoes.length >= 1 && comODesfechoCerto === decisoes.length && noHistorico.every((a) => a.estado !== 'pendente'),
         `${comODesfechoCerto} de ${decisoes.length} decisões com o desfecho certo no histórico; ${noHistorico.length} pedido(s) resolvido(s) na página`);
 
+      // F8: ambiente e tarefas na esteira. Com o motor real, só a tarefa simples: criar, pôr na fila e ver concluída.
+      const criarTarefa = async (ambienteId, corpo) => pedir(`/v1/ambientes/${ambienteId}/tarefas`, { token, corpo });
+      const moverParaPronta = (id) => pedir(`/v1/tarefas/${id}/mover`, { token, corpo: { para: 'pronta' } });
+      const pararTarefa = (id) => pedir(`/v1/tarefas/${id}/parar`, { token, metodo: 'POST' });
+      const lerTarefa = async (id) => (await pedir(`/v1/tarefas/${id}`, { token })).corpo;
+      const mensagensDaTarefa = async (id) => (await pedir(`/v1/tarefas/${id}/mensagens`, { token })).corpo?.mensagens ?? [];
+      // O fim de uma tentativa, pelo fluxo: a tarefa salva na coluna em que a tentativa a deixou.
+      const tarefaChegouA = (id, coluna, limiteMs = LIMITE_TURNO_MS) =>
+        fluxo.esperarEvento((e) => e.tipo === 'tarefa_salva' && e.tarefa.id === id && e.tarefa.coluna === coluna, limiteMs);
+      const ultimaDaConversa = async () => (await pedir(`/v1/bots/${botId}/mensagens`, { token })).corpo?.mensagens?.at(-1)?.id;
+      const palavras = (quantas) => Array.from({ length: quantas }, (_, i) => `palavra${i}`).join(' ');
+
+      const esteiraNoInicio = await pedir('/v1/esteira', { token });
+      const ambiente = await pedir('/v1/ambientes', { token, corpo: { nome: 'Runbook' } });
+      const ambienteId = ambiente.corpo?.id;
+      const tituloSimples = motorReal ? 'Responda só com a palavra pronto.' : 'Tarefa simples';
+      const simples = await criarTarefa(ambienteId, { botId, titulo: tituloSimples });
+      const simplesId = simples.corpo?.id;
+      registrar('F8', 'criar ambiente e tarefa',
+        ambiente.status === 201 && simples.status === 201 && simples.corpo?.ambienteId === ambienteId && simples.corpo?.botId === botId
+          && simples.corpo?.coluna === 'backlog' && simples.corpo?.tentativas === 0,
+        `ambiente: status ${ambiente.status}; tarefa: status ${simples.status}, coluna ${simples.corpo?.coluna}, prioridade ${simples.corpo?.prioridade}`);
+
+      const conversaAntesDaTarefa = await ultimaDaConversa();
+      const movida = await moverParaPronta(simplesId);
+      const simplesTerminou = await tarefaChegouA(simplesId, 'concluida');
+      const fimDoTurnoDaSimples = fluxo.eventos.find((e) => e.tipo === 'tarefa_turno_terminado' && e.tarefaId === simplesId);
+      const simplesNoFim = await lerTarefa(simplesId);
+      const passagens = (await pedir(`/v1/tarefas/${simplesId}/passagens`, { token })).corpo?.passagens ?? [];
+      const caminho = passagens.map((passagem) => `${passagem.para} (${passagem.causa})`).join(', ');
+      const daSimples = await mensagensDaTarefa(simplesId);
+      const respostaDaSimples = daSimples[1];
+      const textoDaSimples = motorReal ? Boolean(respostaDaSimples?.texto) : respostaDaSimples?.texto === `Você disse: ${tituloSimples}`;
+      const conversaDepoisDaTarefa = await ultimaDaConversa();
+      registrar('F8', 'tarefa movida para Pronta roda até o fim',
+        movida.status === 200 && simplesTerminou && fimDoTurnoDaSimples?.mensagem?.estado === 'completa'
+          && simplesNoFim?.coluna === 'concluida' && simplesNoFim?.desfecho === 'completa' && simplesNoFim?.tentativas === 1
+          && caminho === 'backlog (criada), pronta (pessoa), rodando (fila), concluida (turno_completo)'
+          && daSimples.length === 2 && daSimples.every((m) => m.tarefaId === simplesId) && respostaDaSimples?.id === fimDoTurnoDaSimples?.mensagem?.id
+          && respostaDaSimples?.estado === 'completa' && textoDaSimples
+          && conversaAntesDaTarefa !== undefined && conversaDepoisDaTarefa === conversaAntesDaTarefa,
+        `esteira andando no início: ${esteiraNoInicio.corpo?.andando}; mover: status ${movida.status}; coluna ${simplesNoFim?.coluna}, desfecho ${simplesNoFim?.desfecho}; passagens: ${caminho}; `
+        + `${daSimples.length} mensagem(ns) na tarefa, resposta (${respostaDaSimples?.estado}) "${String(respostaDaSimples?.texto).slice(0, 60)}"; `
+        + `conversa do bot sem mensagem nova: ${conversaDepoisDaTarefa === conversaAntesDaTarefa}`);
+
+      /** As frentes do limite de turnos e da queda: um bot e um ambiente cada. Só no modo local. */
+      const frentes = [{ botId, ambienteId }];
+      if (local) {
+        // Duas tarefas do mesmo bot: com o bot numa conversa, as duas esperam em Pronta; livre, começa a de maior prioridade.
+        const marcaDaPrioridade = fluxo.eventos.length;
+        await pedir(`/v1/bots/${botId}/turnos`, { token, corpo: { texto: palavras(600) } });
+        const baixa = (await criarTarefa(ambienteId, { botId, titulo: 'Prioridade um', prioridade: 1 })).corpo;
+        const alta = (await criarTarefa(ambienteId, { botId, titulo: 'Prioridade três', prioridade: 3 })).corpo;
+        const baixaNaFila = await moverParaPronta(baixa?.id);
+        const altaNaFila = await moverParaPronta(alta?.id);
+        const conversaParada = await pedir(`/v1/bots/${botId}/turnos/atual/parar`, { token, metodo: 'POST' });
+        const asDuasTerminaram = (await tarefaChegouA(alta?.id, 'concluida')) && (await tarefaChegouA(baixa?.id, 'concluida'));
+        const ordem = fluxo.eventos.filter((e) => desde(marcaDaPrioridade)(e) && e.tipo === 'tarefa_turno_iniciado')
+          .map((e) => (e.tarefaId === alta?.id ? 'prioridade 3' : e.tarefaId === baixa?.id ? 'prioridade 1' : 'outra'));
+        registrar('F8', 'duas tarefas do mesmo bot, pela prioridade',
+          baixaNaFila.corpo?.coluna === 'pronta' && altaNaFila.corpo?.coluna === 'pronta' && conversaParada.status === 204
+            && asDuasTerminaram && ordem.join(', ') === 'prioridade 3, prioridade 1',
+          `com o bot numa conversa, as duas em ${baixaNaFila.corpo?.coluna} e ${altaNaFila.corpo?.coluna}; parada a conversa (status ${conversaParada.status}), começaram nesta ordem: ${ordem.join(', ') || 'nenhuma'}`);
+
+        // Um pedido de aprovação de tarefa: diz a tarefa e o bot, está na lista de pendentes e, aprovado, a tarefa conclui.
+        const comPedido = (await criarTarefa(ambienteId, { botId, titulo: '!comando echo esteira' })).corpo;
+        await moverParaPronta(comPedido?.id);
+        await fluxo.esperarEvento((e) => e.tipo === 'aprovacao_pedida' && e.aprovacao.tarefaId === comPedido?.id);
+        const pedido = fluxo.eventos.find((e) => e.tipo === 'aprovacao_pedida' && e.aprovacao.tarefaId === comPedido?.id)?.aprovacao;
+        const pendentes = (await pedir('/v1/aprovacoes', { token })).corpo?.aprovacoes ?? [];
+        const decisaoDoPedido = await pedir(`/v1/aprovacoes/${pedido?.id}`, { token, corpo: { decisao: 'aprovar' } });
+        const comPedidoTerminou = await tarefaChegouA(comPedido?.id, 'concluida');
+        const respostaComPedido = (await mensagensDaTarefa(comPedido?.id))[1];
+        registrar('F8', 'pedido de aprovação de uma tarefa',
+          pedido?.botId === botId && pedido?.ferramenta === 'Bash' && pedido?.resumo === 'echo esteira' && pedido?.mensagemId === respostaComPedido?.id
+            && pendentes.length === 1 && pendentes[0].id === pedido.id && pendentes[0].tarefaId === comPedido?.id
+            && decisaoDoPedido.status === 200 && decisaoDoPedido.corpo?.estado === 'aprovada' && comPedidoTerminou
+            && respostaComPedido?.texto === 'Comando permitido: echo esteira',
+          `pedido de ${pedido?.ferramenta} com a tarefa e o bot: ${pedido?.tarefaId === comPedido?.id && pedido?.botId === botId}; ${pendentes.length} pendente(s) na lista; `
+          + `decisão: status ${decisaoDoPedido.status}; resposta da tarefa "${respostaComPedido?.texto}"`);
+
+        // Parar a tarefa: a tentativa acaba em Falhou, com o que já tinha chegado, e não volta sozinha.
+        const longa = (await criarTarefa(ambienteId, { botId, titulo: 'Tarefa longa', descricao: palavras(600) })).corpo;
+        await moverParaPronta(longa?.id);
+        await fluxo.esperarEvento((e) => e.tipo === 'tarefa_texto' && e.tarefaId === longa?.id);
+        const parada = await pararTarefa(longa?.id);
+        const longaParou = await tarefaChegouA(longa?.id, 'falhou');
+        const longaNoFim = await lerTarefa(longa?.id);
+        const respostaDaLonga = (await mensagensDaTarefa(longa?.id))[1];
+        const paradaDeNovo = await pararTarefa(longa?.id);
+        registrar('F8', 'parar a tarefa',
+          parada.status === 204 && longaParou && longaNoFim?.coluna === 'falhou' && longaNoFim?.desfecho === 'parada'
+            && respostaDaLonga?.estado === 'parada' && String(respostaDaLonga?.texto).startsWith('Você disse: Tarefa longa')
+            && paradaDeNovo.status === 409 && paradaDeNovo.corpo?.erro === 'sem_turno_ativo',
+          `parar: status ${parada.status}; coluna ${longaNoFim?.coluna}, desfecho ${longaNoFim?.desfecho}; resposta (${respostaDaLonga?.estado}) com ${String(respostaDaLonga?.texto).length} caracteres; parar de novo: status ${paradaDeNovo.status}`);
+
+        // O limite de turnos: cinco tarefas longas, de cinco bots em cinco ambientes; quatro rodam e a quinta espera a vaga.
+        for (let numero = 1; numero <= 4; numero += 1) {
+          const bot = await pedir('/v1/bots', { token, corpo: { nome: `Esteira ${numero}`, instrucoes: '' } });
+          const frente = await pedir('/v1/ambientes', { token, corpo: { nome: `Frente ${numero}` } });
+          frentes.push({ botId: bot.corpo?.id, ambienteId: frente.corpo?.id });
+        }
+        const noLimite = [];
+        for (const frente of frentes) {
+          const tarefa = (await criarTarefa(frente.ambienteId, { botId: frente.botId, titulo: 'Tarefa no limite', descricao: palavras(600) })).corpo;
+          await moverParaPronta(tarefa?.id);
+          noLimite.push(tarefa?.id);
+        }
+        const colunas = async () => Promise.all(noLimite.map(async (id) => (await lerTarefa(id))?.coluna));
+        const quantas = (lista, coluna) => lista.filter((atual) => atual === coluna).length;
+        const comCinco = await colunas();
+        const quinta = noLimite[comCinco.indexOf('pronta')];
+        const vaga = await pararTarefa(noLimite[comCinco.indexOf('rodando')]);
+        const quintaComecou = await fluxo.esperarEvento((e) => e.tipo === 'tarefa_turno_iniciado' && e.tarefaId === quinta);
+        const comAVaga = await colunas();
+        for (const id of noLimite) await pararTarefa(id);
+        const todasParadas = await esperar(async () => quantas(await colunas(), 'falhou') === noLimite.length, 10_000);
+        const livres = await esperar(async () => (await pedir('/v1/bots', { token })).corpo?.bots?.every((bot) => !bot.turnoAtivo), 10_000);
+        registrar('F8', 'limite de turnos',
+          quantas(comCinco, 'rodando') === 4 && quantas(comCinco, 'pronta') === 1 && vaga.status === 204 && quintaComecou
+            && quantas(comAVaga, 'rodando') === 4 && quantas(comAVaga, 'falhou') === 1 && todasParadas && livres,
+          `com cinco na fila: ${quantas(comCinco, 'rodando')} rodando e ${quantas(comCinco, 'pronta')} em Pronta; parada uma, a quinta ${quintaComecou ? 'começou' : 'não começou'}: `
+          + `${quantas(comAVaga, 'rodando')} rodando e ${quantas(comAVaga, 'falhou')} em Falhou; no fim, todas paradas: ${todasParadas}, bots livres: ${livres}`);
+      }
+
       if (local) {
         // F5: o servidor cai no meio de um turno, com um pedido de aprovação esperando em outro bot.
+        // F8: e com uma tarefa rodando e outra em Pronta, do mesmo bot, no mesmo ambiente.
+        const daQueda = frentes[1];
+        const naQueda = (await criarTarefa(daQueda.ambienteId, { botId: daQueda.botId, titulo: 'Tarefa na queda', descricao: palavras(600) })).corpo;
+        const naFila = (await criarTarefa(daQueda.ambienteId, { botId: daQueda.botId, titulo: 'Tarefa na fila' })).corpo;
+        await moverParaPronta(naQueda?.id);
+        await moverParaPronta(naFila?.id);
         const marcaDaQueda = fluxo.eventos.length;
         const outro = await pedir('/v1/bots', { token, corpo: { nome: 'Espera', instrucoes: '' } });
         await pedir(`/v1/bots/${outro.corpo?.id}/turnos`, { token, corpo: { texto: '!comando echo depois' } });
@@ -460,7 +595,10 @@ try {
         // O texto em andamento vai para o banco a cada segundo: espera passar da primeira gravação.
         await new Promise((ok) => { setTimeout(ok, 2500); });
         const pendentesAntes = (await pedir('/v1/aprovacoes', { token })).corpo?.aprovacoes?.length;
-        const ativosAntes = (await pedir('/v1/bots', { token })).corpo?.bots?.filter((bot) => bot.turnoAtivo).length;
+        const botsAntes = (await pedir('/v1/bots', { token })).corpo?.bots ?? [];
+        // Três turnos no ar: a conversa longa, o bot que espera a aprovação e a tarefa.
+        const ativosAntes = botsAntes.filter((bot) => bot.turnoAtivo).length;
+        const filaAntes = [(await lerTarefa(naQueda?.id))?.coluna, (await lerTarefa(naFila?.id))?.coluna];
 
         await fluxo.fechar();
         fluxo = null;
@@ -474,13 +612,39 @@ try {
         const interrompida = historico.corpo?.mensagens?.at(-1);
         const ativosDepois = botsDepois.corpo?.bots?.filter((bot) => bot.turnoAtivo).length;
         registrar('F5', 'depois da queda, o histórico volta e a resposta interrompida vem marcada',
-          voltou && ativosAntes === 2 && botsDepois.status === 200 && botsDepois.corpo.bots.length === 2 && ativosDepois === 0
+          voltou && ativosAntes === 3 && botsDepois.status === 200 && botsAntes.length === 6 && botsDepois.corpo.bots.length === botsAntes.length && ativosDepois === 0
           && interrompida?.estado === 'falhou' && String(interrompida?.texto).startsWith('Você disse: palavra0 palavra1 '),
           `voltou: ${voltou}; turnos ativos antes ${ativosAntes}, depois ${ativosDepois}; última resposta (${interrompida?.estado}) com ${String(interrompida?.texto).length} caracteres guardados`);
 
         const pendentesDepois = (await pedir('/v1/aprovacoes', { token })).corpo?.aprovacoes?.length;
         registrar('F5', 'pedido de aprovação não sobrevive à queda', pendentesAntes === 1 && pendentesDepois === 0,
           `pendentes antes ${pendentesAntes}, depois ${pendentesDepois}`);
+
+        // F8: a tarefa que rodava na queda fica em Falhou, com o texto que já tinha chegado; a que
+        // esperava em Pronta não começa na partida, e só anda quando a pessoa retoma a esteira.
+        const caida = await lerTarefa(naQueda?.id);
+        const passagensDaCaida = (await pedir(`/v1/tarefas/${naQueda?.id}/passagens`, { token })).corpo?.passagens ?? [];
+        const respostaDaCaida = (await mensagensDaTarefa(naQueda?.id))[1];
+        registrar('F8', 'a tarefa que rodava vira falha da tentativa',
+          filaAntes.join(', ') === 'rodando, pronta' && caida?.coluna === 'falhou' && caida?.desfecho === 'interrompida'
+            && passagensDaCaida.at(-1)?.para === 'falhou' && passagensDaCaida.at(-1)?.causa === 'partida'
+            && respostaDaCaida?.estado === 'falhou' && String(respostaDaCaida?.texto).startsWith('Você disse: Tarefa na queda'),
+          `antes da queda: ${filaAntes.join(', ')}; depois: coluna ${caida?.coluna}, desfecho ${caida?.desfecho}, causa ${passagensDaCaida.at(-1)?.causa}; `
+          + `resposta (${respostaDaCaida?.estado}) com ${String(respostaDaCaida?.texto).length} caracteres guardados`);
+        const esteiraNaPartida = await pedir('/v1/esteira', { token });
+        await new Promise((ok) => { setTimeout(ok, 1000); });
+        const esperando = await lerTarefa(naFila?.id);
+        const ocupadosNaEspera = (await pedir('/v1/bots', { token })).corpo?.bots?.filter((bot) => bot.turnoAtivo).length;
+        registrar('F8', 'nada volta sozinho',
+          esteiraNaPartida.status === 200 && esteiraNaPartida.corpo?.andando === false && esperando?.coluna === 'pronta' && esperando?.tentativas === 0 && ocupadosNaEspera === 0,
+          `esteira andando: ${esteiraNaPartida.corpo?.andando}; um segundo depois, a tarefa da fila em ${esperando?.coluna}, com ${esperando?.tentativas} tentativa(s), e ${ocupadosNaEspera} bot(s) ocupado(s)`);
+        const retomada = await pedir('/v1/esteira/retomar', { token, metodo: 'POST' });
+        const andou = await esperar(async () => (await lerTarefa(naFila?.id))?.coluna === 'concluida', LIMITE_TURNO_MS);
+        const respostaDaFila = (await mensagensDaTarefa(naFila?.id))[1];
+        registrar('F8', 'retomada, a esteira anda',
+          retomada.status === 200 && retomada.corpo?.andando === true && andou && respostaDaFila?.texto === 'Você disse: Tarefa na fila'
+            && (await lerTarefa(naQueda?.id))?.coluna === 'falhou',
+          `retomar: status ${retomada.status}, andando ${retomada.corpo?.andando}; a tarefa da fila ${andou ? 'concluiu' : 'não concluiu'}, resposta "${respostaDaFila?.texto}"; a que caiu continua em Falhou`);
 
         fluxo = await abrirEventos(token);
         const deVolta = await pedir(`/v1/bots/${botId}/turnos`, { token, corpo: { texto: 'de volta' } });
@@ -561,9 +725,23 @@ try {
         const copiada = tokenNovo ? await pedir(`/v1/bots/${botId}/mensagens`, { token: tokenNovo, base: baseRestaurada }) : { status: 0, corpo: null };
         const botsCopiados = tokenNovo ? await pedir('/v1/bots', { token: tokenNovo, base: baseRestaurada }) : { status: 0, corpo: null };
         const textos = (lista) => JSON.stringify(lista.corpo?.mensagens?.map((m) => [m.seq, m.estado, m.texto]));
+        // O quadro vem junto: os ambientes e as tarefas de cada um, na coluna em que estavam.
+        const quadro = async (comToken, base) => {
+          const ambientes = (await pedir('/v1/ambientes', { token: comToken, base })).corpo?.ambientes ?? [];
+          const tarefas = [];
+          for (const ambiente of ambientes) {
+            const doAmbiente = (await pedir(`/v1/ambientes/${ambiente.id}/tarefas`, { token: comToken, base })).corpo?.tarefas ?? [];
+            tarefas.push(...doAmbiente.map((tarefa) => [ambiente.nome, tarefa.id, tarefa.coluna, tarefa.desfecho]));
+          }
+          return { ambientes: ambientes.length, tarefas };
+        };
+        const quadroOriginal = await quadro(token);
+        const quadroCopiado = tokenNovo ? await quadro(tokenNovo, baseRestaurada) : { ambientes: 0, tarefas: [] };
+        const quadroIgual = quadroOriginal.ambientes === 5 && quadroOriginal.tarefas.length === 12 && JSON.stringify(quadroCopiado) === JSON.stringify(quadroOriginal);
         registrar('O1', 'restaurar o backup numa pasta nova',
-          subiu && copiada.status === 200 && botsCopiados.corpo?.bots?.length === 2 && original.corpo.mensagens.length >= 4 && textos(copiada) === textos(original),
-          `servidor restaurado ${subiu ? 'no ar' : 'não subiu'}; o aparelho pareado de novo entra: status ${copiada.status}; ${botsCopiados.corpo?.bots?.length} bots e ${copiada.corpo?.mensagens?.length} mensagens iguais às do original: ${textos(copiada) === textos(original)}`);
+          subiu && copiada.status === 200 && botsCopiados.corpo?.bots?.length === botsAntes.length && original.corpo.mensagens.length >= 4 && textos(copiada) === textos(original) && quadroIgual,
+          `servidor restaurado ${subiu ? 'no ar' : 'não subiu'}; o aparelho pareado de novo entra: status ${copiada.status}; ${botsCopiados.corpo?.bots?.length} bots e ${copiada.corpo?.mensagens?.length} mensagens iguais às do original: ${textos(copiada) === textos(original)}; `
+          + `${quadroCopiado.ambientes} ambientes e ${quadroCopiado.tarefas.length} tarefas iguais às do original: ${quadroIgual}`);
       }
     }
   }
@@ -596,6 +774,6 @@ if (local) {
 const falhas = resultados.filter((resultado) => !resultado.passou);
 console.log(`\n${resultados.length - falhas.length} de ${resultados.length} verificações passaram em ${((Date.now() - inicio) / 1000).toFixed(1)}s, com o motor ${motorReal ? `real (${MOTOR})` : 'simulado'}.`);
 console.log(motorReal
-  ? 'Não verificado por este comando: o app no aparelho; o aviso push; a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
+  ? 'Não verificado por este comando: o app no aparelho; o aviso push; da esteira (F8), a prioridade, o pedido de aprovação e a parada de uma tarefa, o limite de turnos e a partida com tarefa na fila; a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
   : 'Não verificado por este comando: o app no aparelho; o motor real; o aviso push entregue pela Expo a um aparelho; o reinício do contêiner pelo Docker e a vigia derrubando um servidor travado.');
 process.exit(falhas.length === 0 ? 0 : 1);

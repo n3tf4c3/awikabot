@@ -8,7 +8,7 @@ import { criarOperacoes } from './operacoes';
 const BOT = 'bot0000000000001';
 
 function bot(extra: Partial<Bot> = {}): Bot {
-  return { id: BOT, nome: 'Ajudante', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null, cor: null, criadoEm: 1, atualizadoEm: 1, turnoAtivo: false, ...extra };
+  return { id: BOT, nome: 'Ajudante', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null, cor: null, acesso: null, criadoEm: 1, atualizadoEm: 1, turnoAtivo: false, tarefaAtiva: null, ...extra };
 }
 
 function msg(seq: number, estado: Mensagem['estado'] = 'completa'): Mensagem {
@@ -20,6 +20,7 @@ function msg(seq: number, estado: Mensagem['estado'] = 'completa'): Mensagem {
     texto: `texto ${seq}`,
     estado,
     criadaEm: seq,
+    tarefaId: null,
   };
 }
 
@@ -34,6 +35,7 @@ function apr(n: number, estado: Aprovacao['estado'] = 'pendente'): Aprovacao {
     estado,
     criadaEm: n,
     resolvidaEm: estado === 'pendente' ? null : n + 100,
+    tarefaId: null,
   };
 }
 
@@ -182,9 +184,9 @@ describe('criarBot e editarBot', () => {
     const { armazem, operacoes } = montar({ criarBot });
     armazem.despachar({ tipo: 'bots_carregados', bots: [] });
 
-    await expect(operacoes.criarBot({ nome: 'Ajudante', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null })).resolves.toEqual(bot());
+    await expect(operacoes.criarBot({ nome: 'Ajudante', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null, acesso: null })).resolves.toEqual(bot());
 
-    expect(criarBot).toHaveBeenCalledWith({ nome: 'Ajudante', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null });
+    expect(criarBot).toHaveBeenCalledWith({ nome: 'Ajudante', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null, acesso: null });
     expect(armazem.estado().bots).toEqual([bot()]);
   });
 

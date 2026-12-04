@@ -118,6 +118,17 @@ function aplicarEventoAosDados(estado: EstadoDados, evento: Evento): EstadoDados
       );
       return { ...estado, conversas };
     }
+    // O celular ainda não tem tela de templates nem quadro de tarefas: o evento chega e não muda nada.
+    case 'template_salvo':
+    case 'template_apagado':
+    case 'ambiente_salvo':
+    case 'ambiente_apagado':
+    case 'tarefa_salva':
+    case 'tarefa_turno_iniciado':
+    case 'tarefa_texto':
+    case 'tarefa_turno_terminado':
+    case 'esteira_mudou':
+      return estado;
   }
 }
 
