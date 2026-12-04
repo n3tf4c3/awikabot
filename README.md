@@ -17,12 +17,12 @@ Licença MIT.
 |---|---|
 | Servidor | Roda em Docker, em arm64 e amd64. Em uso num Orange Pi 5, com acesso de fora por túnel da Cloudflare. |
 | App de desktop, Windows | Publicado, com instalador assinado e atualização automática. Ver [Releases](https://github.com/n3tf4c3/awikabot/releases). |
-| App de desktop, macOS | Compila e passa nos testes na CI, mas ainda não tem pacote. |
+| App de desktop, macOS | Pacote universal (`.app` e `.dmg`) montado e testado na CI, com assinatura ad hoc só para teste; ainda sem assinatura da Apple nem publicação. |
 | App de celular (iOS e Android) | Feito em Expo. Ainda sem build de loja: roda pelo Expo Go, a partir do código. |
 | Motores | Claude Code e Codex prontos. Antigravity em prova, desligado por padrão. |
 | Aviso push | Escrito e testado, mas ainda não chega a nenhum aparelho: falta o projeto na conta Expo. |
 
-As limitações conhecidas estão no fim do [`AGENTS.md`](AGENTS.md#limitações-conhecidas). O plano e o resultado de cada etapa estão no [`PLANO.md`](PLANO.md).
+As limitações conhecidas estão em [`docs/limitacoes.md`](docs/limitacoes.md). O plano e o resultado de cada etapa estão no [`PLANO.md`](PLANO.md).
 
 ## Como funciona
 
@@ -70,7 +70,7 @@ Precisa de Docker com Compose, num host arm64 ou amd64, e da conta de um dos mot
    docker compose -f deploy/compose.yaml exec server node /app/server.mjs parear
    ```
 
-O mesmo comando `node /app/server.mjs` lista e revoga aparelhos (`dispositivos`, `revogar <id>`, `revogar-todos`) e faz a cópia do banco com o servidor no ar (`backup <arquivo>`). A lista completa está no [`AGENTS.md`](AGENTS.md).
+O mesmo comando `node /app/server.mjs` lista e revoga aparelhos (`dispositivos`, `revogar <id>`, `revogar-todos`) e faz a cópia do banco com o servidor no ar (`backup <arquivo>`). A lista completa está no [`AGENTS.md`](AGENTS.md), e o que cada comando faz, em [`docs/servidor.md`](docs/servidor.md).
 
 ### Atualizar
 
@@ -81,7 +81,7 @@ Trocar o código por uma versão nova, montar a imagem de novo e `docker compose
 - `deploy/backup.sh <pasta>` junta o banco, as pastas dos bots e as conversas dos motores, sem o login. O arquivo traz conversas e aparelhos: guarde-o cifrado.
 - `deploy/restaurar.sh <arquivo>` só restaura com o servidor parado e num volume sem dados. Todos os aparelhos precisam parear de novo depois.
 
-O que cada script confere, e por quê, está no [`AGENTS.md`](AGENTS.md) e no fluxo O1 de [`docs/fluxos.md`](docs/fluxos.md).
+O que cada script confere, e por quê, está em [`docs/backup-e-restauracao.md`](docs/backup-e-restauracao.md) e no fluxo O1 de [`docs/fluxos.md`](docs/fluxos.md).
 
 ## Usar
 
@@ -113,7 +113,7 @@ apps/mobile     app Expo (iOS e Android)
 apps/desktop    app de desktop em Rust com GPUI; workspace Cargo, fora do pnpm
 packages/core   contratos e validação compartilhados (zod), sem framework
 deploy/         compose do servidor e scripts de backup e restauração
-docs/           mapa de fluxos e decisões que fogem do padrão
+docs/           regras de cada área, mapa de fluxos, decisões que fogem do padrão e limitações
 scripts/        runbook de verificação em forma de comando, e o desenho do ícone
 spike/          provas descartáveis; não é código do produto
 ```
@@ -137,7 +137,7 @@ Do desktop, de dentro de `apps/desktop`, depois de `pnpm server:build`:
 | `cargo test --workspace` | testes do cliente e da janela, contra o servidor de verdade com o motor simulado |
 | `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` | formatação e lint |
 
-Antes de contribuir, leia o [`AGENTS.md`](AGENTS.md): ele lista as convenções e as invariantes de segurança que o código mantém, e o que conferir a cada mudança. A `main` só recebe PR com a CI aprovada. Ative o gancho de pre-push, que procura segredos com o [Gitleaks](https://github.com/gitleaks/gitleaks/releases) antes de publicar:
+Antes de contribuir, leia o [`AGENTS.md`](AGENTS.md): ele lista as convenções e as invariantes de segurança que o código mantém, o que conferir a cada mudança e, no índice, o doc com as regras da área em que você vai mexer. A `main` só recebe PR com a CI aprovada. Ative o gancho de pre-push, que procura segredos com o [Gitleaks](https://github.com/gitleaks/gitleaks/releases) antes de publicar:
 
 ```sh
 git config core.hooksPath .githooks
@@ -147,12 +147,20 @@ git config core.hooksPath .githooks
 
 | Arquivo | O que tem |
 |---|---|
-| [`AGENTS.md`](AGENTS.md) | estrutura, comandos, convenções, invariantes de segurança e limitações conhecidas |
+| [`AGENTS.md`](AGENTS.md) | estrutura, comandos, as invariantes que valem para qualquer tarefa e o índice dos docs de cada área |
 | [`PLANO.md`](PLANO.md) | o plano, as premissas e o resultado de cada etapa |
 | [`docs/fluxos.md`](docs/fluxos.md) | os fluxos do produto e o teste que cobre cada um |
 | [`docs/decisoes.md`](docs/decisoes.md) | decisões que fogem do padrão, com a alternativa descartada |
 | [`docs/tunel.md`](docs/tunel.md) | o túnel da Cloudflare: ligar, trocar o token, o que fica exposto |
-| [`docs/release-desktop.md`](docs/release-desktop.md) | o roteiro de release do app de desktop |
+| [`docs/release-desktop.md`](docs/release-desktop.md) | o roteiro de release do app de desktop e as regras que os scripts dele mantêm |
+| [`docs/servidor.md`](docs/servidor.md) | regras do servidor: comandos, banco, rede, pareamento, fluxo de eventos, turnos |
+| [`docs/aprovacoes.md`](docs/aprovacoes.md) | política de ferramentas, cartão, decisores, histórico e lista de pedidos |
+| [`docs/motores.md`](docs/motores.md) | Claude Code, Codex e Antigravity: chamada, catálogo e a trava de cada um |
+| [`docs/aviso-push.md`](docs/aviso-push.md) | o aviso push, no servidor e no celular |
+| [`docs/backup-e-restauracao.md`](docs/backup-e-restauracao.md) | backup, backup diário e restauração |
+| [`docs/celular.md`](docs/celular.md) | regras do app de celular |
+| [`docs/desktop.md`](docs/desktop.md) | regras do app de desktop, os comandos dele e o índice dos docs de bandeja, rascunhos, atualização, instalador e pacote do macOS |
+| [`docs/limitacoes.md`](docs/limitacoes.md) | o que ainda não funciona, o que só foi provado em parte e o que nunca foi visto |
 | [`docs/auditoria-achados.md`](docs/auditoria-achados.md) | os achados das auditorias e o que foi feito com cada um |
 
 ## Licença

@@ -1,0 +1,35 @@
+# Servidor: regras da área
+
+Para quem vai mexer em `apps/server` (rotas, banco, turnos, fluxo de eventos, ambiente, saúde, comandos), no `Dockerfile` ou no compose. As invariantes que valem para qualquer tarefa estão no [`AGENTS.md`](../AGENTS.md); aqui fica o que é só desta área e o texto completo das regras que lá aparecem resumidas.
+
+Regras vizinhas: a política de aprovação está em [`aprovacoes.md`](aprovacoes.md), os motores em [`motores.md`](motores.md), o aviso push em [`aviso-push.md`](aviso-push.md), o backup e a restauração em [`backup-e-restauracao.md`](backup-e-restauracao.md) e o túnel em [`tunel.md`](tunel.md).
+
+## Comandos
+
+- **Comandos do servidor**: `node dist/server.mjs servir | parear | dispositivos | revogar <id> | revogar-todos | backup <arquivo> | conferir-banco <arquivo> | saude | julgar [--motor=<id>] [--modelo=<m>] [--esforco=<e>] | configuracao-do-motor | configuracao-do-codex <configuracao|requisitos>`. O `parear` imprime um código de uso único. O `revogar-todos` revoga todos os aparelhos e descarta os códigos de pareamento: é o que o `deploy/restaurar.sh` roda antes de o banco restaurado ir para o lugar. O `conferir-banco` abre um arquivo de banco só para leitura e confere a integridade, as chaves estrangeiras e a versão do esquema, sem abrir o banco do servidor: o `restaurar.sh` o roda sobre o banco extraído. O `backup` copia o banco com o servidor no ar. O `saude` é o que o health check da imagem executa. O `julgar` faz ao juiz a pergunta em JSON da entrada padrão e imprime a decisão: serve para conferir o juiz com o motor de verdade, e gasta uso da conta do motor. O `configuracao-do-motor` e o `configuracao-do-codex` imprimem a configuração gerenciada que o build da imagem instala para cada motor.
+
+## Banco e gravações
+
+- **Banco**: `node:sqlite`, síncrono, num arquivo em `AWIKA_DADOS`. Migrações em `apps/server/src/banco.ts`, numeradas pela posição na lista; nunca editar uma já publicada. Um banco de esquema mais novo que o servidor (`EsquemaMaisNovo`) é recusado na abertura, antes de qualquer gravação, e no `conferir-banco`: uma imagem mais antiga que o banco não sobe nem revoga aparelhos nele. Depois das migrações, a abertura confere que as tabelas e os índices do esquema completo existem (`EsquemaIncompleto`): um banco a que falta um deles, mexido à mão ou corrompido, também não sobe.
+- **Gravações que só valem juntas entram numa transação**: `emTransacao`, em `banco.ts`. O pareamento gasta o código e grava o aparelho numa gravação só, e o token só sai depois dela: se o aparelho não entra, o código continua valendo. O começo de um turno grava a mensagem da pessoa e a resposta em andamento juntas. Depois disso, um driver que quebra antes de devolver o turno fecha a resposta como `falhou`, pelo mesmo caminho dos outros turnos, que tira o token do gancho.
+
+## Rede, imagem e saúde
+
+- **O túnel só alcança a porta da API**: o serviço `tunel` do compose (perfil `tunel`, `docs/tunel.md`) é um túnel nomeado da Cloudflare com uma rota só, para `server:8790`. O token fica em `deploy/.env`, fora do Git; o endereço público e a rota ficam no painel. As métricas do cloudflared ouvem em loopback dentro do contêiner dele, e a imagem é fixada por digest.
+- **Contexto do build sem ambiente nem credencial**: o contexto da imagem é a raiz do repositório, e o `Dockerfile` copia `apps/server` e `packages/core` inteiros. O `.dockerignore` deixa de fora, em qualquer pasta, `.env` e variantes, chaves e certificados, o login dos motores e o que a compilação local deixa. O que entra no contexto pode ficar no cache de um estágio, mesmo sem ir para a imagem final. `contexto-docker.test.ts` confere que as regras estão no arquivo; mudou o `.dockerignore` ou o que o `Dockerfile` copia, roda-se o ensaio do marcador do runbook.
+- **Saúde passa pelo banco**: `/healthz` só responde `ok` se o banco responde e as tabelas do produto estão lá, com uma leitura de cada que termina num banco vazio; senão, `503`.
+- **Vigia só na imagem**: `saude --reiniciar` mata o servidor na terceira conferência seguida sem resposta, e a política de reinício do contêiner o levanta. A opção só aparece no `HEALTHCHECK` do `Dockerfile`; sem ela, o comando só observa.
+
+## Pareamento
+
+- **Pareamento com trava por origem**: cinco códigos errados de uma origem bloqueiam o pareamento dessa origem por dez minutos, e mil erros no servidor inteiro, na mesma janela, bloqueiam todas (`LimitadorDeTentativas`, em `dispositivos.ts`). A origem é o `CF-Connecting-IP`, que a Cloudflare escreve nos pedidos do túnel, ou, sem ele, o endereço da conexão; o IPv6 conta pelo /64. O cabeçalho só merece confiança porque o servidor só se alcança pelo túnel e por loopback: com a porta aberta para a rede local, um vizinho troca de origem a cada pedido, e vale só o teto do servidor. A rota confere a trava de novo depois de ler o pedido, sem espera até registrar a falha, para que pedidos simultâneos não passem do limite.
+
+## Fluxo de eventos
+
+- **A fila de cada app no fluxo de eventos tem teto**: entre o barramento e a escrita na conexão fica uma `FilaDeEventos` (`eventos.ts`), com teto de itens e de caracteres (`LIMITES_DA_FILA_DE_EVENTOS`). O barramento não espera ninguém: se o app lê devagar ou parou de ler, a fila solta o que acumulou e guarda um aviso só, `ressincronizar`, com o id do último evento, e o app busca as listas e as conversas de novo. Um evento sozinho passa mesmo maior que o teto de caracteres. A conferência da revogação continua a cada evento escrito.
+
+## Turnos
+
+- **Queda não apaga o que já chegou**: o texto de uma resposta em andamento vai para o banco no máximo um segundo depois de chegar, por um relógio marcado no primeiro trecho ainda não gravado (`marcarGravacao`, em `apps/server/src/turnos.ts`). A gravação não depende do trecho seguinte: um motor que fala e se cala não deixa o texto só na memória. Sem texto novo, nada é gravado de novo. Na partida, todo turno que ficou pela metade vira `falhou` e todo pedido de aprovação pendente expira; nada volta a rodar sozinho.
+- **O turno começa com o bot lido depois do corpo do pedido**: a rota de turno espera o corpo inteiro e só então busca o bot, no mesmo trecho síncrono que chama `GestorDeTurnos.iniciar`. Enquanto o corpo chegava, o turno anterior pode ter gravado a sessão do motor, e outro aparelho, editado o bot; uma cópia lida antes começaria o turno com a sessão e as instruções velhas. Por isso um pedido com corpo inválido para um bot que não existe recebe 400, não 404.
+- **Parada espera os turnos e não aceita turno novo**: no `SIGTERM`, o servidor para os turnos e espera até 5 segundos cada resposta ser gravada como `parada`, antes de fechar o banco. Do pedido de parada em diante, `GestorDeTurnos.iniciar` recusa com `servidor_encerrando`, que a API devolve como 503, também para o pedido que já lia o corpo: um turno aceito nessa espera ficaria fora dos que o servidor aguarda. Do turno que não fecha no prazo, o texto que já chegou vai para o banco antes de ele ser fechado. `pararTodos` é esse pedido de parada: depois dele o gestor não serve mais.

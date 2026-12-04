@@ -1,0 +1,68 @@
+# Desktop: base, cliente, janela e conversa
+
+Para quem vai mexer em `apps/desktop`. As invariantes que valem para qualquer tarefa estão no [`AGENTS.md`](../AGENTS.md); aqui fica o que é só desta área e o texto completo das regras que lá aparecem resumidas.
+
+O resto do desktop tem doc próprio:
+
+| Assunto | Doc |
+|---|---|
+| bandeja do Windows, barra de menus do macOS, abrir com o sistema | [`desktop-bandeja.md`](desktop-bandeja.md) |
+| rascunhos, na memória e no disco | [`desktop-rascunhos.md`](desktop-rascunhos.md) |
+| atualização | [`desktop-atualizador.md`](desktop-atualizador.md) |
+| executável de distribuição, instalador, assinatura, licenças, QA no Sandbox | [`desktop-instalador-e-qa.md`](desktop-instalador-e-qa.md) |
+| pacote do macOS | [`desktop-pacote-macos.md`](desktop-pacote-macos.md) |
+| release | [`release-desktop.md`](release-desktop.md) |
+
+## Comandos
+
+Do app de desktop, de dentro de `apps/desktop`, depois de `pnpm server:build`:
+
+| Comando | O que faz |
+|---|---|
+| `cargo run -p awikabot-desktop` | abre o app |
+| `powershell -ExecutionPolicy Bypass -File distribuicao/windows/empacotar.ps1` | compila o executável de distribuição do Windows, confere, junta as licenças e monta o instalador; com `-Assinar <impressão digital>`, assina |
+| `bash distribuicao/macos/empacotar.sh [pasta]` | num Mac ou na máquina macOS da CI: compila o app universal, monta o `awikabot.app` e o `.dmg` e confere; assinatura ad hoc, sem notarização |
+| `powershell -ExecutionPolicy Bypass -File distribuicao/windows/qa-sandbox.ps1` | confere o instalador no Windows Sandbox: instala, abre, atualiza, desinstala; com `-Anterior <pasta>`, parte também da versão publicada e atualiza para o pacote |
+| `powershell -ExecutionPolicy Bypass -File distribuicao/windows/conferir-candidato.ps1` | conferências do commit de onde um pacote vai sair; grava a evidência em `relatorios/release` |
+| `powershell -ExecutionPolicy Bypass -File distribuicao/windows/conferir-artefatos.ps1` | só passa um pacote que pode ser publicado: assinado, com hashes e versões batendo |
+| `powershell -ExecutionPolicy Bypass -File distribuicao/windows/publicar-rascunho.ps1 -Ensaio` | confere pacote, evidências e GitHub para a publicação e não envia nada; sem `-Ensaio`, cria o release em rascunho |
+| `powershell -ExecutionPolicy Bypass -File distribuicao/windows/aprovar.ps1 -Versao <x.y.z> -Ensaio` | confere o rascunho contra as evidências e não publica; sem `-Ensaio`, só o titular roda |
+| `powershell -ExecutionPolicy Bypass -File distribuicao/windows/testes/testar-publicacao.ps1` | testa os dois scripts acima com um `gh` de mentira, um defeito por vez |
+| `powershell -ExecutionPolicy Bypass -File distribuicao/windows/ver-atualizacao.ps1 -Anterior <pasta> -Clicar` | depois de publicar: num Windows Sandbox com rede, instala a versão anterior, abre o app, clica em "Baixar" e em "Instalar e reabrir" e diz, pelo que muda no disco e no registro, se ele se atualizou para a última versão pública. Sem `-Clicar`, os cliques são de uma pessoa. Com `-AteAConsulta`, para quando o app registra a consulta |
+| `powershell -ExecutionPolicy Bypass -File distribuicao/windows/testes/testar-ver-atualizacao.ps1` | testa, sem abrir o Sandbox, o julgamento do histórico da atualização, as recusas da pasta de `-Anterior`, a guarda dos dois roteiros de dentro do Sandbox e a leitura da lista de releases em páginas |
+| `cargo test --workspace` | testes do cliente e da janela; sobem o servidor de verdade com o motor simulado |
+| `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` | formatação e lint |
+
+O roteiro de release do desktop, etapa por etapa, está em `docs/release-desktop.md`.
+
+## Base
+
+- **Desktop em Rust**: `apps/desktop` tem o próprio `Cargo.toml`, `Cargo.lock` e `rust-toolchain.toml`; o pnpm não enxerga essa pasta. A GPUI vem do repositório do Zed, fixada num commit, porque o crate publicado está parado: `gpui`, `gpui_platform` e o patch do `async-task` sobem juntos. A referência de uso da GPUI são os exemplos dela nesse mesmo commit.
+- **Cargo em worktree**: num worktree, o Cargo usa a pasta de build do próprio worktree. O apoio de testes do cliente guarda, ao compilar, o caminho do pacote do servidor. Com a pasta de build de outra cópia do repositório, o Cargo dá por em dia uma biblioteca com o caminho errado, e os testes de contrato falham com "falta o pacote do servidor" quando essa cópia some. O conserto é `cargo clean -p awikabot-cliente -p awikabot-desktop`.
+- **Uma versão do desktop, num lugar só**: `[workspace.package]` em `apps/desktop/Cargo.toml`. O `build.rs` do app a grava no executável do Windows, junto com o ícone e a descrição, e o build de distribuição para se a do executável divergir. O ícone é gerado por `apps/desktop/crates/app/recursos/gerar-icone.mjs` e versionado ao lado dele.
+- **Um desenho de ícone, três geradores**: o desenho está em `scripts/icone.mjs`, descrito por formas, e só ele sabe as medidas e as cores. O gerador do desktop grava o `.ico`; o do macOS, `apps/desktop/distribuicao/macos/gerar-icone.mjs`, grava o `.icns`, com o quadrado na grade dos ícones de app do macOS, e a imagem do ícone na barra de menus (`crates/app/recursos/barra-de-menus.png`); o do celular, `apps/mobile/assets/gerar-icones.mjs`, grava os PNG do iOS, as camadas do Android e a imagem de abertura. Mudou o desenho, rodam-se os três e versiona-se o que saiu; os arquivos gerados nunca são editados à mão. A cor de fundo do ícone do Android está no `app.json` e é a mesma `FUNDO` do desenho.
+- **Do termIAX, só o visual**: o tema escuro do desktop repete os valores do termIAX (`apps/desktop/crates/app/src/tema.rs`). Nenhum arquivo nem trecho de código dele entra neste repositório, que é público. O tema claro tem valores daqui. `tema.rs` é o único módulo com cor literal, e o teste dele confere o contraste do texto sobre cada fundo nos dois temas.
+- **Cor do bot: seis nomes no contrato, o tom em cada app**: a lista é `CORES_DE_BOT`, no core, e o servidor só grava uma cor dela, ou nenhuma, que é a automática, tirada do id do bot (`cor_do_bot.rs`). Na resposta, a cor é texto, não enum: uma cor nova não derruba a lista de bots de um app antigo, que mostra a automática. O tom de cada cor fica no tema do desktop (`tema.rs`), na mesma ordem de `ORDEM`, e o teste confere essa ordem contra a linha do contrato. Acrescentar uma cor é acrescentar no fim da lista, com o tom nos dois temas. A edição só manda a cor quando ela muda: o celular, que não tem a escolha, e o desktop aberto num bot com uma cor que ele não conhece não a apagam.
+
+## Cliente e sessão
+
+- **Cliente do desktop sem interface**: endereço do servidor, pedidos, fluxo de eventos e as regras da conversa, dos pedidos de aprovação e do formulário de bot ficam em `apps/desktop/crates/cliente`, sem GPUI, com teste. `tests/contrato.rs` roda esse cliente contra o servidor de verdade; rota ou evento novo que o desktop consome ganha um caso ali.
+- **Sessão do desktop no cofre do sistema**: o token do computador fica no Gerenciador de Credenciais do Windows ou nas Chaves do macOS (`cofre_do_sistema.rs`), nunca num arquivo. A sessão só vale depois de guardada; se o cofre recusar, o token é revogado no servidor. Ao sair, o cofre é esvaziado antes de qualquer outra coisa. O "Desparear" guarda à parte o desfecho do cofre e o da revogação no servidor (`despareamento.rs`, no cliente): se o cofre não se esvaziou ou o servidor não confirmou, a tela de pareamento diz que o acesso deste computador pode continuar valendo e oferece "Tentar de novo", que repete só o que falhou. A credencial para revogar de novo fica só na memória. O que volta do cofre passa de novo pela regra do endereço.
+- **Mesma regra do 401 no desktop**: todo pedido volta com a credencial que o fez; o resultado só vale se ela ainda for a da sessão atual, e só a recusa do token pelo servidor desfaz o pareamento. Resposta de proxy e servidor fora do ar mantêm a sessão.
+
+## Janela e testes
+
+- **Janela testada pelo teclado e pelo mouse**: os testes de `janela.rs` digitam, apertam teclas e clicam nos botões de verdade pelo apoio de testes da GPUI, contra o servidor de verdade. Botão novo ganha um nome de teste (`debug_selector`) e um teste que clica nele. O que só a tela mostra, como quebra de linha e encaixe, é conferido com `scripts/desktop-prova-visual.ps1` no Windows e com `scripts/macos/prova-visual.sh` no macOS, na CI. As duas clicam por coordenada, as mesmas na área de dentro da janela: mudou o desenho da tela, conferem-se as duas.
+
+## Campo de texto e formulário
+
+- **Texto do campo sem interface**: o que cada tecla faz com o texto (cursor, seleção, limite, desfazer) fica em `apps/desktop/crates/app/src/edicao.rs`, sem GPUI, com teste. `campo.rs` só liga teclas, mouse e área de transferência a isso e desenha. O limite conta caracteres, como o esquema do contrato. Na área de texto, Home e End vão pela linha da tela: as quebras vêm do texto desenhado, e onde a linha começa e termina é regra de `edicao.rs` (`inicio_da_linha_da_tela`, `fim_da_linha_da_tela`). A posição de uma quebra é o fim de uma linha e o começo da outra, e o campo lembra qual das duas o cursor ocupa (`depois_da_quebra`): a GPUI a desenharia sempre no fim da de cima. O arrasto que começou no campo é ouvido na janela inteira, e com o mouse fora do campo o texto rola sozinho. O cursor pisca no ritmo do sistema, só no campo com o teclado e com a janela na frente, e não pisca para quem desligou o piscar no Windows.
+- **Validação do bot em dois lugares**: a regra do formulário existe no celular (`formulario-bot.ts`, pelo esquema do contrato) e no desktop (`formulario_bot.rs`, à mão), e os dois testam contra a mesma tabela, `packages/core/casos/bot-entrada.json`. Mudar a regra é mudar o esquema, a tabela e o lado em Rust.
+
+## Conversa e cartão
+
+- **No desktop, resposta atrasada não desfaz o que o fluxo já trouxe**: uma página do histórico e o aceite de um envio podem chegar depois de um evento mais novo que eles. Por isso nada troca a conversa inteira: a página entra mensagem por mensagem (`aplicar_pagina_recente`, em `crates/cliente/src/conversa.rs`), e a mensagem que terminou não volta a `em_andamento`. O aceite de um envio só marca o bot como respondendo se o turno daquela resposta ainda não terminou (`TurnosTerminados`). É a mesma regra do celular (`apps/mobile/src/lib/conversa.ts`). A lista de bots segue a regra da lista de pedidos de aprovação (`crates/cliente/src/lista_de_bots.rs`): a busca guarda a revisão da lista antes do pedido; se um evento ou a resposta de um pedido do app a mudou no meio, a lista que chega só acrescenta o bot desconhecido, não tira nem troca nada, não mexe na seleção, e a busca é refeita.
+- **No desktop, a conversa só desce sozinha com a pessoa no fim**: o que chega mexe na rolagem só se ela estava no fim, pelo último desenho (`acompanhar_o_fim`, em `janela.rs`); quem lê mais acima continua onde estava, e o botão de descer, "Ir para o fim", vira "Novas mensagens". Abrir uma conversa e enviar uma mensagem levam ao fim.
+- **No desktop, a decisão é no cartão**: o cartão mostra o pedido inteiro, e só os botões dele aprovam ou negam. O aviso do sistema não leva o conteúdo do pedido nem botões: só diz qual bot espera, e o clique abre a conversa. Os dois botões de cada cartão pendente entram no percurso do Tab, depois dos campos, na ordem da tela, com o foco à vista; Enter e Espaço acionam só o botão em que o teclado está, e o id do pedido vai preso ao botão. Quando esse botão some, o teclado volta ao campo de mensagem: nunca passa sozinho ao botão de outro cartão. Ele só sai com a janela fora da frente, e é recolhido quando o pedido se resolve ou a pessoa volta ao app.
+
+A busca dos pedidos pendentes, com as mesmas esperas do celular, está em [`aprovacoes.md`](aprovacoes.md).
