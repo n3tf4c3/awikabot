@@ -1,0 +1,744 @@
+//! Os controles comuns da janela e o desenho da barra lateral, da conversa e dos cartões.
+
+use std::time::Duration;
+
+use awikabot_cliente::aprovacoes::{Item, Situacao, intercalar, rotulo_do_desfecho, situacao_do_bot};
+use awikabot_cliente::contrato::{Aprovacao, AprovacaoEstado, Bot, DecisaoAprovacaoDecisao, Mensagem, MensagemEstado, MensagemPapel};
+use awikabot_cliente::cor_do_bot::cor_do_bot;
+use awikabot_cliente::fluxo::Conexao;
+use awikabot_cliente::quadro::frase_da_tarefa_do_bot;
+use awikabot_cliente::recarga::Carga;
+use gpui::{
+    Animation, AnimationExt, AnyElement, AnyView, App, Context, ElementId, Entity, FocusHandle, SharedString, Window, div, prelude::*, px,
+};
+
+use super::{AcionarBotao, CONTEXTO_DA_DECISAO, Janela, Lugar, SessaoAberta, no_fim, respondendo};
+use crate::campo::CampoDeTexto;
+use crate::desenho::{self, Icone, Olhar};
+use crate::tema;
+
+// --- Desenho ------------------------------------------------------------------
+
+pub(crate) fn botao(id: impl Into<ElementId>, rotulo: impl Into<SharedString>, principal: bool) -> gpui::Stateful<gpui::Div> {
+    let base = div().id(id).h(px(30.)).px_3().flex().items_center().justify_center().rounded_md().cursor_pointer().child(rotulo.into());
+    if principal {
+        base.bg(tema::destaque()).text_color(tema::texto_no_destaque()).font_weight(gpui::FontWeight::SEMIBOLD)
+    } else {
+        base.bg(tema::elevado()).border_1().border_color(tema::borda_de_controle()).hover(|estilo| estilo.bg(tema::sob_o_mouse()))
+    }
+}
+
+pub(super) fn rotulo_do_campo(texto: &'static str) -> gpui::Div {
+    div().text_size(px(tema::TAMANHO_PEQUENO)).text_color(tema::texto_secundario()).child(texto)
+}
+
+pub(crate) fn texto_pequeno(texto: impl Into<SharedString>, cor: gpui::Rgba) -> gpui::Div {
+    div().text_size(px(tema::TAMANHO_PEQUENO)).text_color(cor).child(texto.into())
+}
+
+/// Um campo do formulário: rótulo, o campo, uma explicação e o erro de validação, se houver.
+pub(super) fn campo_do_formulario(
+    rotulo: &'static str,
+    campo: &Entity<CampoDeTexto>,
+    explicacao: Option<&'static str>,
+    erro: Option<&String>,
+) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(rotulo_do_campo(rotulo))
+        .child(campo.clone())
+        .children(explicacao.map(|texto| texto_pequeno(texto, tema::texto_apagado())))
+        .children(erro.map(|texto| texto_pequeno(texto.clone(), tema::estado_de_erro())))
+}
+
+fn rotulo_do_estado(mensagem: &Mensagem) -> Option<(&'static str, gpui::Rgba)> {
+    match mensagem.estado {
+        MensagemEstado::Completa => None,
+        MensagemEstado::EmAndamento => Some(("Respondendo…", tema::texto_secundario())),
+        MensagemEstado::Parada => Some(("Resposta interrompida", tema::estado_de_aviso())),
+        MensagemEstado::Falhou => Some(("A resposta falhou", tema::estado_de_erro())),
+    }
+}
+
+/// A largura da barra dos bots aberta e recolhida.
+pub(super) const LARGURA_DA_BARRA: f32 = 240.;
+pub(super) const LARGURA_DA_BARRA_RECOLHIDA: f32 = 56.;
+/// Quanto a barra leva para mudar de largura.
+const TROCA_DA_BARRA: Duration = Duration::from_millis(220);
+
+/// O texto que aparece ao parar o mouse num botão sem rótulo.
+struct Dica(SharedString);
+
+impl Render for Dica {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(tema::elevado())
+            .border_1()
+            .border_color(tema::borda_de_controle())
+            .text_size(px(tema::TAMANHO_PEQUENO))
+            .text_color(tema::texto())
+            .child(self.0.clone())
+    }
+}
+
+pub(super) fn dica(texto: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let texto = texto.into();
+    move |_, cx| cx.new(|_| Dica(texto.clone())).into()
+}
+
+/// Um botão só com ícone. O nome dele vem na dica.
+fn botao_de_icone(id: impl Into<ElementId>, icone: Icone, nome: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|estilo| estilo.bg(tema::sob_o_mouse()))
+        .child(desenho::icone(icone, tema::texto_secundario(), 16.))
+        .tooltip(dica(nome))
+}
+
+pub(super) fn cor_de(bot: &Bot) -> gpui::Rgba {
+    tema::cor_de_bot(cor_do_bot(bot))
+}
+
+/// Para onde o fantasminha olha na lista: para a pessoa, quando espera por ela; para a frente,
+/// quando responde.
+fn olhar_na_lista(situacao: Option<Situacao>) -> Olhar {
+    match situacao {
+        Some(Situacao::AguardandoAprovacao) => Olhar::Cima,
+        Some(Situacao::Respondendo) => Olhar::Frente,
+        None => Olhar::Parado,
+    }
+}
+
+/// O fantasminha de um bot, que flutua enquanto ele responde.
+fn fantasminha_do_bot(id: impl Into<ElementId>, bot: &Bot, situacao: Option<Situacao>, largura: f32) -> AnyElement {
+    let figura = desenho::fantasminha(cor_de(bot), largura, olhar_na_lista(situacao));
+    if situacao == Some(Situacao::Respondendo) { desenho::flutuando(id, figura).into_any_element() } else { figura.into_any_element() }
+}
+
+fn cor_do_desfecho(estado: AprovacaoEstado) -> gpui::Rgba {
+    match estado {
+        AprovacaoEstado::Aprovada => tema::estado_ok(),
+        AprovacaoEstado::Negada => tema::estado_de_erro(),
+        AprovacaoEstado::Expirada | AprovacaoEstado::Pendente => tema::estado_de_aviso(),
+    }
+}
+
+impl Janela {
+    /// A barra dos bots. Aberta, cada linha tem o fantasminha, o nome e o que o bot está fazendo;
+    /// recolhida, só os fantasminhas, com o nome na dica. Os botões e as linhas têm os mesmos nomes
+    /// de teste nas duas, e o clique numa linha faz o mesmo.
+    pub(super) fn desenhar_lateral(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> AnyElement {
+        let recolhida = self.barra_recolhida;
+        let (antes, largura) =
+            if recolhida { (LARGURA_DA_BARRA, LARGURA_DA_BARRA_RECOLHIDA) } else { (LARGURA_DA_BARRA_RECOLHIDA, LARGURA_DA_BARRA) };
+        let conteudo = if recolhida { self.desenhar_trilho(sessao, cx) } else { self.desenhar_lista(sessao, cx) };
+        // O conteúdo já tem a largura final; a barra o descobre ou o cobre enquanto muda de largura.
+        let barra = div()
+            .debug_selector(|| "barra-de-bots".into())
+            .w(px(largura))
+            .flex_none()
+            .h_full()
+            .overflow_hidden()
+            .bg(tema::painel())
+            .border_r_1()
+            .border_color(tema::divisoria())
+            .child(conteudo.w(px(largura - 1.)).flex_none().h_full());
+        if !self.barra_alternada {
+            return barra.into_any_element();
+        }
+        // Um id por estado: cada troca começa uma animação nova. Com o sistema pedindo menos
+        // movimento, a GPUI desenha direto a largura final.
+        barra
+            .with_animation(
+                ("troca-da-barra", usize::from(recolhida)),
+                Animation::new(TROCA_DA_BARRA).with_easing(gpui::ease_out_quint()).with_max_fps(60.),
+                move |barra, t| barra.w(px(antes + (largura - antes) * t)),
+            )
+            .into_any_element()
+    }
+
+    fn estado_da_conexao(sessao: &SessaoAberta) -> (&'static str, gpui::Rgba) {
+        match sessao.conexao {
+            Some(Conexao::Conectada) => ("Conectado", tema::estado_ok()),
+            Some(Conexao::Reconectando) => ("Reconectando…", tema::estado_de_aviso()),
+            None => ("Conectando…", tema::texto_secundario()),
+        }
+    }
+
+    fn botao_de_alternar_a_barra(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let (icone, nome) = if self.barra_recolhida { (Icone::Abrir, "Abrir a barra") } else { (Icone::Recolher, "Recolher a barra") };
+        botao_de_icone("recolher-barra", icone, nome)
+            .debug_selector(|| "recolher-barra".into())
+            .on_click(cx.listener(|janela, _, _, cx| janela.alternar_barra(cx)))
+    }
+
+    fn desenhar_lista(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> gpui::Div {
+        let (estado, cor) = Self::estado_da_conexao(sessao);
+        let credencial = sessao.credencial.clone();
+        // Com o quadro aberto, o destaque da lateral é do ambiente, não do bot.
+        let na_conversa = matches!(sessao.lugar, Lugar::Conversa);
+        let bots = sessao.bots.iter().enumerate().map(|(indice, bot)| {
+            let escolhido = na_conversa && sessao.selecionado.as_deref() == Some(bot.id.as_str());
+            let (credencial, id) = (credencial.clone(), bot.id.clone());
+            // Bot parado à espera da pessoa vem antes de "respondendo": é o que ela precisa saber.
+            let situacao = situacao_do_bot(bot, &sessao.aprovacoes);
+            let rotulo = situacao.map(|situacao| {
+                let cor = match situacao {
+                    Situacao::AguardandoAprovacao => tema::estado_de_aviso(),
+                    Situacao::Respondendo => tema::texto_secundario(),
+                };
+                texto_pequeno(situacao.rotulo(), cor).flex_none()
+            });
+            div()
+                .id(("bot", indice))
+                .debug_selector(move || format!("bot-{indice}"))
+                .px_3()
+                .py_1p5()
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .when(escolhido, |linha| linha.bg(tema::selecionado()).text_color(tema::texto_forte()))
+                .when(!escolhido, |linha| linha.hover(|estilo| estilo.bg(tema::sob_o_mouse())))
+                .child(fantasminha_do_bot(("flutua", indice), bot, situacao, 14.))
+                .child(div().flex_1().min_w_0().truncate().child(bot.nome.clone()))
+                .children(rotulo)
+                .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_na_lista(&credencial, id.clone(), cx)))
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .p_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(tema::divisoria())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(desenho::orquestrador(18.))
+                            .child(div().text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child("Bots")),
+                    )
+                    .child(
+                        botao("novo-bot", "Novo bot", false)
+                            .debug_selector(|| "novo-bot".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.abrir_formulario(None, cx))),
+                    ),
+            )
+            .child(div().id("lista-de-bots").flex_1().min_h_0().overflow_y_scroll().py_1().children(bots))
+            // Ancorada embaixo: o topo da lateral e o rodapé ficam onde as provas visuais clicam.
+            .child(self.desenhar_ambientes(sessao, cx))
+            .child(
+                div()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(tema::divisoria())
+                    .children(self.atualizacao.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(texto_pequeno(estado, cor).min_w_0().truncate())
+                            .child(self.botao_de_alternar_a_barra(cx)),
+                    )
+                    // Acima do "Desparear", que fica no pé da lateral, onde as provas visuais clicam.
+                    .child(
+                        botao("motores", "Motores", false)
+                            .debug_selector(|| "motores".into())
+                            .when(sessao.motores.is_some(), |botao| botao.bg(tema::selecionado()).text_color(tema::texto_forte()))
+                            .on_click(cx.listener(|janela, _, _, cx| janela.abrir_motores(cx))),
+                    )
+                    .child(
+                        botao("desparear", "Desparear", false)
+                            .debug_selector(|| "desparear".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.desparear(cx))),
+                    ),
+            )
+    }
+
+    /// A barra recolhida: o orquestrador, o "Novo bot" e um fantasminha por bot, com uma marca no
+    /// que espera pela pessoa. O aviso de versão nova não cabe aqui: aparece quando a barra abre.
+    fn desenhar_trilho(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> gpui::Div {
+        let (estado, cor) = Self::estado_da_conexao(sessao);
+        let credencial = sessao.credencial.clone();
+        let na_conversa = matches!(sessao.lugar, Lugar::Conversa);
+        let bots = sessao.bots.iter().enumerate().map(|(indice, bot)| {
+            let escolhido = na_conversa && sessao.selecionado.as_deref() == Some(bot.id.as_str());
+            let (credencial, id) = (credencial.clone(), bot.id.clone());
+            let situacao = situacao_do_bot(bot, &sessao.aprovacoes);
+            let nome: SharedString = match situacao {
+                Some(situacao) => format!("{} · {}", bot.nome, situacao.rotulo()).into(),
+                None => bot.nome.clone().into(),
+            };
+            // A marca não pisca: um desenho parado não redesenha a janela.
+            let marca = (situacao == Some(Situacao::AguardandoAprovacao)).then(|| {
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .right(px(4.))
+                    .size(px(9.))
+                    .rounded_full()
+                    .bg(tema::estado_de_aviso())
+                    .border_2()
+                    .border_color(tema::painel())
+            });
+            div()
+                .id(("bot", indice))
+                .debug_selector(move || format!("bot-{indice}"))
+                .relative()
+                .flex_none()
+                .size(px(40.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                .when(escolhido, |linha| linha.bg(tema::selecionado()))
+                .when(!escolhido, |linha| linha.hover(|estilo| estilo.bg(tema::sob_o_mouse())))
+                .child(fantasminha_do_bot(("flutua", indice), bot, situacao, 22.))
+                .children(marca)
+                .tooltip(dica(nome))
+                .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_na_lista(&credencial, id.clone(), cx)))
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    .w_full()
+                    .py_3()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(tema::divisoria())
+                    .child(desenho::orquestrador(22.))
+                    .child(
+                        botao_de_icone("novo-bot", Icone::Mais, "Novo bot")
+                            .bg(tema::elevado())
+                            .border_1()
+                            .border_color(tema::borda_de_controle())
+                            .debug_selector(|| "novo-bot".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.abrir_formulario(None, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("lista-de-bots")
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .py_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .children(bots),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py_3()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(tema::divisoria())
+                    .child(
+                        div()
+                            .id("estado-da-conexao")
+                            .size(px(14.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(8.)).rounded_full().bg(cor))
+                            .tooltip(dica(estado)),
+                    )
+                    .child(self.botao_de_alternar_a_barra(cx))
+                    .child(
+                        botao_de_icone("desparear", Icone::Desparear, "Desparear")
+                            .debug_selector(|| "desparear".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.desparear(cx))),
+                    ),
+            )
+    }
+
+    /// Uma mensagem da conversa. `de_quem_pede` é o nome de quem escreveu ao bot: a pessoa, na
+    /// conversa dele, ou a tarefa, na conversa dela.
+    pub(super) fn desenhar_mensagem(
+        mensagem: &Mensagem,
+        nome_do_bot: &str,
+        cor_do_bot: gpui::Rgba,
+        de_quem_pede: &'static str,
+    ) -> gpui::Div {
+        let da_pessoa = mensagem.papel == MensagemPapel::Usuario;
+        let quem = if da_pessoa {
+            texto_pequeno(de_quem_pede, tema::texto_secundario())
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(desenho::fantasminha(cor_do_bot, 10., Olhar::Parado))
+                .child(texto_pequeno(nome_do_bot.to_owned(), tema::texto_secundario()))
+        };
+        // Enquanto a resposta chega, o orquestrador vai comendo o caminho com o bot atrás dele.
+        let estado = rotulo_do_estado(mensagem).map(|(texto, cor)| {
+            let linha = div().flex().items_center().gap_2();
+            let linha = if mensagem.estado == MensagemEstado::EmAndamento {
+                let id = SharedString::from(format!("carregando-{}", mensagem.id));
+                linha.child(desenho::trem(id, cor_do_bot, tema::ALTURA_DA_LINHA))
+            } else {
+                linha
+            };
+            linha.child(texto_pequeno(texto, cor))
+        });
+        div()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .rounded_md()
+            .when(da_pessoa, |bloco| bloco.bg(tema::elevado()))
+            .child(quem)
+            .when(!mensagem.texto.is_empty(), |bloco| {
+                bloco.child(div().w_full().min_w_0().whitespace_normal().text_color(tema::texto()).child(mensagem.texto.clone()))
+            })
+            .children(estado)
+    }
+
+    /// Um botão do cartão de aprovação. Decide pelo clique e, com o teclado nele, por Enter ou
+    /// Espaço; a borda mostra onde o teclado está. O pedido que ele decide é o do cartão em que foi
+    /// desenhado, e só esse: o id vai preso ao botão, não à posição dele na tela.
+    fn botao_de_decisao(
+        base: gpui::Stateful<gpui::Div>,
+        foco: &FocusHandle,
+        aprovacao_id: &str,
+        decisao: DecisaoAprovacaoDecisao,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (do_clique, do_teclado) = (aprovacao_id.to_owned(), aprovacao_id.to_owned());
+        base.border_2()
+            .on_click(cx.listener(move |janela, _, _, cx| janela.decidir(do_clique.clone(), decisao, cx)))
+            .key_context(CONTEXTO_DA_DECISAO)
+            .track_focus(foco)
+            .focus(|estilo| estilo.border_color(tema::texto_forte()))
+            .on_action(cx.listener(move |janela, _: &AcionarBotao, _, cx| janela.decidir(do_teclado.clone(), decisao, cx)))
+    }
+
+    /// O cartão de um pedido de aprovação. Enquanto pendente, mostra o pedido inteiro e os dois
+    /// botões: é o que está escrito aqui que a pessoa aprova. Depois de resolvido, vira uma linha.
+    /// Só tem botões o cartão que `cartoes_com_botoes` listou para este desenho: é de lá que vem o
+    /// foco deles, e sem foco não há botão.
+    pub(super) fn desenhar_aprovacao(
+        &self,
+        sessao: &SessaoAberta,
+        aprovacao: &Aprovacao,
+        indice: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        if let Some(desfecho) = rotulo_do_desfecho(aprovacao.estado) {
+            return div()
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .debug_selector(|| "pedido-resolvido".into())
+                .child(texto_pequeno(desfecho, cor_do_desfecho(aprovacao.estado)).flex_none())
+                .child(texto_pequeno(aprovacao.ferramenta.clone(), tema::texto_secundario()).flex_none())
+                .child(texto_pequeno(aprovacao.resumo.clone(), tema::texto_apagado()).flex_1().min_w_0().truncate());
+        }
+
+        let enviando = sessao.decidindo.contains(&aprovacao.id);
+        let botoes = if enviando {
+            div().child(texto_pequeno("Enviando a decisão…", tema::texto_secundario()))
+        } else if let Some(foco) = sessao.foco_dos_cartoes.get(&aprovacao.id) {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(Self::botao_de_decisao(
+                    botao(("aprovar", indice), "Aprovar", true).border_color(tema::destaque()).debug_selector(|| "aprovar".into()),
+                    &foco.aprovar,
+                    &aprovacao.id,
+                    DecisaoAprovacaoDecisao::Aprovar,
+                    cx,
+                ))
+                .child(Self::botao_de_decisao(
+                    botao(("negar", indice), "Negar", false).debug_selector(|| "negar".into()),
+                    &foco.negar,
+                    &aprovacao.id,
+                    DecisaoAprovacaoDecisao::Negar,
+                    cx,
+                ))
+        } else {
+            div()
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .bg(tema::elevado())
+            .border_1()
+            .border_color(tema::estado_de_aviso())
+            .debug_selector(|| "pedido-pendente".into())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child("Pedido de aprovação"))
+                    .child(texto_pequeno(aprovacao.ferramenta.clone(), tema::texto_secundario())),
+            )
+            // O pedido inteiro, com as quebras de linha dele; um pedido longo rola dentro do cartão.
+            .child(
+                div()
+                    .id(("resumo", indice))
+                    .w_full()
+                    .min_w_0()
+                    .max_h(px(240.))
+                    .overflow_y_scroll()
+                    .whitespace_normal()
+                    .text_color(tema::texto())
+                    .child(aprovacao.resumo.clone()),
+            )
+            .child(botoes)
+            .child(texto_pequeno("Sem resposta, o pedido expira e a ação não roda.", tema::texto_apagado()))
+    }
+
+    pub(super) fn desenhar_conversa(&self, sessao: &SessaoAberta, descendo: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let bot = sessao.selecionado.as_ref().and_then(|id| sessao.bots.iter().find(|bot| &bot.id == id));
+        let aviso = sessao
+            .aviso
+            .clone()
+            .map(|texto| div().px_4().pb_2().text_color(tema::estado_de_aviso()).debug_selector(|| "aviso-da-sessao".into()).child(texto));
+        let Some(bot) = bot else {
+            // Sem bot não há conversa, mas o aviso da sessão continua valendo: é assim que a pessoa
+            // sabe, por exemplo, que o ambiente em que estava foi apagado em outro aparelho.
+            return div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(tema::texto_secundario())
+                        .child("Nenhum bot ainda. Crie um em \"Novo bot\"."),
+                )
+                .children(aviso);
+        };
+
+        let cor_do_bot = cor_de(bot);
+        // No alto da conversa, o fantasminha conta o que houve por último: espera, responde, falhou
+        // ou foi parado.
+        let situacao = situacao_do_bot(bot, &sessao.aprovacoes);
+        let olhar = match (situacao, sessao.conversa.mensagens.last().map(|ultima| ultima.estado)) {
+            (Some(situacao), _) => olhar_na_lista(Some(situacao)),
+            (None, Some(MensagemEstado::Falhou)) => Olhar::Xis,
+            (None, Some(MensagemEstado::Parada)) => Olhar::Fechados,
+            (None, Some(MensagemEstado::EmAndamento)) => Olhar::Frente,
+            _ => Olhar::Parado,
+        };
+        let figura = desenho::fantasminha(cor_do_bot, 18., olhar);
+        let figura = if olhar == Olhar::Frente {
+            desenho::flutuando("flutua-no-alto", figura).into_any_element()
+        } else {
+            figura.into_any_element()
+        };
+        // Só os pedidos feitos nesta conversa: o de uma tarefa que o bot roda se decide na tarefa.
+        let da_conversa = sessao.aprovacoes.da_conversa_do_bot(&bot.id);
+        let itens = intercalar(&sessao.conversa.mensagens, &da_conversa);
+        let itens = itens.iter().enumerate().map(|(indice, item)| match item {
+            Item::Mensagem(mensagem) => Self::desenhar_mensagem(mensagem, &bot.nome, cor_do_bot, "Você"),
+            Item::Aprovacao(aprovacao) => self.desenhar_aprovacao(sessao, aprovacao, indice, cx),
+        });
+        let itens: Vec<gpui::Div> = itens.collect();
+        // O bot está rodando uma tarefa: a conversa dele diz qual, e se ela espera a pessoa, e leva
+        // até lá. O cartão do pedido, com os botões, só existe na tarefa aberta.
+        let da_tarefa = bot.tarefa_ativa.as_deref().map(|tarefa_id| {
+            let titulo = sessao.quadro.tarefa(tarefa_id).map(|tarefa| tarefa.titulo.as_str());
+            let espera = sessao.aprovacoes.tarefa_tem_pendente(tarefa_id);
+            div()
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(if espera { tema::estado_de_aviso() } else { tema::divisoria() })
+                .debug_selector(|| "tarefa-do-bot".into())
+                .child(div().flex_1().min_w_0().whitespace_normal().child(frase_da_tarefa_do_bot(titulo, espera)))
+                .child(
+                    botao("abrir-tarefa-do-bot", "Abrir a tarefa", espera)
+                        .flex_none()
+                        .debug_selector(|| "abrir-tarefa-do-bot".into())
+                        .on_click(cx.listener(|janela, _, _, cx| janela.abrir_tarefa_do_bot(cx))),
+                )
+        });
+        // O servidor entrega a conversa em páginas: as mensagens mais antigas vêm a pedido.
+        let anteriores = sessao.conversa.tem_mais.then(|| {
+            div().w_full().flex_none().flex().justify_center().child(
+                botao(
+                    "carregar-anteriores",
+                    if sessao.carregando_anteriores { "Carregando…" } else { "Carregar mensagens anteriores" },
+                    false,
+                )
+                .debug_selector(|| "carregar-anteriores".into())
+                .on_click(cx.listener(|janela, _, _, cx| janela.carregar_anteriores(cx))),
+            )
+        });
+        // Quem lê mais acima volta ao fim por aqui; o rótulo diz se chegou algo enquanto isso.
+        let descer = (!descendo && !no_fim(&sessao.leitura.rolagem)).then(|| {
+            let rotulo = if sessao.leitura.novidade_abaixo { "Novas mensagens" } else { "Ir para o fim" };
+            div().absolute().bottom_3().right_6().child(
+                botao("descer", rotulo, sessao.leitura.novidade_abaixo)
+                    .debug_selector(|| "descer".into())
+                    .on_click(cx.listener(|janela, _, _, cx| janela.descer(cx))),
+            )
+        });
+        // A busca dos pendentes falhou e tenta de novo sozinha; enquanto isso, a pessoa sabe e pode pedir já.
+        let sem_pedidos = (sessao.carga_de_aprovacoes == Carga::Falhou).then(|| {
+            div()
+                .px_4()
+                .pb_2()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(tema::estado_de_aviso())
+                        .debug_selector(|| "pedidos-sem-conferir".into())
+                        .child("Não foi possível buscar os pedidos de aprovação. Pode haver um pedido esperando por você."),
+                )
+                .child(
+                    botao("buscar-pedidos", "Buscar pedidos de novo", false)
+                        .debug_selector(|| "buscar-pedidos".into())
+                        .on_click(cx.listener(|janela, _, _, cx| janela.buscar_pedidos_agora(cx))),
+                )
+        });
+        let acao = if respondendo(bot, &sessao.conversa) {
+            botao("parar", if sessao.parando { "Parando…" } else { "Parar" }, false)
+                .debug_selector(|| "parar".into())
+                .on_click(cx.listener(|janela, _, _, cx| janela.parar(cx)))
+        } else {
+            botao("enviar", "Enviar", true).debug_selector(|| "enviar".into()).on_click(cx.listener(|janela, _, _, cx| janela.enviar(cx)))
+        };
+
+        // Sem largura mínima zero, um texto longo empurra a coluna para fora da janela em vez de quebrar.
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .p_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(tema::divisoria())
+                    .child(figura)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(tema::texto_forte())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(bot.nome.clone()),
+                    )
+                    .child(
+                        botao("editar-bot", "Editar", false)
+                            .debug_selector(|| "editar-bot".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.editar_selecionado(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        div()
+                            .id("mensagens")
+                            .debug_selector(|| "mensagens".into())
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&sessao.leitura.rolagem)
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            // A ordem dos filhos é a que `posicao_na_conversa` conta: a linha da
+                            // tarefa vem depois de todos os itens.
+                            .children(anteriores)
+                            .children(itens)
+                            .children(da_tarefa),
+                    )
+                    .children(descer),
+            )
+            .children(sem_pedidos)
+            .children(aviso)
+            .child(
+                div()
+                    .p_3()
+                    .flex()
+                    .items_end()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(tema::divisoria())
+                    .child(div().flex_1().min_w_0().child(sessao.compositor.clone()))
+                    .child(acao.flex_none()),
+            )
+    }
+}
