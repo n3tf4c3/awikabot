@@ -44,8 +44,8 @@ tentar_desparear=(356 274) # abaixo do aviso do despareamento sem servidor
 # O quadro de tarefas, com as mesmas coordenadas da prova do Windows. Com um ambiente só, ele é a
 # única linha da seção "Ambientes", entre a lista de bots e o rodapé da lateral.
 quarto_bot=(120 166)
-novo_ambiente=(169 512)      # o botão da seção; com um ambiente na lista ele sobe quatro pontos, e o clique ainda o pega
-primeiro_ambiente=(60 542)   # a linha do ambiente
+novo_ambiente=(169 498)      # o botão da seção; com um ambiente na lista ele sobe quatro pontos, e o clique ainda o pega
+primeiro_ambiente=(60 530)   # a linha do ambiente
 cabecalho_templates=(632 27) # os botões do cabeçalho do quadro
 cabecalho_arquivadas=(728 27)
 nova_tarefa=(920 27)

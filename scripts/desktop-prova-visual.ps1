@@ -42,8 +42,14 @@ New-Item -ItemType Directory -Force $dados | Out-Null
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
 public static class JanelaDoApp {
+    public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hwnd, StringBuilder sb, int max);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int comando);
@@ -51,6 +57,24 @@ public static class JanelaDoApp {
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT ponto);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    // A janela principal do app pelo título: em sessão elevada o MainWindowHandle do .NET pode
+    // apontar para a sobreposição UAC_InputIndicatorOverlayWnd (50x50, sem título) em vez da janela.
+    public static IntPtr JanelaPrincipal(uint alvo, string titulo) {
+        IntPtr achada = IntPtr.Zero;
+        EnumWindows((hwnd, _) => {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != alvo || !IsWindowVisible(hwnd)) return true;
+            var sb = new StringBuilder(128);
+            GetWindowTextW(hwnd, sb, sb.Capacity);
+            if (sb.ToString() == titulo) {
+                achada = hwnd;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return achada;
+    }
 }
 '@
 
@@ -75,8 +99,7 @@ function AbrirApp([string]$tema) {
     # A primeira abertura depois de um build pode levar perto de dez segundos.
     for ($i = 0; $i -lt 120 -and $script:janela -eq [IntPtr]::Zero; $i++) {
         Start-Sleep -Milliseconds 250
-        $script:app.Refresh()
-        $script:janela = $script:app.MainWindowHandle
+        $script:janela = [JanelaDoApp]::JanelaPrincipal([uint32]$script:app.Id, 'awikabot')
     }
     if ($script:janela -eq [IntPtr]::Zero) { throw 'a janela do app nao apareceu' }
     Start-Sleep -Milliseconds 1500
@@ -227,13 +250,14 @@ $carregarAnteriores = @(610, 88) # no alto da conversa, rolada até o começo
 $descer = @(884, 594)        # no canto de baixo da conversa, acima do campo de mensagem
 $parar = @(938, 653)         # à direita do campo de mensagem, no lugar do "Enviar"
 $desparear = @(119, 653)     # no pé da lateral
-$recolherBarra = @(212, 615) # à direita do estado da conexão, acima do "Desparear"
+$motores = @(119, 615)       # acima do "Desparear"
+$recolherBarra = @(212, 577) # à direita do estado da conexão, acima do "Motores"
 $abrirBarra = @(28, 615)     # na barra recolhida, acima do ícone de desparear
 $tentarDesparear = @(356, 274) # abaixo do aviso do despareamento sem servidor, que ocupa três linhas
 # O quadro de tarefas. Com um ambiente só, ele é a única linha da seção "Ambientes", entre a lista
 # de bots e o rodapé da lateral.
-$novoAmbiente = @(169, 512)      # o botão da seção; com um ambiente na lista ele sobe quatro pontos, e o clique ainda o pega
-$primeiroAmbiente = @(60, 542)   # a linha do ambiente
+$novoAmbiente = @(169, 498)      # o botão da seção; com um ambiente na lista ele sobe quatro pontos, e o clique ainda o pega
+$primeiroAmbiente = @(60, 530)   # a linha do ambiente
 $cabecalhoTemplates = @(632, 27) # os botões do cabeçalho do quadro
 $cabecalhoArquivadas = @(728, 27)
 $novaTarefa = @(920, 27)
@@ -505,6 +529,12 @@ try {
     Start-Sleep -Milliseconds 800
     Capturar '14-formulario-no-tema-claro.png'
     Tecla 0x1B                 # Esc fecha o formulário
+    Start-Sleep -Milliseconds 500
+    # A tela "Motores" abre pelo botão da lateral e fecha com Esc.
+    Clicar $motores[0] $motores[1]
+    Start-Sleep -Milliseconds 800
+    Capturar '14a-motores-no-tema-claro.png'
+    Tecla 0x1B
     Start-Sleep -Milliseconds 500
     # A barra recolhe para os fantasminhas e abre de novo, com o "Desparear" no lugar de sempre.
     Clicar $recolherBarra[0] $recolherBarra[1]
