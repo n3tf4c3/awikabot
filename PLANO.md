@@ -1139,6 +1139,20 @@ Fora desta versão: o PR 114 entrou na `main` em `83e4cb3`, depois do commit do 
 
 Não coberto, desta versão: a tela "Motores" e o quadro de tarefas num app instalado, pareado com o servidor de verdade; uma tarefa rodando com motor real pelo quadro.
 
+### Servidor no Pi na `de2b319` (2026-12-05)
+
+Pedido do titular em 05/12, depois da 0.1.10 publicada: o deploy da `main` no Pi. As duas instâncias saíram da `2b434e6` para a `de2b319`, no mesmo esquema 10. Chega ao servidor o que o PR 114 mudou nele: o teto de ambientes e de templates e a tarefa arquivada sem edição. Da `2b434e6` para cá não mudaram as migrações, o `Dockerfile`, o `.dockerignore`, o compose nem o `env.ts`, e o `backup-diario.sh` já chegou executável pelo `git archive`.
+
+| Verificação | Resultado |
+|---|---|
+| Imagem `awikabot-server:de2b319` no Pi, num contêiner descartável, sem rede e com as travas do compose, sobre uma cópia do banco da instância do titular, tirada pelo comando `backup` | `healthy`, `/healthz` 200 e uma rota de `/v1` sem token com 401. O `conferir-banco` leu esquema 10 com os mesmos 2 bots, 8 mensagens e 1 aparelho ativo. Contêiner, volume e cópia de prova removidos. |
+| Antes da troca | Nenhum turno em andamento, nenhum pedido pendente, nenhuma tarefa pronta ou rodando e nenhuma linha de log em meia hora, nas duas instâncias. Cópia em `/data/backup/antes-de2b319.db` nos dois volumes. A primeira tentativa parou nessa conferência, antes de mexer em qualquer coisa: a consulta pedia à tabela de tarefas uma coluna que ela não tem, e a conferência que não responde não troca. |
+| Depois da troca | As duas `healthy` na imagem nova; esquema 10, integridade e chaves estrangeiras sem erro; os mesmos dados, os três templates de fábrica, nenhum ambiente e nenhuma tarefa. `/healthz` 200 por loopback e pelos dois endereços do túnel, sem erro no túnel nos cinco minutos seguintes. O script do agendamento ficou executável no caminho novo. |
+
+Volta: o esquema é o mesmo, então voltar é devolver a etiqueta e a pasta da `2b434e6`, que ficaram no Pi com a imagem. A volta não foi ensaiada.
+
+Não feito nem visto: o desktop 0.1.10 instalado não foi aberto contra o servidor novo; o teto de ambientes e de templates não foi levado ao limite em produção, só nos testes do servidor.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
