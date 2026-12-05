@@ -33,6 +33,7 @@ O que o awikabot ainda não faz, o que só foi provado em parte e o que nunca fo
 - Uma queda de energia no meio da troca final da restauração, que é só de nomes, pode deixar pastas de bot no lugar sem o banco; a pasta `.restaurando-*` fica no volume com a lista do que já tinha ido (`.movidos`), e a nova tentativa é recusada até alguém desfazer à mão. Um backup ou uma restauração mortos à força deixam a própria pasta de trabalho para trás: a restauração seguinte avisa da sobra, e ninguém a apaga sozinho.
 - O backup diário roda no Pi e sai cifrado para este computador. Uma falha, ou uma rotina que não rodou, só vira aviso quando o batimento passa do prazo: umas duas horas depois do horário, no backup, e dias depois, na cópia, que espera este computador ligar. Com o Pi fora do ar, nada avisa, nem do backup. Nenhuma rotina decifra o que sai, porque a chave privada fica fora do Pi e deste computador; conferir decifrando é um ensaio à mão. O ensaio de restauração no Pi, de 01/12, só tinha o banco para conferir: a instância estava sem bots nem conversas.
 - Ninguém é avisado se o Pi inteiro sair do ar: a vigia mora dentro do contêiner, e não há monitor de fora do Pi, por decisão do titular (01/12).
+- Os casos de `deploy/testes/testar.sh` só rodam onde há um `sh` no PATH: sem ele, o teste de `deploy.test.ts` se pula e a suíte passa. As conferências do candidato de um release, rodadas num PowerShell sem as ferramentas do Git, passaram assim em 05/12; os casos rodaram à parte e na CI.
 
 ## Aviso push e celular
 
