@@ -97,6 +97,20 @@ mod testes {
         casos: Vec<Caso>,
     }
 
+    /// O corpo do pedido que leva a chave ao servidor nunca a mostra num texto de depuração: um
+    /// `{:?}` num log, num `assert` ou num `dbg!` de quem o guarda não pode levar a chave para um
+    /// arquivo ou para o terminal. O tipo é gerado; a regra mora em `packages/core/src/contrato-rust.ts`.
+    #[test]
+    fn o_corpo_que_leva_a_chave_nao_a_mostra_num_texto_de_depuracao() {
+        let corpo = crate::contrato::ChaveDoMotor { chave: "sk-chave-de-mentira-0123456789".to_owned() };
+        for texto in [format!("{corpo:?}"), format!("{corpo:#?}"), format!("{:?}", Some(&corpo)), format!("{:?}", vec![corpo.clone()])] {
+            assert!(!texto.contains("sk-chave") && !texto.contains("0123456789"), "a chave apareceu: {texto}");
+            assert!(texto.contains("ChaveDoMotor"), "o texto ainda diz de que tipo é: {texto}");
+        }
+        // O que vai ao servidor continua sendo a chave inteira.
+        assert_eq!(serde_json::to_string(&corpo).expect("corpo em JSON"), r#"{"chave":"sk-chave-de-mentira-0123456789"}"#);
+    }
+
     /// Quem diverge da tabela, diverge do esquema do contrato, que é o que o servidor aplica.
     #[test]
     fn segue_a_mesma_tabela_do_esquema_do_contrato() {

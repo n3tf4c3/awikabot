@@ -611,8 +611,15 @@ pub struct EscolhaDeAcesso {
     pub modo: ModoDeAcesso,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChaveDoMotor {
     pub chave: String,
+}
+
+/// Leva um segredo: o texto de depuração diz os campos e nunca o valor deles.
+impl std::fmt::Debug for ChaveDoMotor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChaveDoMotor").field("chave", &format_args!("<oculto>")).finish()
+    }
 }
