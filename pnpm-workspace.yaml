@@ -20,7 +20,9 @@ overrides:
   # GHSA-g3hv-75wg-m249: o minimatch de 7.0.0 a 11.0.0 pode travar num padrão montado para isso.
   # O @expo/fingerprint 0.21 pede a linha 10, que não recebeu a correção. Tirar esta linha quando
   # o pacote do Expo passar a pedir a 11.
-  '@expo/fingerprint>minimatch': ^11.0.1
+  # GHSA-3924-r96c-gp9w: de 11.0.6 a 11.0.9, uma chave montada para isso fura o peso do cache de
+  # padrões; corrigido na 11.0.10, que fica de piso.
+  '@expo/fingerprint>minimatch': ^11.0.10
 
 # Convenção da casa para monorepo com app Expo.
 nodeLinker: hoisted
