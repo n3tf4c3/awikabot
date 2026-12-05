@@ -1209,6 +1209,17 @@ fn com_a_janela_em_segundo_plano_o_pedido_gera_aviso_sem_o_conteudo_e_o_clique_a
     let aviso = &avisos[0];
     assert_eq!(aviso.title.as_ref(), "Vigia pede aprovação");
     assert!(!aviso.body.contains("senha-do-banco") && !aviso.title.contains("senha-do-banco"), "o aviso não leva o conteúdo: {aviso:?}");
+    // Nem o nome da ferramenta: do pedido, o aviso só diz qual bot espera, como o aviso push do celular.
+    let ferramenta = janela.read_with(&cx, |janela, _| {
+        let sessao = aberta(janela).expect("sessão aberta");
+        sessao.aprovacoes.do_bot(&segundo.id).first().map(|pedido| pedido.ferramenta.clone()).expect("o pedido do segundo bot")
+    });
+    assert!(!ferramenta.is_empty());
+    assert!(
+        !aviso.body.contains(&ferramenta) && !aviso.title.contains(&ferramenta),
+        "o aviso não diz a ferramenta ({ferramenta}): {aviso:?}"
+    );
+    assert_eq!(aviso.body.as_ref(), "Abra o awikabot para ver o pedido e decidir.");
     assert!(aviso.actions.is_empty(), "a decisão é no cartão, que mostra o pedido inteiro");
 
     // O clique no aviso traz a janela para a conversa do bot que pediu.
