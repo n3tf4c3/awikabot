@@ -17,3 +17,18 @@ it('os scripts de backup e de restauração do host passam nos casos de deploy/t
   expect(saida).not.toContain('FALHOU');
   expect(execucao.status).toBe(0);
 });
+
+// O código chega ao host por `git archive`, que copia o modo gravado no índice. O agendamento e
+// quem opera o host chamam estes scripts direto, sem `sh` na frente: sem o bit de execução no Git,
+// a troca de versão os deixa parados com "Permission denied". Foi o que parou o backup diário do
+// host em 04/12 e 05/12/2026, depois de uma troca de versão. O teste pergunta ao índice, e não ao
+// disco, porque no Windows o disco não guarda esse bit.
+it.each(['deploy/backup.sh', 'deploy/restaurar.sh', 'deploy/backup-diario.sh'])(
+  '%s é executável no índice do Git, para chegar executável ao host',
+  (caminho) => {
+    const raiz = fileURLToPath(new URL('../../../', import.meta.url));
+    const consulta = spawnSync('git', ['ls-files', '--stage', '--', caminho], { cwd: raiz, encoding: 'utf8' });
+    expect(consulta.status).toBe(0);
+    expect(consulta.stdout.split(' ')[0]).toBe('100755');
+  },
+);

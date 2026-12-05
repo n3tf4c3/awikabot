@@ -1087,6 +1087,38 @@ Em 03/12 saiu a versão 0.1.9, de `e580f13` (merge do PR 109). O roteiro de rele
 
 Não coberto, desta versão: uma cor marcada no formulário e um bot com a cor escolhida na lateral, num app instalado ou na prova visual; a causa da quarta tentativa, que andou devagar sem que a tela fosse observada.
 
+### Servidor no Pi na `2b434e6` (2026-12-05)
+
+Pedido do titular em 05/12: levar a esteira a quem usa, com o deploy da `main` no Pi e o PR da versão 0.1.10. As duas instâncias saíram da `3372ba7`, no esquema 6, para a `2b434e6`, no esquema 10.
+
+Antes de trocar apareceu um defeito de produção: o backup diário não rodava desde a troca de 03/12. O `deploy/backup-diario.sh` estava no Git sem o bit de execução, o código chega ao host por `git archive`, e o agendamento chama o script direto: nas madrugadas de 04/12 e 05/12 o log só tem "Permission denied", e o último backup era o de 03/12. O bit foi posto no host e o backup do dia rodou à mão, pela linha do agendamento, nas duas instâncias, antes da troca. No repositório, o bit entrou no índice, com um teste que pergunta ao Git o modo dos três scripts do host (`deploy.test.ts`); sem o conserto, o teste falha só no `backup-diario.sh`. Não foi conferido se o aviso do batimento atrasado chegou ao Telegram nesses dois dias.
+
+| Verificação | Resultado |
+|---|---|
+| Leitura do que a troca exige, por um subagente, com as evidências conferidas | As migrações 7 a 10 só acrescentam; `Dockerfile`, `.dockerignore`, compose e `env.ts` não mudaram; nenhuma variável nova; os scripts de backup já levam `trabalho/` inteira e deixam `acessos/` de fora; nada roda sozinho na primeira subida. |
+| Cliente do desktop 0.1.9, da etiqueta, contra o pacote do servidor da `main` | 182 testes de unidade, 17 de atualização, 6 de contrato e 13 de fluxo, todos passaram. Não cobre os eventos de uma tarefa rodando chegando ao 0.1.9, que só foram exercitados com o 0.1.7, em 02/12. |
+| Imagem `awikabot-server:2b434e6` no Pi, num contêiner descartável, sem rede e com as travas do compose | Sobre um volume vazio: `healthy`, `/healthz` 200, esquema 10. Sobre uma cópia do banco da instância do titular, tirada pelo comando `backup`: `healthy`, e o `conferir-banco` leu esquema 10 com os mesmos 2 bots, 8 mensagens e 1 aparelho ativo. Contêiner e volume de prova removidos. |
+| Antes da troca | Nenhum turno em andamento, nenhum pedido pendente e nenhuma linha de log em meia hora, nas duas instâncias. Cópia em `/data/backup/antes-2b434e6.db` nos dois volumes. |
+| Depois da troca | As duas `healthy` na imagem nova; esquema 10, integridade e chaves estrangeiras sem erro; os bots com `acesso` nulo, que segue o do motor; os três templates de fábrica; nenhum ambiente e nenhuma tarefa. `/healthz` 200 por loopback e pelos dois endereços do túnel, sem erro novo no túnel. O script do agendamento ficou executável no caminho novo. |
+
+Volta: a imagem `3372ba7` recusa o banco de esquema 10. Voltar é restaurar `antes-2b434e6.db` com a imagem antiga, ou seguir em frente. A pasta e a imagem `3372ba7` ficaram no Pi.
+
+Não feito nem visto: nenhuma tarefa rodou com motor de verdade; o desktop 0.1.9 instalado e o celular num aparelho não foram abertos contra o servidor novo; a restauração de um backup do esquema 10 não foi ensaiada no Pi.
+
+### Release 0.1.10: preparação (2026-12-05)
+
+A 0.1.10 leva a quem já instalou o que entrou na `main` em 04/12 (PR 111): a tela "Motores", com a assinatura ou a chave de API de cada motor, o acesso escolhido em cada bot, e o quadro de tarefas, com ambientes, tarefas e templates. O servidor que atende o quadro roda no Pi desde 05/12, na `2b434e6`.
+
+- **Versão 0.1.10** declarada, para o QA partir da 0.1.9 publicada.
+
+| Verificação | Resultado |
+|---|---|
+| Suíte e `pnpm verificar`, na árvore da versão | `pnpm lint`, `pnpm server:build` e `pnpm typecheck` limpos; `pnpm test` com 209 (core), 1166 (celular) e 831 (servidor) testes, todos passaram; `pnpm verificar` com 44 de 44, com o motor simulado. O workspace do Cargo não rodou localmente: fica com a CI do PR e com as conferências do candidato. |
+| Prova visual do macOS na CI, na `main` em `2b434e6`, pelo disparo manual do `macos-prova.yml` | Passou inteira: 58 capturas e todas as conferências do roteiro. As 23 do quadro, de 30 a 52, foram olhadas uma a uma, nos dois temas, e mostram o que o nome diz, sem clique fora do lugar. Foi a primeira vez que os passos do quadro rodaram no Mac. As capturas `23-menu-do-icone` e `27-menu-com-a-marca` não mostram o menu aberto: o roteiro lê e escolhe os itens pela acessibilidade, e isso já era assim. |
+| Gate de segurança sobre `6c9fc4a`, com o código de `2b434e6` (`relatorios/seguranca-2026-12-05-060313.md`), por um subagente | Aprovado com observações: 30 PASS, 0 PARCIAL, 0 FALHA e 22 N-A. Leu o que nenhum gate tinha visto, de `3372ba7` a `2b434e6`. A chave de API não sai em resposta, erro, log nem evento, e no desktop fica só na memória; o bot na chave sem chave falha, sem cair para a assinatura; as 36 rotas de `/v1` estão abaixo da autenticação e no teste que as lista; o id do ambiente não escapa de `trabalho/`; a trava de gravação vale para a pasta do turno da tarefa; o pedido de uma tarefa só se decide pela rota de aprovação, com token de aparelho; depois de uma queda nada roda sozinho. Três observações novas, informativas: a 27, a chave de API ao alcance de um comando de terminal aprovado, que `docs/limitacoes.md` passou a nomear; a 28, nenhum teste guarda a regra de `acessos/` fora do backup, que hoje vale só pela lista do `backup.sh`; a 29, o backup diário parado em 04/12 e 05/12, com a causa consertada nesta árvore. As observações 17 e 18 seguem abertas. Notas menores, entre elas: não há teto de quantidade para ambientes, templates e arquivadas, e o aviso do sistema no desktop leva o nome da ferramenta, enquanto `docs/desktop.md` diz que ele só diz qual bot espera. O gate não rodou a suíte, a auditoria de dependências nem motor real. |
+
+Segue o roteiro: o merge do PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular. O pacote sem assinatura ainda não passou pelo Sandbox nesta versão.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
