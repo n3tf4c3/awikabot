@@ -17,7 +17,7 @@ export const LIMITES = {
   /** Ambientes que um servidor guarda. O ambiente com tarefa, arquivada inclusive, não se apaga. */
   ambientes: 200,
   tituloTarefa: 120,
-  /** Deixa folga para o título e a frase da nova tentativa caberem em `texto`. */
+  /** Deixa folga para o título, a frase da nova tentativa e o comentário da revisão caberem em `texto`. */
   descricaoTarefa: 16_000,
   prioridadeMaxima: 3,
   /** Tarefas não arquivadas que um ambiente guarda. */
@@ -29,6 +29,8 @@ export const LIMITES = {
   ferramenta: 100,
   resumoAprovacao: 4000,
   chaveDeApi: 512,
+  /** A nota de uma passagem de tarefa: o motivo que o juiz deu, ou por que a revisão subiu à pessoa. */
+  notaDaPassagem: 2000,
 } as const;
 
 /** Quanto tempo um pedido de aprovação espera pela pessoa antes de ser negado sozinho. */
@@ -37,6 +39,11 @@ export const ESPERA_APROVACAO_MS = 15 * 60_000;
 const Id = z.string().regex(/^[a-z0-9]{16}$/);
 /** Milissegundos desde 1970. */
 const Instante = z.number().int().nonnegative();
+/**
+ * Um valor de vocabulário que o servidor devolve: o desfecho e a causa de uma tarefa, a revisão de um
+ * template. Texto, não enum: um valor novo no servidor não invalida a resposta num cliente antigo.
+ */
+const Rotulo = z.string().regex(/^[a-z][a-z_]{0,39}$/);
 
 /** Resposta de `GET /healthz`, que não pede token: só o estado, sem nada que identifique o servidor. */
 export const EsquemaSaude = z.strictObject({ status: z.literal('ok') });
@@ -262,12 +269,23 @@ export type ListaBots = z.infer<typeof EsquemaListaBots>;
 const NomeTemplate = z.string().trim().min(1).max(LIMITES.nomeTemplate);
 
 /**
+ * Quem confere a entrega de uma tarefa do template antes de ela ir a Concluída. `nenhuma`: o turno
+ * completo conclui a tarefa. `juiz`: a tarefa espera em Revisão, e o juiz do servidor diz se a
+ * entrega atende ao que ela pede.
+ */
+export const REVISOES_DE_TEMPLATE = ['nenhuma', 'juiz'] as const;
+export type RevisaoDeTemplate = (typeof REVISOES_DE_TEMPLATE)[number];
+/** O que o servidor aceita gravar. */
+export const EsquemaRevisaoDeTemplate = z.enum(REVISOES_DE_TEMPLATE);
+
+/**
  * O papel de um bot numa tarefa: as instruções desse tipo de trabalho, como "Programador" ou
  * "Revisor". É escolhido na tarefa, não no bot: o mesmo bot programa numa e revisa em outra.
  */
 export const EsquemaTemplateEntrada = z.object({
   nome: NomeTemplate,
   instrucoes: Instrucoes.default(''),
+  revisao: EsquemaRevisaoDeTemplate.default('nenhuma'),
 });
 export type TemplateEntrada = z.infer<typeof EsquemaTemplateEntrada>;
 
@@ -275,6 +293,7 @@ export const EsquemaTemplateEdicao = z
   .object({
     nome: NomeTemplate.optional(),
     instrucoes: Instrucoes.optional(),
+    revisao: EsquemaRevisaoDeTemplate.optional(),
   })
   .refine((edicao) => Object.values(edicao).some((valor) => valor !== undefined), { message: 'edição vazia' });
 export type TemplateEdicao = z.infer<typeof EsquemaTemplateEdicao>;
@@ -283,6 +302,11 @@ export const EsquemaTemplate = z.object({
   id: Id,
   nome: NomeTemplate,
   instrucoes: Instrucoes,
+  /**
+   * Texto, não enum, como a cor do bot: uma revisão nova no servidor não invalida o template num
+   * cliente antigo. Um servidor anterior a este campo não o manda, e o template dele não pede revisão.
+   */
+  revisao: Rotulo.default('nenhuma'),
   criadoEm: Instante,
   atualizadoEm: Instante,
 });
@@ -392,12 +416,13 @@ export type ListaAmbientes = z.infer<typeof EsquemaListaAmbientes>;
 
 // --- Tarefas ----------------------------------------------------------------
 
-/** `revisao` é da etapa de revisão: já está aqui para o cliente de hoje ler a tarefa de amanhã. */
+/**
+ * Em `revisao` fica a tarefa cujo turno terminou completo e cujo template pede revisão. O `desfecho`
+ * diz por quem ela espera: com `completa`, pelo juiz; com `revisao_sem_decisao` ou
+ * `revisao_sem_acordo`, pela pessoa.
+ */
 export const EsquemaColunaDaTarefa = z.enum(['backlog', 'pronta', 'rodando', 'revisao', 'falhou', 'concluida']);
 export type ColunaDaTarefa = z.infer<typeof EsquemaColunaDaTarefa>;
-
-/** Texto, não enum: um desfecho ou uma causa novos no servidor não invalidam a tarefa num cliente antigo. */
-const Rotulo = z.string().regex(/^[a-z][a-z_]{0,39}$/);
 
 const TituloTarefa = z.string().trim().min(1).max(LIMITES.tituloTarefa);
 const DescricaoTarefa = z.string().max(LIMITES.descricaoTarefa);
@@ -437,7 +462,10 @@ export const EsquemaTarefa = z.object({
   descricao: DescricaoTarefa,
   prioridade: Prioridade,
   coluna: EsquemaColunaDaTarefa,
-  /** Como terminou a última tentativa; `null` antes da primeira e enquanto roda. */
+  /**
+   * Como terminou a última tentativa; `null` antes da primeira e enquanto roda. Em `revisao`, diz
+   * também por quem a tarefa espera (ver `EsquemaColunaDaTarefa`).
+   */
   desfecho: Rotulo.nullable(),
   tentativas: z.number().int().nonnegative(),
   /** Quando entrou em Pronta pela última vez: é o desempate da fila. */
@@ -452,8 +480,11 @@ export type Tarefa = z.infer<typeof EsquemaTarefa>;
 export const EsquemaListaTarefas = z.object({ tarefas: z.array(EsquemaTarefa) });
 export type ListaTarefas = z.infer<typeof EsquemaListaTarefas>;
 
-/** Corpo de `POST /v1/tarefas/:id/mover`: as duas colunas para onde a pessoa move. */
-export const EsquemaMovimentoDaTarefa = z.object({ para: z.enum(['backlog', 'pronta']) });
+/**
+ * Corpo de `POST /v1/tarefas/:id/mover`: as colunas para onde a pessoa move. `concluida` só vale
+ * para a tarefa que espera por ela em Revisão: é a pessoa aprovando a entrega.
+ */
+export const EsquemaMovimentoDaTarefa = z.object({ para: z.enum(['backlog', 'pronta', 'concluida']) });
 export type MovimentoDaTarefa = z.infer<typeof EsquemaMovimentoDaTarefa>;
 
 export const EsquemaPassagemDaTarefa = z.object({
@@ -463,10 +494,19 @@ export const EsquemaPassagemDaTarefa = z.object({
   seq: z.number().int().positive(),
   /** `null` na passagem que cria a tarefa. */
   de: EsquemaColunaDaTarefa.nullable(),
+  /**
+   * Igual a `de` na passagem que não muda de coluna: em `revisao`, é o registro de que a decisão
+   * subiu à pessoa.
+   */
   para: EsquemaColunaDaTarefa,
   causa: Rotulo,
   /** A resposta da tentativa, nas passagens que entram ou saem de `rodando`. */
   mensagemId: Id.nullable(),
+  /**
+   * O que a revisão disse: o motivo do juiz, ou por que a decisão subiu à pessoa. O motivo do juiz é
+   * texto de um modelo. `null` nas outras passagens; um servidor anterior a este campo não o manda.
+   */
+  nota: z.string().max(LIMITES.notaDaPassagem).nullable().default(null),
   criadaEm: Instante,
 });
 export type PassagemDaTarefa = z.infer<typeof EsquemaPassagemDaTarefa>;

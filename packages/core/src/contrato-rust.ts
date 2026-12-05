@@ -46,6 +46,7 @@ const PEDIDOS: Record<string, ZodType> = {
   CorDeBot: core.EsquemaCorDeBot,
   BotEntrada: core.EsquemaBotEntrada,
   BotEdicao: core.EsquemaBotEdicao,
+  RevisaoDeTemplate: core.EsquemaRevisaoDeTemplate,
   TemplateEntrada: core.EsquemaTemplateEntrada,
   TemplateEdicao: core.EsquemaTemplateEdicao,
   AmbienteEntrada: core.EsquemaAmbienteEntrada,

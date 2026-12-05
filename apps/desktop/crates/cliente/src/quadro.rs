@@ -701,7 +701,14 @@ mod testes {
     }
 
     fn template(n: u64, nome: &str) -> Template {
-        Template { id: format!("tpl{n:013}"), nome: nome.into(), instrucoes: String::new(), criado_em: n, atualizado_em: n }
+        Template {
+            id: format!("tpl{n:013}"),
+            nome: nome.into(),
+            instrucoes: String::new(),
+            revisao: "nenhuma".into(),
+            criado_em: n,
+            atualizado_em: n,
+        }
     }
 
     fn id_da_tarefa(n: u64) -> String {
@@ -1579,6 +1586,7 @@ mod testes {
             para,
             causa: causa.into(),
             mensagem_id: None,
+            nota: None,
             criada_em: seq,
         }
     }

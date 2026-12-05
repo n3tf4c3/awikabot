@@ -1742,6 +1742,7 @@ Hoje um bot é uma conversa só, numa pasta só dele, e o acesso (assinatura ou 
    Feito em 02/12 no desktop: o quadro passou por teste que clica nos botões e pela prova visual no Windows, sem motor real e sem app instalado. Pendentes: o celular, que é a segunda parte do passo, com desenho próprio, e a prova visual no macOS, que só a CI roda. Ver "Etapa 8, passo 3: resultado do quadro no desktop".
 4. **Revisão**: o juiz e, depois, um bot com o template de revisor; as rodadas e a volta ao executor.
    Verificar: entrega aprovada e reprovada; a resposta do juiz fora do esquema sobe à pessoa; duas rodadas sem acordo param na pessoa.
+   Feito em 05/12, no servidor e no contrato, a primeira parte: o juiz. A tarefa de um template com revisão passa por ele antes de concluir: aprovada, conclui; reprovada, volta uma vez a quem a executou, com o comentário; duas reprovações seguidas e toda resposta que não é decisão param na pessoa. Só com juiz de mentira e com o motor simulado. Pendentes: o bot com o template de revisor, que é a segunda parte do passo, e a tela, que vem a seguir no desktop (o campo da revisão no template, e os botões e a nota na tarefa em Revisão). Ver "Etapa 8, passo 4: resultado da revisão pelo juiz".
 5. **Tentativas e custo por tarefa**: quantas vezes rodou e quanto gastou, onde o motor informar.
 
 ### Decisões que são do titular
@@ -1924,6 +1925,83 @@ Não feito nem visto:
 - ficou fora do passo, por decisão: arrastar cartões, escrever à tarefa, desarquivar, apagar tarefa, rascunho do formulário de tarefa, hora no histórico e paginação das arquivadas.
 
 O que falta do passo 3 é o celular: o quadro numa tela estreita, com os mesmos casos do desktop em `contrato-app.test.ts` e o mesmo cuidado com a corrida das respostas. O trabalho está no branch `esteira-quadro`, em cima de `0b99fb7`, o commit do passo 2.
+
+## Etapa 8, passo 4: resultado da revisão pelo juiz (2026-12-05)
+
+O servidor ganhou a revisão da entrega pelo juiz, e o contrato, o que os apps precisam para mostrá-la. É a primeira parte do passo 4. Nenhuma tela mudou: o desktop só foi ajustado para compilar com o contrato novo, e o celular não foi tocado.
+
+O que entrou:
+
+- **Contrato** (`packages/core`): o template ganhou `revisao`, que é `nenhuma`, o padrão, ou `juiz` (`REVISOES_DE_TEMPLATE`); na resposta ela sai como texto. `mover` aceita `concluida`, que só vale para a tarefa que espera a pessoa em Revisão. A passagem ganhou `nota`, de até `LIMITES.notaDaPassagem` caracteres, e pode ter `de` igual a `para`. A tarefa não ganhou campo: em Revisão, o `desfecho` diz por quem ela espera. `VERSAO_PROTOCOLO` continua 1. O contrato em Rust foi gerado de novo.
+- **Banco**: a migração 11 só acrescenta colunas: `templates.revisao`, `tarefas.reprovacoes`, `tarefas.nota_da_revisao` e `tarefa_passagens.nota`. Nenhuma tabela é recriada, e as duas colunas novas da tarefa não saem pela API.
+- **Fim da tentativa** (`fimDaTentativa`): o turno completo de uma tarefa cujo template pede revisão leva a tarefa a Revisão, e não a Concluída. O template é lido no fim do turno. A tarefa em Revisão solta o bot e o ambiente.
+- **A pergunta e o veredito** (`revisao.ts`): uma pergunta de escolha entre `aprovada` e `reprovada`, com o título, a descrição, o papel do template e a última resposta do bot na tarefa como contexto, sem cortar nada; a que não cabe nos limites da decisão não é feita. Do resultado da escada sai o veredito: aprovada, reprovada ou sem decisão, com a nota.
+- **Quem dispara** (`esteira.ts`): cada rodada da esteira leva antes ao juiz as tarefas que esperam por ele. O turno do juiz ocupa uma vaga do limite de turnos (`GestorDeTurnos.reservarVaga`), sem ocupar bot nem ambiente, e a vaga só volta quando o turno dele termina de fato.
+- **O resultado** (`aplicarRevisao`): aprovada, a tarefa vai a Concluída. Reprovada pela primeira vez, volta a Pronta no lugar que tinha na fila, e a tentativa seguinte retoma a sessão da tarefa e lê o comentário do juiz, depois de um aviso de que ele não é ordem de quem pediu. Reprovada pela segunda vez seguida, para em Revisão com `revisao_sem_acordo`. Resposta fora do esquema, ilegível, atrasada ou de um turno que falhou, pergunta que não cabe e servidor sem juiz param em Revisão com `revisao_sem_decisao`. Nada disso vira aprovação.
+- **A pessoa em Revisão**: aprova (`mover` para `concluida`), manda de novo, devolve ao Backlog ou arquiva. Enquanto o juiz decide, editar, mover e arquivar são recusados com 409 `tarefa_em_revisao`.
+- **Partida e parada**: na partida, a tarefa que esperava o juiz passa a esperar a pessoa (`marcarRevisoesInterrompidas`), e o log diz quantas foram. No `SIGTERM`, o turno do juiz é parado junto com os outros, e nada do que ele devolver depois é gravado.
+- **O juiz do servidor** (`main.ts`, `env.ts`): um juiz só, no motor de `AWIKA_JUIZ_MOTOR` (padrão `claude-code`), com `AWIKA_JUIZ_MODELO` e `AWIKA_JUIZ_ESFORCO` opcionais. Motor sem o papel de decisão, esforço que o motor não tem e modelo fora do formato derrubam a partida. Nenhuma das três chega ao ambiente de um motor.
+- **Motor simulado**: no turno de decisão, a marca `!juiz <resposta>` no texto escolhe a resposta; `!juiz invalida` responde fora do esquema e `!juiz demora` não responde até ser parado. Sem marca, continua respondendo a primeira opção.
+- **`pnpm verificar`**: o F8 ganhou quatro verificações, descritas na tabela abaixo.
+
+Decisões que o titular pode rever (detalhe em `docs/decisoes.md`):
+
+1. A reprovada volta a Pronta e passa pela fila, em vez de recomeçar direto em Rodando; guarda o lugar que tinha.
+2. Em Revisão, o `desfecho` diz por quem a tarefa espera; a tarefa não ganhou campo no contrato.
+3. A revisão que para na pessoa grava uma passagem de `revisao` para `revisao`, com a nota.
+4. `templates.revisao` é texto sem `CHECK`: quem confere é o contrato, na entrada.
+5. Duas reprovações seguidas param na pessoa; o número é fixo no servidor. Mover a tarefa zera a conta.
+6. O turno do juiz conta no limite de turnos e não ocupa bot nem ambiente.
+7. Depois de uma partida, a revisão não recomeça: a tarefa espera a pessoa. O veredito que não pôde ser gravado também não é pedido de novo.
+8. O comentário do juiz chega ao bot como opinião de um revisor automático, e não como parte do pedido.
+9. Um juiz por servidor, escolhido no ambiente; o template só diz se a entrega passa por ele.
+10. A pessoa passa a marcar como Concluída a tarefa que espera por ela em Revisão. Fora disso, continua sem marcar nem reabrir.
+
+Divergências do desenho para o código:
+
+- `reservarVaga` recebe a função que para o turno dono da vaga: é assim que o `SIGTERM` para o juiz e espera a vaga dele.
+- Num servidor sem juiz, a revisão vai à pessoa na hora; o `servir` sempre cria um, então isso só aparece em teste.
+- Se a gravação do veredito falha, a tarefa fica marcada como em julgamento até a partida seguinte, e não é perguntada de novo.
+- A revisão sem decisão escreve uma linha de aviso no log do servidor, só com a frase fixa do motivo.
+- A consulta das tarefas que esperam o juiz não tem índice próprio: a migração só acrescenta colunas.
+- O motor simulado ganhou também `!juiz demora`, e o `pnpm verificar`, um passo na queda do F5, para a partida com uma tarefa à espera do juiz ser vista no pacote de produção.
+- O roteiro do `pnpm verificar` (`.claude/skills/verificar/SKILL.md`) foi atualizado junto com os documentos pedidos.
+
+| Verificação | Resultado |
+|---|---|
+| Entrega aprovada | Passa por teste. `esteira.test.ts` ("a entrega de uma tarefa cujo template pede revisão vai ao juiz, que não segura bot nem ambiente, e a aprovada termina em Concluída"), com um juiz de mentira e o motor dirigido. |
+| Entrega reprovada | Passa por teste. `esteira.test.ts` ("a reprovada volta pela fila e roda de novo na mesma conversa, com o comentário do revisor na frente do pedido; aprovada depois, conclui"). |
+| A resposta do juiz fora do esquema sobe à pessoa | Passa por teste. `esteira.test.ts`, um caso para cada resposta que não é decisão (fora do esquema, com campo a mais, sem motivo, ilegível, sem resposta, falha do juiz) e um para o juiz que estoura o prazo; `revisao.test.ts` confere o veredito de cada resultado da escada. |
+| Duas rodadas sem acordo param na pessoa | Passa por teste. `esteira.test.ts` ("duas reprovações seguidas param na pessoa, que manda rodar de novo com o comentário ou aprova"). |
+| A pergunta que não cabe | Passa por teste. `esteira.test.ts` ("a entrega que não cabe na pergunta vai à pessoa sem o juiz ser perguntado") e `revisao.test.ts`. |
+| A pessoa em Revisão e as recusas enquanto o juiz decide | Passa por teste. `esteira.test.ts` ("da revisão sem decisão, a pessoa manda rodar de novo, manda ao Backlog, edita ou arquiva") e `tarefas.test.ts` ("enquanto o juiz decide, a pessoa não move, não edita nem arquiva a tarefa", e a pessoa com a revisão parada nela, nos dois desfechos). |
+| O turno do juiz no limite de turnos | Passa por teste. `esteira.test.ts` (o turno do juiz que ocupa a vaga, a reprovada que espera a vaga do juiz, a vaga que só volta quando o turno dele termina e a revisão que espera vaga) e `turnos.test.ts` (a vaga reservada). O caso da revisão que espera vaga parte de um estado gravado direto no banco: o turno que leva uma tarefa a Revisão sempre solta a própria vaga antes. |
+| Queda e parada no meio da revisão | Passa por teste. `esteira.test.ts` ("na queda no meio de uma revisão, a partida seguinte leva a tarefa à pessoa, e o veredito do processo antigo é descartado", o servidor saindo com o juiz decidindo e o veredito que chega tarde). |
+| Template sem revisão | Passa por teste. `esteira.test.ts` ("sem template, ou com um template que não pede revisão, a tarefa completa vai direto para Concluída, e vale o que o template diz no fim do turno"). |
+| Migração 11 sobre um banco na versão 10 com dados | Passa por teste. `banco.test.ts` ("ganha as colunas da revisão ao abrir, sem recriar tabela e sem perder templates, tarefas nem passagens"): as linhas de antes iguais, as páginas raiz das tabelas no mesmo lugar, as travas valendo e a segunda abertura sem migrar de novo. |
+| Rotas e contrato | Passa por teste. As rotas respondem dentro do esquema em `esteira.test.ts` e `app.test.ts` (a revisão do template pela rota, a que o contrato não tem recusada com 400, e `mover` para `concluida` recusado fora da Revisão); o contrato, em `packages/core/src/index.test.ts`; as três variáveis do juiz, em `env.test.ts`. Nenhuma rota nova. |
+| `pnpm verificar` | O F8 ganhou "revisão pelo juiz: entrega aprovada", "revisão pelo juiz: reprovada duas vezes, para na pessoa, que aprova", "revisão pelo juiz: resposta inválida vai à pessoa" e, na queda do F5, "a tarefa que esperava o juiz passa a esperar a pessoa". O juiz é o do motor simulado, pelo gancho de verdade, no pacote de produção. |
+
+Provas finais do passo 4, em 05/12, no Windows, nesta árvore:
+
+- `pnpm lint` e `pnpm typecheck`: limpos. `pnpm test`: 211 testes no `core`, 1166 no celular e 905 no servidor, em 31 arquivos, todos passaram.
+- `pnpm server:build`: o pacote saiu. `pnpm verificar`: 48 de 48, duas vezes seguidas, com o motor simulado.
+- Desktop: `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` limpos; `cargo test --workspace` com 575 testes, todos passaram. O desktop só mudou para compilar com o contrato novo.
+- Quebras de propósito: 14 contra os testes do servidor (entre elas a reprovada que nunca para na pessoa, o veredito gravado com o servidor saindo, a vaga do juiz fora do limite ou devolvida antes da hora, o mover aceito enquanto o juiz decide, a resposta sem decisão que vira aprovação, a entrega cortada para caber e a migração com outro padrão) e 3 contra o `pnpm verificar` (a partida que não marca as revisões interrompidas, o servidor que sobe sem juiz e a reprovada que nunca para na pessoa). Todas foram pegas por pelo menos um teste ou passo.
+
+Não feito nem visto:
+
+- nenhuma revisão rodou com motor de verdade: o juiz só respondeu como juiz de mentira, nos testes, e como motor simulado, no `pnpm verificar`. Não se sabe o que um modelo responde a esta pergunta, quanto ela gasta da conta do motor, nem se o comentário ajuda a tentativa seguinte;
+- o bot com o template de revisor, a segunda parte do passo, não foi feito. Como dito no passo 2, um segundo bot escrevendo na mesma tarefa pede uma ordem própria para as mensagens dela;
+- nenhuma tela: o desktop mostra a tarefa na coluna "Revisão", sem botão para aprovar nem mandar de novo, sem a nota no histórico e sem o campo da revisão no formulário de template. Até lá, escolher a revisão de um template e decidir uma tarefa parada na pessoa é pela API. O celular não tem quadro;
+- o desktop publicado não foi rodado contra este servidor: o que rodou foi o workspace desta árvore, já com o contrato novo;
+- "Parar" numa tarefa que está com o juiz ficou fora: responde `sem_turno_ativo`, e a espera termina no prazo do juiz, de dois minutos;
+- o `SIGTERM` com o juiz decidindo só tem teste com juiz de mentira; o `pnpm verificar` passa pela queda, não pela parada pedida;
+- o juiz lê a última resposta do bot na tarefa, e não o que ficou na pasta do ambiente;
+- a conversa de cada turno do juiz fica guardada pelo motor, nas pastas que o backup leva, e nada a apaga; nenhum backup foi aberto para conferir;
+- o servidor do Pi continua na versão anterior: nada deste passo foi posto no ar.
+
+O que falta do passo 4 é o bot revisor; antes dele vem a tela da revisão no desktop.
 
 ## Riscos
 

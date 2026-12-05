@@ -17,13 +17,17 @@ import { abrirBanco, emTransacao, type Banco } from './banco';
 import { criarBot } from './bots';
 import { MOTOR_CODEX } from './catalogo';
 import { inserirMensagem } from './conversa';
+import { NOTAS_SEM_DECISAO, REPROVACOES_ATE_A_PESSOA, type Veredito } from './revisao';
 import {
+  aplicarRevisao,
   arquivarTarefa,
   AVISO_DE_NOVA_TENTATIVA,
+  AVISO_DE_REVISAO,
   CAUSAS,
   criarTarefa,
   DESFECHOS,
   editarTarefa,
+  esperaOJuiz,
   esquecerSessoesDasTarefas,
   esquecerSessoesDasTarefasDoMotor,
   fecharTentativa,
@@ -33,19 +37,22 @@ import {
   listarPassagens,
   listarTarefas,
   marcarRodando,
+  marcarRevisoesInterrompidas,
   marcarTarefasInterrompidas,
   moverTarefa,
   obterTarefa,
   proximasProntas,
   registrarPassagem,
   tarefaParaContrato,
+  tarefaPedeRevisao,
+  tarefasEsperandoOJuiz,
   templateEmUso,
   textoDaTentativa,
   type RecusaDeTarefa,
   type ResultadoDeTarefa,
   type TarefaInterna,
 } from './tarefas';
-import { apagarTemplate, criarTemplate } from './templates';
+import { apagarTemplate, criarTemplate, editarTemplate } from './templates';
 
 let banco: Banco;
 let ambienteId: string;
@@ -95,7 +102,7 @@ describe('vocabulário das tarefas', () => {
 
 describe('criar tarefa', () => {
   it('nasce no Backlog, sem tentativa nem desfecho, com a passagem da criação', () => {
-    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: 'Teste antes.' });
+    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: 'Teste antes.', revisao: 'nenhuma' });
     const tarefa = criar({ templateId: template.id, descricao: 'No fim da página.', prioridade: 3 }, 5000);
     expect(tarefa).toMatchObject({
       ambienteId,
@@ -177,8 +184,12 @@ describe('mover tarefa', () => {
     ['rodando', 'pronta', 'tarefa_rodando'],
     ['concluida', 'backlog', 'movimento_invalido'],
     ['concluida', 'pronta', 'movimento_invalido'],
-    ['revisao', 'backlog', 'movimento_invalido'],
-    ['revisao', 'pronta', 'movimento_invalido'],
+    // Concluída só é destino da pessoa a partir da Revisão que parou nela (mais abaixo, em "a revisão de uma tarefa").
+    ['backlog', 'concluida', 'movimento_invalido'],
+    ['pronta', 'concluida', 'movimento_invalido'],
+    ['falhou', 'concluida', 'movimento_invalido'],
+    ['rodando', 'concluida', 'tarefa_rodando'],
+    ['concluida', 'concluida', 'fica'],
   ];
 
   it.each(TABELA)('de %s para %s: %s', (de, para, esperado) => {
@@ -266,7 +277,6 @@ describe('arquivar tarefa', () => {
     ['concluida', 'arquiva'],
     ['pronta', 'movimento_invalido'],
     ['rodando', 'tarefa_rodando'],
-    ['revisao', 'movimento_invalido'],
   ])('em %s: %s', (coluna, esperado) => {
     const tarefa = criar();
     if (coluna !== 'backlog') porNaColuna(tarefa.id, coluna);
@@ -294,7 +304,7 @@ describe('arquivar tarefa', () => {
 
 describe('editar tarefa', () => {
   it('muda só o que a edição traz, em qualquer coluna menos Rodando', () => {
-    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: '' });
+    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: '', revisao: 'nenhuma' });
     const tarefa = criar({ descricao: 'Antes', templateId: template.id }, 1000);
     expect(aceita(editarTarefa(banco, tarefa.id, { prioridade: 3 }, 2000))).toMatchObject({
       titulo: 'Trocar o rodapé',
@@ -390,7 +400,7 @@ describe('o que o banco recusa sozinho', () => {
     expect(() => inserir('invalida00000001', { coluna: 'arquivada' })).toThrow(/CHECK constraint failed/);
     expect(() => inserir('invalida00000002', { coluna: 'pronta', prontaEm: null })).toThrow(/CHECK constraint failed/);
     expect(() => inserir('invalida00000003', { prioridade: -1 })).toThrow(/CHECK constraint failed/);
-    // A coluna de revisão já cabe no banco, para a etapa que a usa não recriar a tabela.
+    // A coluna de revisão cabe no banco desde a migração da esteira: a etapa que a usa não recriou a tabela.
     inserir('valida0000000001', { coluna: 'revisao' });
     inserir('valida0000000002', { coluna: 'pronta', prontaEm: 0 });
     expect(colunaDe('valida0000000001')).toBe('revisao');
@@ -414,7 +424,7 @@ describe('o que o banco recusa sozinho', () => {
 
 describe('template em uso', () => {
   it('a tarefa viva segura o template; a concluída e a arquivada, não, e ficam sem ele quando é apagado', () => {
-    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: '' });
+    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: '', revisao: 'nenhuma' });
     expect(templateEmUso(banco, template.id)).toBe(false);
     const viva = criar({ templateId: template.id });
     const concluida = criar({ templateId: template.id });
@@ -437,7 +447,7 @@ describe('template em uso', () => {
   });
 
   it('sem a conferência, o banco apagaria o template de uma tarefa viva: quem o segura é a regra, não a chave estrangeira', () => {
-    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: '' });
+    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: '', revisao: 'nenhuma' });
     const viva = criar({ templateId: template.id });
     expect(templateEmUso(banco, template.id)).toBe(true);
     expect(apagarTemplate(banco, template.id)).toBe(true);
@@ -534,7 +544,7 @@ describe('a tentativa de uma tarefa', () => {
   ] as const)(
     'o turno %s, com o servidor saindo (%s) e um pedido vencido (%s), leva a %s com o desfecho %s',
     (estado, servidorSaindo, aprovacaoVencida, coluna, desfecho, causa, guardaSessao) => {
-      const fim = fimDaTentativa(estado, { servidorSaindo, aprovacaoVencida });
+      const fim = fimDaTentativa(estado, { servidorSaindo, aprovacaoVencida, pedeRevisao: false });
       expect(fim).toEqual({ coluna, desfecho, causa, guardaSessao });
 
       // E gravado: a coluna, o desfecho, a sessão que fica e a passagem ligada à resposta.
@@ -553,7 +563,7 @@ describe('a tentativa de uma tarefa', () => {
     const tarefa = pronta();
     porSessao(tarefa.id, 'sessao-de-antes');
     const mensagemId = resposta(tarefa.id);
-    const completa = fimDaTentativa('completa', { servidorSaindo: false, aprovacaoVencida: false });
+    const completa = fimDaTentativa('completa', { servidorSaindo: false, aprovacaoVencida: false, pedeRevisao: false });
 
     // Em Pronta, ninguém a fecha.
     const antes = obterTarefa(banco, tarefa.id);
@@ -567,7 +577,7 @@ describe('a tentativa de uma tarefa', () => {
       sessaoMotor: null,
     });
     // Fechada, não fecha de novo.
-    const falha = fimDaTentativa('falhou', { servidorSaindo: false, aprovacaoVencida: false });
+    const falha = fimDaTentativa('falhou', { servidorSaindo: false, aprovacaoVencida: false, pedeRevisao: false });
     expect(fecharTentativa(banco, { tarefaId: tarefa.id, fim: falha, sessao: 'x', mensagemId }, 5000)).toMatchObject({
       coluna: 'concluida',
       desfecho: 'completa',
@@ -658,5 +668,263 @@ describe('a tentativa de uma tarefa', () => {
     expect(sessoes()).toEqual(['sessao-0', null, null, 'sessao-3']);
     // As colunas ficam: só a conversa com o modelo recomeça.
     expect(tarefas.map((tarefa) => colunaDe(tarefa.id))).toEqual(['backlog', 'backlog', 'backlog', 'backlog']);
+  });
+});
+
+describe('a revisão de uma tarefa', () => {
+  /** Uma tarefa em Revisão, como o fim de um turno completo a deixa, ou já com o desfecho de uma revisão que parou na pessoa. */
+  const emRevisao = (desfecho: string = DESFECHOS.completa, extra: Partial<TarefaEntrada> = {}): TarefaInterna => {
+    const tarefa = criar(extra);
+    banco
+      .prepare("UPDATE tarefas SET coluna = 'revisao', desfecho = ?, tentativas = 1, pronta_em = 2000, sessao_motor = 'conversa-da-tarefa' WHERE id = ?")
+      .run(desfecho, tarefa.id);
+    return obterTarefa(banco, tarefa.id)!;
+  };
+  const veredito = (tipo: Veredito['tipo'], nota = 'Falta o teste do rodapé.'): Veredito => ({ tipo, nota });
+  const ultima = (id: string) => {
+    const passagem = listarPassagens(banco, id).at(-1)!;
+    expect(EsquemaPassagemDaTarefa.parse(passagem)).toEqual(passagem);
+    return [passagem.de, passagem.para, passagem.causa, passagem.nota];
+  };
+
+  it('só o template que pede o juiz leva a entrega à revisão, e vale o que ele diz no fim do turno', () => {
+    const comJuiz = criarTemplate(banco, { nome: 'Com revisão', instrucoes: '', revisao: 'juiz' });
+    const semRevisao = criarTemplate(banco, { nome: 'Sem revisão', instrucoes: '', revisao: 'nenhuma' });
+    const tarefa = criar({ templateId: comJuiz.id });
+    expect(tarefaPedeRevisao(banco, tarefa.id)).toBe(true);
+    expect(tarefaPedeRevisao(banco, criar({ templateId: semRevisao.id }).id)).toBe(false);
+    expect(tarefaPedeRevisao(banco, criar().id)).toBe(false);
+    expect(tarefaPedeRevisao(banco, 'tarefaquenaoha01')).toBe(false);
+    // Os de fábrica não pedem.
+    expect(tarefaPedeRevisao(banco, criar({ templateId: 'tplrevisor000001' }).id)).toBe(false);
+    editarTemplate(banco, comJuiz.id, { revisao: 'nenhuma' });
+    expect(tarefaPedeRevisao(banco, tarefa.id)).toBe(false);
+  });
+
+  it('o turno completo de uma tarefa com revisão vai para Revisão, à espera do juiz, e nenhum outro fim muda', () => {
+    const contexto = { servidorSaindo: false, aprovacaoVencida: false };
+    const fim = fimDaTentativa('completa', { ...contexto, pedeRevisao: true });
+    expect(fim).toEqual({ coluna: 'revisao', desfecho: 'completa', causa: 'turno_completo', guardaSessao: true });
+    for (const estado of ['completa', 'parada', 'falhou'] as const) {
+      for (const servidorSaindo of [false, true]) {
+        for (const aprovacaoVencida of [false, true]) {
+          if (estado === 'completa' && !servidorSaindo && !aprovacaoVencida) continue;
+          expect(fimDaTentativa(estado, { servidorSaindo, aprovacaoVencida, pedeRevisao: true })).toEqual(
+            fimDaTentativa(estado, { servidorSaindo, aprovacaoVencida, pedeRevisao: false }),
+          );
+        }
+      }
+    }
+
+    // Gravado: a tarefa sai de Rodando para Revisão, com a conversa guardada, e entra na lista do juiz.
+    const tarefa = aceita(moverTarefa(banco, criar().id, 'pronta', 2000));
+    const mensagemId = inserirMensagem(banco, { botId, papel: 'bot', texto: '', estado: 'em_andamento', tarefaId: tarefa.id }).id;
+    marcarRodando(banco, tarefa.id, mensagemId, 3000);
+    const fechada = fecharTentativa(banco, { tarefaId: tarefa.id, fim, sessao: 'conversa-da-tarefa', mensagemId }, 4000)!;
+    expect(fechada).toMatchObject({ coluna: 'revisao', desfecho: 'completa', sessaoMotor: 'conversa-da-tarefa', reprovacoes: 0, notaDaRevisao: null });
+    expect(ultima(tarefa.id)).toEqual(['rodando', 'revisao', 'turno_completo', null]);
+    expect(esperaOJuiz(fechada)).toBe(true);
+    expect(tarefasEsperandoOJuiz(banco).map((item) => item.id)).toEqual([tarefa.id]);
+  });
+
+  it('aprovada, vai para Concluída com o motivo do juiz na passagem', () => {
+    const tarefa = emRevisao();
+    banco.prepare('UPDATE tarefas SET reprovacoes = 1 WHERE id = ?').run(tarefa.id);
+    const salva = aplicarRevisao(banco, tarefa.id, veredito('aprovada', 'O rodapé foi trocado e o teste passa.'), 5000);
+    expect(salva).toMatchObject({
+      coluna: 'concluida',
+      desfecho: 'completa',
+      reprovacoes: 0,
+      notaDaRevisao: null,
+      sessaoMotor: 'conversa-da-tarefa',
+      atualizadaEm: 5000,
+    });
+    expect(ultima(tarefa.id)).toEqual(['revisao', 'concluida', 'revisao_aprovada', 'O rodapé foi trocado e o teste passa.']);
+    expect(tarefasEsperandoOJuiz(banco)).toEqual([]);
+    expect(banco.isTransaction).toBe(false);
+  });
+
+  it('reprovada, volta para a fila com o lugar que tinha e leva o que o juiz apontou à tentativa seguinte; na segunda seguida, para na pessoa', () => {
+    expect(REPROVACOES_ATE_A_PESSOA).toBe(2);
+    const tarefa = emRevisao();
+    const primeira = aplicarRevisao(banco, tarefa.id, veredito('reprovada'), 5000)!;
+    expect(primeira).toMatchObject({
+      coluna: 'pronta',
+      prontaEm: 2000,
+      desfecho: 'completa',
+      reprovacoes: 1,
+      notaDaRevisao: 'Falta o teste do rodapé.',
+      sessaoMotor: 'conversa-da-tarefa',
+      atualizadaEm: 5000,
+    });
+    expect(ultima(tarefa.id)).toEqual(['revisao', 'pronta', 'revisao_reprovada', 'Falta o teste do rodapé.']);
+    expect(proximasProntas(banco).map((item) => item.id)).toEqual([tarefa.id]);
+
+    // A tentativa seguinte lê o comentário; começar apaga a nota, e a conta de reprovações fica.
+    const texto = textoDaTentativa(primeira);
+    expect(texto).toContain('Comentário do revisor:\nFalta o teste do rodapé.');
+    const mensagemId = inserirMensagem(banco, { botId, papel: 'bot', texto: '', estado: 'em_andamento', tarefaId: tarefa.id }).id;
+    expect(marcarRodando(banco, tarefa.id, mensagemId, 6000)).toMatchObject({ notaDaRevisao: null, reprovacoes: 1, tentativas: 2 });
+    const fim = fimDaTentativa('completa', { servidorSaindo: false, aprovacaoVencida: false, pedeRevisao: true });
+    fecharTentativa(banco, { tarefaId: tarefa.id, fim, sessao: 'conversa-da-tarefa', mensagemId }, 7000);
+
+    const segunda = aplicarRevisao(banco, tarefa.id, veredito('reprovada', 'Ainda falta o teste.'), 8000)!;
+    expect(segunda).toMatchObject({
+      coluna: 'revisao',
+      desfecho: 'revisao_sem_acordo',
+      reprovacoes: 2,
+      notaDaRevisao: 'Ainda falta o teste.',
+      atualizadaEm: 8000,
+    });
+    // A passagem que não tira a tarefa da coluna: `de` e `para` iguais.
+    expect(ultima(tarefa.id)).toEqual(['revisao', 'revisao', 'revisao_sem_acordo', 'Ainda falta o teste.']);
+    expect(esperaOJuiz(segunda)).toBe(false);
+    expect([tarefasEsperandoOJuiz(banco), proximasProntas(banco)]).toEqual([[], []]);
+  });
+
+  it('a reprovada que nunca teve data de fila ganha a de agora, para caber em Pronta', () => {
+    const tarefa = emRevisao();
+    banco.prepare('UPDATE tarefas SET pronta_em = NULL WHERE id = ?').run(tarefa.id);
+    expect(aplicarRevisao(banco, tarefa.id, veredito('reprovada'), 5000)).toMatchObject({ coluna: 'pronta', prontaEm: 5000 });
+  });
+
+  it('sem decisão, fica em Revisão à espera da pessoa, e nunca vira aprovação', () => {
+    const tarefa = emRevisao();
+    banco.prepare('UPDATE tarefas SET reprovacoes = 1 WHERE id = ?').run(tarefa.id);
+    const salva = aplicarRevisao(banco, tarefa.id, veredito('sem_decisao', NOTAS_SEM_DECISAO.atrasada), 5000)!;
+    expect(salva).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao', reprovacoes: 1, notaDaRevisao: null, atualizadaEm: 5000 });
+    expect(ultima(tarefa.id)).toEqual(['revisao', 'revisao', 'revisao_sem_decisao', NOTAS_SEM_DECISAO.atrasada]);
+    expect(esperaOJuiz(salva)).toBe(false);
+    expect(tarefasEsperandoOJuiz(banco)).toEqual([]);
+  });
+
+  it('o veredito que chega para uma tarefa que não espera mais o juiz é descartado, sem gravar nada', () => {
+    const noBacklog = criar();
+    const concluida = criar();
+    porNaColuna(concluida.id, 'concluida');
+    banco.prepare("UPDATE tarefas SET desfecho = 'completa' WHERE id = ?").run(concluida.id);
+    const comAPessoa = emRevisao(DESFECHOS.revisaoSemDecisao);
+    const semAcordo = emRevisao(DESFECHOS.revisaoSemAcordo);
+    const passagensAntes = (banco.prepare('SELECT COUNT(*) AS n FROM tarefa_passagens').get() as { n: number }).n;
+    for (const tarefa of [noBacklog, concluida, comAPessoa, semAcordo]) {
+      const antes = obterTarefa(banco, tarefa.id);
+      for (const tipo of ['aprovada', 'reprovada', 'sem_decisao'] as const) expect(aplicarRevisao(banco, tarefa.id, veredito(tipo), 9000)).toBeNull();
+      expect(obterTarefa(banco, tarefa.id)).toEqual(antes);
+    }
+    expect(aplicarRevisao(banco, 'tarefaquenaoha01', veredito('aprovada'))).toBeNull();
+    expect((banco.prepare('SELECT COUNT(*) AS n FROM tarefa_passagens').get() as { n: number }).n).toBe(passagensAntes);
+    expect(banco.isTransaction).toBe(false);
+  });
+
+  it('enquanto o juiz decide, a pessoa não move, não edita nem arquiva a tarefa', () => {
+    const tarefa = emRevisao();
+    for (const para of ['concluida', 'pronta', 'backlog'] as const) expect(recusada(moverTarefa(banco, tarefa.id, para, 9000))).toBe('tarefa_em_revisao');
+    expect(recusada(editarTarefa(banco, tarefa.id, { titulo: 'Outro' }, 9000))).toBe('tarefa_em_revisao');
+    expect(recusada(arquivarTarefa(banco, tarefa.id, 9000))).toBe('tarefa_em_revisao');
+    expect(obterTarefa(banco, tarefa.id)).toEqual(tarefa);
+    expect(listarPassagens(banco, tarefa.id)).toHaveLength(1);
+  });
+
+  it.each([[DESFECHOS.revisaoSemDecisao], [DESFECHOS.revisaoSemAcordo]])(
+    'com a revisão parada na pessoa (%s), ela aprova, manda rodar de novo, manda ao Backlog, edita e arquiva',
+    (desfecho) => {
+      const comNota = (): TarefaInterna => {
+        const tarefa = emRevisao(desfecho);
+        banco.prepare("UPDATE tarefas SET reprovacoes = 2, nota_da_revisao = 'Falta o teste.' WHERE id = ?").run(tarefa.id);
+        return tarefa;
+      };
+
+      // Aprovar: é a pessoa que dá a entrega por boa, e o que o juiz apontou não fica.
+      const aprovada = aceita(moverTarefa(banco, comNota().id, 'concluida', 9000));
+      expect(aprovada).toMatchObject({ coluna: 'concluida', desfecho: 'completa', reprovacoes: 0, notaDaRevisao: null, atualizadaEm: 9000 });
+      expect(ultima(aprovada.id)).toEqual(['revisao', 'concluida', 'pessoa', null]);
+
+      // Mandar de novo: vai para o fim da fila, com a conta zerada e o comentário para a tentativa ler.
+      const deNovo = aceita(moverTarefa(banco, comNota().id, 'pronta', 9000));
+      expect(deNovo).toMatchObject({ coluna: 'pronta', prontaEm: 9000, desfecho, reprovacoes: 0, notaDaRevisao: 'Falta o teste.' });
+      expect(ultima(deNovo.id)).toEqual(['revisao', 'pronta', 'pessoa', null]);
+      expect(textoDaTentativa(deNovo)).toContain('Comentário do revisor:\nFalta o teste.');
+
+      const noBacklog = aceita(moverTarefa(banco, comNota().id, 'backlog', 9000));
+      expect(noBacklog).toMatchObject({ coluna: 'backlog', prontaEm: 2000, desfecho, reprovacoes: 0, notaDaRevisao: 'Falta o teste.' });
+      expect(ultima(noBacklog.id)).toEqual(['revisao', 'backlog', 'pessoa', null]);
+
+      const editada = comNota();
+      expect(aceita(editarTarefa(banco, editada.id, { descricao: 'Com o teste.' }))).toMatchObject({ coluna: 'revisao', desfecho, descricao: 'Com o teste.' });
+      // Ficar onde está não é movimento.
+      expect(moverTarefa(banco, editada.id, 'pronta', 9000).ok).toBe(true);
+
+      const arquivada = comNota();
+      expect(arquivarTarefa(banco, arquivada.id, 9500)).toMatchObject({ ok: true, mudou: true, tarefa: { coluna: 'revisao', desfecho, arquivadaEm: 9500 } });
+      expect(recusada(moverTarefa(banco, arquivada.id, 'concluida'))).toBe('movimento_invalido');
+      expect(recusada(editarTarefa(banco, arquivada.id, { titulo: 'X' }))).toBe('tarefa_arquivada');
+    },
+  );
+
+  it('todo movimento da pessoa zera a conta de reprovações', () => {
+    const tarefa = criar();
+    banco.prepare('UPDATE tarefas SET reprovacoes = 1 WHERE id = ?').run(tarefa.id);
+    expect(aceita(moverTarefa(banco, tarefa.id, 'pronta')).reprovacoes).toBe(0);
+    banco.prepare('UPDATE tarefas SET reprovacoes = 1 WHERE id = ?').run(tarefa.id);
+    expect(aceita(moverTarefa(banco, tarefa.id, 'backlog')).reprovacoes).toBe(0);
+    // O pedido que não move não mexe em nada.
+    banco.prepare('UPDATE tarefas SET reprovacoes = 1 WHERE id = ?').run(tarefa.id);
+    expect(aceita(moverTarefa(banco, tarefa.id, 'backlog')).reprovacoes).toBe(1);
+  });
+
+  it('na partida, a tarefa que esperava o juiz passa a esperar a pessoa, e as outras ficam como estavam', () => {
+    const esperando = emRevisao();
+    const outroAmbiente = criarAmbiente(banco, { nome: 'API' }).id;
+    const tambem = aceita(criarTarefa(banco, outroAmbiente, entrada(), 1000));
+    banco.prepare("UPDATE tarefas SET coluna = 'revisao', desfecho = 'completa', tentativas = 1 WHERE id = ?").run(tambem.id);
+    const comAPessoa = emRevisao(DESFECHOS.revisaoSemAcordo);
+    const concluida = criar();
+    porNaColuna(concluida.id, 'concluida');
+    banco.prepare("UPDATE tarefas SET desfecho = 'completa' WHERE id = ?").run(concluida.id);
+    const intocadas = () => [comAPessoa, concluida].map((tarefa) => obterTarefa(banco, tarefa.id));
+    const antes = intocadas();
+
+    expect(marcarRevisoesInterrompidas(banco, 9000)).toBe(2);
+    for (const tarefa of [esperando, tambem]) {
+      expect(obterTarefa(banco, tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao', atualizadaEm: 9000 });
+      expect(ultima(tarefa.id)).toEqual(['revisao', 'revisao', 'partida', NOTAS_SEM_DECISAO.partida]);
+    }
+    expect(obterTarefa(banco, esperando.id)?.sessaoMotor).toBe('conversa-da-tarefa');
+    expect(intocadas()).toEqual(antes);
+    // Outra partida não acha mais nada.
+    expect(marcarRevisoesInterrompidas(banco, 9999)).toBe(0);
+    expect(obterTarefa(banco, esperando.id)?.atualizadaEm).toBe(9000);
+    expect(banco.isTransaction).toBe(false);
+  });
+
+  it('o texto da tentativa depois de uma reprovação leva o comentário do revisor na frente do pedido, e o maior cabe numa mensagem', () => {
+    const texto = textoDaTentativa({ titulo: 'Trocar o rodapé', descricao: 'O novo está no ticket 12.', tentativas: 1, notaDaRevisao: ' Falta o teste. ' });
+    expect(texto).toBe(
+      `${AVISO_DE_NOVA_TENTATIVA}\n\n${AVISO_DE_REVISAO}\n\nComentário do revisor:\nFalta o teste.\n\nPedido da tarefa:\nTrocar o rodapé\n\nO novo está no ticket 12.`,
+    );
+    // O aviso diz de quem é o comentário: de um modelo, não de quem pediu a tarefa.
+    expect(AVISO_DE_REVISAO).toMatch(/modelo/);
+    expect(AVISO_DE_REVISAO).toMatch(/não uma ordem/);
+    // Sem nota, ou com ela vazia, o texto é o de sempre.
+    for (const notaDaRevisao of [null, undefined, '', '  \n']) {
+      expect(textoDaTentativa({ titulo: 'T', descricao: '', tentativas: 1, notaDaRevisao })).toBe(`${AVISO_DE_NOVA_TENTATIVA}\n\nT`);
+    }
+    const maior = textoDaTentativa({
+      titulo: 'x'.repeat(LIMITES.tituloTarefa),
+      descricao: 'y'.repeat(LIMITES.descricaoTarefa),
+      tentativas: 1,
+      notaDaRevisao: 'z'.repeat(LIMITES.notaDaPassagem),
+    });
+    expect(maior.length).toBeLessThanOrEqual(LIMITES.texto);
+  });
+
+  it('o que a revisão guarda para o servidor não sai pela API', () => {
+    const tarefa = emRevisao();
+    const reprovada = aplicarRevisao(banco, tarefa.id, veredito('reprovada', 'nota-só-do-servidor'))!;
+    const doContrato = tarefaParaContrato(reprovada);
+    expect(EsquemaTarefa.parse(doContrato)).toEqual(doContrato);
+    expect(Object.keys(doContrato)).not.toContain('reprovacoes');
+    expect(Object.keys(doContrato)).not.toContain('notaDaRevisao');
+    expect(JSON.stringify(doContrato)).not.toContain('nota-só-do-servidor');
   });
 });

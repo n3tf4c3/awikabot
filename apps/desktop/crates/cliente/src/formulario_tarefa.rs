@@ -175,7 +175,7 @@ pub fn validar_template(campos: &CamposTemplate) -> Result<TemplateEntrada, Erro
     if erros != ErrosTemplate::default() {
         return Err(erros);
     }
-    Ok(TemplateEntrada { nome: nome.to_owned(), instrucoes: Some(campos.instrucoes.clone()) })
+    Ok(TemplateEntrada { nome: nome.to_owned(), instrucoes: Some(campos.instrucoes.clone()), revisao: None })
 }
 
 /// O formulário preenchido com o template, para editar.
@@ -191,8 +191,10 @@ pub fn edicao_do_template(original: &Template, nova: &TemplateEntrada) -> Option
     let edicao = TemplateEdicao {
         nome: (nova.nome != original.nome).then(|| nova.nome.clone()),
         instrucoes: (instrucoes != original.instrucoes).then(|| instrucoes.to_owned()),
+        // A escolha da revisão ainda não tem campo no formulário: a edição não a toca.
+        revisao: None,
     };
-    (edicao != TemplateEdicao { nome: None, instrucoes: None }).then_some(edicao)
+    (edicao != TemplateEdicao { nome: None, instrucoes: None, revisao: None }).then_some(edicao)
 }
 
 #[cfg(test)]
@@ -275,19 +277,26 @@ mod testes {
     }
 
     fn template() -> Template {
-        Template { id: TEMPLATE.into(), nome: "Revisor".into(), instrucoes: "Leia com cuidado.".into(), criado_em: 1, atualizado_em: 2 }
+        Template {
+            id: TEMPLATE.into(),
+            nome: "Revisor".into(),
+            instrucoes: "Leia com cuidado.".into(),
+            revisao: "nenhuma".into(),
+            criado_em: 1,
+            atualizado_em: 2,
+        }
     }
 
     #[test]
     fn o_template_perde_os_espacos_do_nome_e_leva_as_instrucoes_como_foram_digitadas() {
         assert_eq!(
             validar_template(&campos_do_template_de("  Revisor \u{a0}\n", "  linha 1\n")),
-            Ok(TemplateEntrada { nome: "Revisor".into(), instrucoes: Some("  linha 1\n".into()) })
+            Ok(TemplateEntrada { nome: "Revisor".into(), instrucoes: Some("  linha 1\n".into()), revisao: None })
         );
         // Instruções vazias também vão: o servidor guarda o texto vazio.
         assert_eq!(
             validar_template(&campos_do_template_de("Revisor", "")),
-            Ok(TemplateEntrada { nome: "Revisor".into(), instrucoes: Some(String::new()) })
+            Ok(TemplateEntrada { nome: "Revisor".into(), instrucoes: Some(String::new()), revisao: None })
         );
     }
 
@@ -317,11 +326,11 @@ mod testes {
         assert_eq!(edicao_do_template(&original, &entrada("Revisor", "Leia com cuidado.")), None);
         assert_eq!(
             edicao_do_template(&original, &entrada("Revisor chefe", "Leia com cuidado.")),
-            Some(TemplateEdicao { nome: Some("Revisor chefe".into()), instrucoes: None })
+            Some(TemplateEdicao { nome: Some("Revisor chefe".into()), instrucoes: None, revisao: None })
         );
         assert_eq!(
             edicao_do_template(&original, &entrada("Revisor", "")),
-            Some(TemplateEdicao { nome: None, instrucoes: Some(String::new()) })
+            Some(TemplateEdicao { nome: None, instrucoes: Some(String::new()), revisao: None })
         );
         // Os espaços das pontas do nome não são mudança.
         assert_eq!(edicao_do_template(&original, &entrada("  Revisor ", "Leia com cuidado.")), None);

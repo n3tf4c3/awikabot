@@ -18,6 +18,9 @@ describe('lerEnv', () => {
       AWIKA_TURNOS_SIMULTANEOS: 4,
       AWIKA_GANCHO: 'opcao',
       AWIKA_AVISO_PUSH: 'expo',
+      AWIKA_JUIZ_MOTOR: 'claude-code',
+      AWIKA_JUIZ_MODELO: null,
+      AWIKA_JUIZ_ESFORCO: null,
     });
   });
 
@@ -81,6 +84,35 @@ describe('lerEnv', () => {
     },
   );
 
+  it('lê o motor, o modelo e o esforço do juiz, e trata o vazio como não informado', () => {
+    expect(lerEnv({ AWIKA_JUIZ_MOTOR: 'codex', AWIKA_JUIZ_MODELO: ' gpt-6.2-sol ', AWIKA_JUIZ_ESFORCO: 'high' })).toMatchObject({
+      AWIKA_JUIZ_MOTOR: 'codex',
+      AWIKA_JUIZ_MODELO: 'gpt-6.2-sol',
+      AWIKA_JUIZ_ESFORCO: 'high',
+    });
+    // O compose entrega a variável vazia quando ela não está no `.env`: vale o padrão do motor.
+    expect(lerEnv({ AWIKA_JUIZ_MODELO: '', AWIKA_JUIZ_ESFORCO: '  ' })).toMatchObject({ AWIKA_JUIZ_MODELO: null, AWIKA_JUIZ_ESFORCO: null });
+  });
+
+  it.each([
+    // Fora do catálogo, e no catálogo sem o papel de decisão.
+    [{ AWIKA_JUIZ_MOTOR: 'gemini-cli' }, ['AWIKA_JUIZ_MOTOR']],
+    [{ AWIKA_JUIZ_MOTOR: 'antigravity' }, ['AWIKA_JUIZ_MOTOR']],
+    [{ AWIKA_JUIZ_MOTOR: '' }, ['AWIKA_JUIZ_MOTOR']],
+    // Um esforço que o motor do juiz não tem.
+    [{ AWIKA_JUIZ_ESFORCO: 'altissimo' }, ['AWIKA_JUIZ_ESFORCO']],
+    // Um modelo que viraria opção de linha de comando.
+    [{ AWIKA_JUIZ_MODELO: '--dangerously-skip-permissions' }, ['AWIKA_JUIZ_MODELO']],
+    [{ AWIKA_JUIZ_MODELO: 'opus --x' }, ['AWIKA_JUIZ_MODELO']],
+  ])('recusa o juiz configurado como %j', (origem, campos) => {
+    try {
+      lerEnv(origem);
+      expect.unreachable('devia ter recusado');
+    } catch (erro) {
+      expect((erro as EnvInvalida).campos).toEqual(campos);
+    }
+  });
+
   it('diz o nome da variável recusada sem repetir o valor', () => {
     try {
       lerEnv({ AWIKA_PORTA: 'valor-secreto', NODE_ENV: 'outro-secreto' });
@@ -107,6 +139,9 @@ describe('ambienteDoMotor', () => {
       Path: 'C:\\Windows',
       AWIKA_DADOS: '/data',
       AWIKA_PORTA_GANCHO: '8791',
+      AWIKA_JUIZ_MOTOR: 'codex',
+      AWIKA_JUIZ_MODELO: 'gpt-6.2-sol',
+      AWIKA_JUIZ_ESFORCO: 'high',
       AWIKA_TURNO_TOKEN: 'de-outro-turno',
       EXPO_ACCESS_TOKEN: 'segredo-de-push',
       DATABASE_URL: 'segredo',

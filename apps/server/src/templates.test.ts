@@ -29,6 +29,8 @@ describe('templates de fábrica', () => {
       expect(EsquemaTemplate.safeParse(template).success).toBe(true);
       expect(template.instrucoes.length).toBeLessThanOrEqual(LIMITES.instrucoes);
       expect(template.criadoEm).toBe(template.atualizadoEm);
+      // Nenhum de fábrica pede revisão: quem a quer liga no template.
+      expect(template.revisao).toBe('nenhuma');
     }
     banco.close();
   });
@@ -58,7 +60,7 @@ describe('templates de fábrica', () => {
 describe('templates da pessoa', () => {
   it('cria, edita só o que a edição traz e apaga', () => {
     const banco = abrirBanco(':memory:');
-    const criado = criarTemplate(banco, { nome: 'Testador', instrucoes: 'Escreva o teste antes.' }, 5_000_000_000_000);
+    const criado = criarTemplate(banco, { nome: 'Testador', instrucoes: 'Escreva o teste antes.', revisao: 'nenhuma' }, 5_000_000_000_000);
     expect(EsquemaTemplate.parse(criado)).toEqual(obterTemplate(banco, criado.id));
     // O mais novo vai para o fim da lista.
     expect(listarTemplates(banco).at(-1)?.id).toBe(criado.id);
@@ -74,13 +76,28 @@ describe('templates da pessoa', () => {
     banco.close();
   });
 
+  it('guarda quem revisa a entrega, e a edição só troca a revisão quando a traz', () => {
+    const banco = abrirBanco(':memory:');
+    const criado = criarTemplate(banco, { nome: 'Com revisão', instrucoes: 'Entregue o resumo.', revisao: 'juiz' }, 5_000_000_000_000);
+    expect(criado.revisao).toBe('juiz');
+    expect(EsquemaTemplate.parse(criado)).toEqual(obterTemplate(banco, criado.id));
+    expect(listarTemplates(banco).map((template) => template.revisao)).toEqual(['nenhuma', 'nenhuma', 'nenhuma', 'juiz']);
+
+    // Mudar o nome não desliga a revisão.
+    expect(editarTemplate(banco, criado.id, { nome: 'Outro nome' })).toMatchObject({ nome: 'Outro nome', instrucoes: 'Entregue o resumo.', revisao: 'juiz' });
+    expect(editarTemplate(banco, criado.id, { revisao: 'nenhuma' })).toMatchObject({ nome: 'Outro nome', instrucoes: 'Entregue o resumo.', revisao: 'nenhuma' });
+    expect(editarTemplate(banco, 'tplprogramador01', { revisao: 'juiz' })).toMatchObject({ nome: 'Programador', revisao: 'juiz' });
+    expect(obterTemplate(banco, 'tplrevisor000001')?.revisao).toBe('nenhuma');
+    banco.close();
+  });
+
   it('o servidor guarda até LIMITES.templates templates, com os de fábrica na conta, e apagar um abre a vaga', () => {
     const banco = abrirBanco(':memory:');
     expect(limiteDeTemplatesAtingido(banco)).toBe(false);
     const inserir = banco.prepare("INSERT INTO templates (id, nome, instrucoes, criado_em, atualizado_em) VALUES (?, 'T', '', 1, 1)");
     for (let i = listarTemplates(banco).length; i < LIMITES.templates - 1; i += 1) inserir.run(`cheio${String(i).padStart(11, '0')}`);
     expect(limiteDeTemplatesAtingido(banco)).toBe(false);
-    const ultimo = criarTemplate(banco, { nome: 'O último que cabe', instrucoes: '' });
+    const ultimo = criarTemplate(banco, { nome: 'O último que cabe', instrucoes: '', revisao: 'nenhuma' });
     expect(listarTemplates(banco)).toHaveLength(LIMITES.templates);
     expect(limiteDeTemplatesAtingido(banco)).toBe(true);
     expect(apagarTemplate(banco, ultimo.id)).toBe(true);

@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { EsquemaTemplate } from '@awikabot/core';
 import path from 'node:path';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,7 +10,8 @@ import { abrirBanco, emTransacao, EsquemaIncompleto, EsquemaMaisNovo, VERSAO_DO_
 import { criarBot } from './bots';
 import { inserirMensagem, listarMensagens, listarMensagensDaTarefa } from './conversa';
 import { Barramento } from './eventos';
-import { criarTarefa, proximasProntas } from './tarefas';
+import { criarTarefa, listarPassagens, obterTarefa, proximasProntas, tarefaPedeRevisao } from './tarefas';
+import { editarTemplate, listarTemplates } from './templates';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-banco-'));
 afterAll(() => {
@@ -120,7 +122,9 @@ describe('banco de antes da esteira', () => {
       expect((banco.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(VERSAO_DO_ESQUEMA);
       // Cada linha de antes continua igual, e as mensagens e os pedidos ganham a tarefa, vazia: são da conversa do bot.
       const daConversa = (linha: Record<string, unknown>): Record<string, unknown> => ({ ...linha, tarefa_id: null });
-      expect(linhas(banco)).toEqual([bots, mensagens!.map(daConversa), aprovacoes!.map(daConversa), templates]);
+      // Os templates ganham depois a escolha da revisão, que para os de antes é nenhuma.
+      const semRevisao = (linha: Record<string, unknown>): Record<string, unknown> => ({ ...linha, revisao: 'nenhuma' });
+      expect(linhas(banco)).toEqual([bots, mensagens!.map(daConversa), aprovacoes!.map(daConversa), templates!.map(semRevisao)]);
       expect(listarMensagens(banco, 'botdaversao00007', null, 10).mensagens.map((m) => [m.id, m.tarefaId])).toEqual([
         ['mensagem00000001', null],
         ['mensagem00000002', null],
@@ -366,6 +370,116 @@ describe('emTransacao', () => {
       expect(contar()).toBe(1);
     } finally {
       banco.close();
+    }
+  });
+});
+
+describe('banco de antes da revisão', () => {
+  it('ganha as colunas da revisão ao abrir, sem recriar tabela e sem perder templates, tarefas nem passagens', () => {
+    const arquivo = path.join(pasta, 'sem-revisao.db');
+    const VERSAO_SEM_A_REVISAO = 10;
+    const antigo = abrirBanco(arquivo, VERSAO_SEM_A_REVISAO);
+    const colunas = (banco: ReturnType<typeof abrirBanco>, tabela: string): string[] =>
+      (banco.prepare(`PRAGMA table_info(${tabela})`).all() as { name: string }[]).map((coluna) => coluna.name);
+    /** Onde cada tabela e cada índice mora no arquivo. Uma tabela recriada ganharia outra página, e os índices dela também. */
+    const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
+      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('templates', 'tarefas', 'tarefa_passagens') ORDER BY name").all();
+    expect(colunas(antigo, 'templates')).not.toContain('revisao');
+    expect(colunas(antigo, 'tarefas')).not.toContain('reprovacoes');
+    expect(colunas(antigo, 'tarefas')).not.toContain('nota_da_revisao');
+    expect(colunas(antigo, 'tarefa_passagens')).not.toContain('nota');
+
+    // Como aquela versão gravava: um template da pessoa, um de fábrica editado, e tarefas em várias colunas.
+    antigo.exec(`
+      INSERT INTO bots (id, nome, instrucoes, modelo, sessao_motor, motor, esforco, acesso, criado_em, atualizado_em)
+        VALUES ('botdaversao00010', 'Scout', '', NULL, NULL, 'claude-code', NULL, NULL, 1, 2);
+      INSERT INTO templates (id, nome, instrucoes, criado_em, atualizado_em) VALUES ('tpldapessoa00001', 'Testador', 'Teste antes.', 3, 4);
+      UPDATE templates SET nome = 'Revisor da casa' WHERE id = 'tplrevisor000001';
+      INSERT INTO ambientes (id, nome, criado_em, atualizado_em) VALUES ('ambiente00000010', 'Site', 5, 5);
+      INSERT INTO tarefas (id, ambiente_id, bot_id, template_id, titulo, descricao, prioridade, coluna, desfecho, tentativas, sessao_motor, pronta_em, arquivada_em, criada_em, atualizada_em) VALUES
+        ('tarefa0000000001', 'ambiente00000010', 'botdaversao00010', 'tpldapessoa00001', 'No Backlog', 'Descrição', 1, 'backlog', NULL, 0, NULL, NULL, NULL, 10, 10),
+        ('tarefa0000000002', 'ambiente00000010', 'botdaversao00010', 'tplrevisor000001', 'Concluída', '', 2, 'concluida', 'completa', 1, 'conversa-antiga', 11, NULL, 10, 20),
+        ('tarefa0000000003', 'ambiente00000010', 'botdaversao00010', NULL, 'Falhou e foi arquivada', '', 0, 'falhou', 'parada', 2, NULL, 12, 30, 10, 30),
+        ('tarefa0000000004', 'ambiente00000010', 'botdaversao00010', NULL, 'Na fila', '', 3, 'pronta', NULL, 0, NULL, 13, NULL, 10, 13);
+      INSERT INTO mensagens (id, bot_id, seq, papel, texto, estado, criada_em, tarefa_id)
+        VALUES ('mensagem00000010', 'botdaversao00010', 1, 'bot', 'feito', 'completa', 15, 'tarefa0000000002');
+      INSERT INTO tarefa_passagens (id, tarefa_id, seq, de, para, causa, mensagem_id, criada_em) VALUES
+        ('passagem00000001', 'tarefa0000000002', 1, NULL, 'backlog', 'criada', NULL, 10),
+        ('passagem00000002', 'tarefa0000000002', 2, 'backlog', 'pronta', 'pessoa', NULL, 11),
+        ('passagem00000003', 'tarefa0000000002', 3, 'pronta', 'rodando', 'fila', 'mensagem00000010', 12),
+        ('passagem00000004', 'tarefa0000000002', 4, 'rodando', 'concluida', 'turno_completo', 'mensagem00000010', 20);
+    `);
+    const TABELAS = ['bots', 'templates', 'ambientes', 'tarefas', 'mensagens', 'tarefa_passagens'] as const;
+    const linhas = (banco: ReturnType<typeof abrirBanco>): Record<string, unknown>[][] =>
+      TABELAS.map((tabela) => banco.prepare(`SELECT * FROM ${tabela} ORDER BY id`).all() as Record<string, unknown>[]);
+    const [bots, templates, ambientes, tarefas, mensagens, passagens] = linhas(antigo);
+    expect([templates!.length, tarefas!.length, passagens!.length]).toEqual([4, 4, 4]);
+    const raizesAntes = raizes(antigo);
+    expect(raizesAntes.length).toBeGreaterThan(6);
+    antigo.close();
+
+    const banco = abrirBanco(arquivo);
+    try {
+      expect(VERSAO_DO_ESQUEMA).toBeGreaterThan(VERSAO_SEM_A_REVISAO);
+      expect((banco.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(VERSAO_DO_ESQUEMA);
+      // Cada linha de antes continua igual, com as colunas novas no valor de quem nunca passou por revisão.
+      expect(linhas(banco)).toEqual([
+        bots,
+        templates!.map((linha) => ({ ...linha, revisao: 'nenhuma' })),
+        ambientes,
+        tarefas!.map((linha) => ({ ...linha, reprovacoes: 0, nota_da_revisao: null })),
+        mensagens,
+        passagens!.map((linha) => ({ ...linha, nota: null })),
+      ]);
+      // As tabelas não foram recriadas: cada uma, e cada índice dela, continua na mesma página do arquivo.
+      expect(raizes(banco)).toEqual(raizesAntes);
+      expect(colunas(banco, 'templates').at(-1)).toBe('revisao');
+      expect(colunas(banco, 'tarefas').slice(-2)).toEqual(['reprovacoes', 'nota_da_revisao']);
+      expect(colunas(banco, 'tarefa_passagens').at(-1)).toBe('nota');
+
+      // O que o servidor lê do banco migrado está no contrato de agora.
+      expect(listarTemplates(banco).map((template) => [template.id, template.nome, template.revisao])).toEqual([
+        ['tpldapessoa00001', 'Testador', 'nenhuma'],
+        ['tplprogramador01', 'Programador', 'nenhuma'],
+        ['tplrevisor000001', 'Revisor da casa', 'nenhuma'],
+        ['tplpesquisador01', 'Pesquisador', 'nenhuma'],
+      ]);
+      for (const template of listarTemplates(banco)) expect(EsquemaTemplate.parse(template)).toEqual(template);
+      expect(obterTarefa(banco, 'tarefa0000000002')).toMatchObject({ coluna: 'concluida', sessaoMotor: 'conversa-antiga', reprovacoes: 0, notaDaRevisao: null });
+      expect(listarPassagens(banco, 'tarefa0000000002').map((passagem) => [passagem.seq, passagem.causa, passagem.nota])).toEqual([
+        [1, 'criada', null],
+        [2, 'pessoa', null],
+        [3, 'fila', null],
+        [4, 'turno_completo', null],
+      ]);
+      expect(proximasProntas(banco).map((tarefa) => tarefa.id)).toEqual(['tarefa0000000004']);
+
+      // Nenhuma tarefa de antes passa a pedir revisão sozinha; o template de antes aceita a escolha nova.
+      for (const { id } of tarefas as { id: string }[]) expect(tarefaPedeRevisao(banco, id), id).toBe(false);
+      expect(editarTemplate(banco, 'tpldapessoa00001', { revisao: 'juiz' })).toMatchObject({ nome: 'Testador', instrucoes: 'Teste antes.', revisao: 'juiz' });
+      expect(tarefaPedeRevisao(banco, 'tarefa0000000001')).toBe(true);
+      // As travas das tabelas continuam valendo neste arquivo.
+      expect(() => banco.prepare("UPDATE tarefas SET coluna = 'arquivada' WHERE id = 'tarefa0000000001'").run()).toThrow(/CHECK constraint failed/);
+      expect(() => banco.prepare("UPDATE tarefas SET pronta_em = NULL WHERE id = 'tarefa0000000004'").run()).toThrow(/CHECK constraint failed/);
+      expect(() => banco.prepare("UPDATE tarefa_passagens SET seq = 1 WHERE id = 'passagem00000002'").run()).toThrow(/UNIQUE constraint failed/);
+      expect(() =>
+        banco
+          .prepare(
+            "INSERT INTO tarefa_passagens (id, tarefa_id, seq, de, para, causa, nota, criada_em) VALUES ('passagem00000009', 'tarefaquenaoha01', 1, 'revisao', 'revisao', 'partida', 'nota', 1)",
+          )
+          .run(),
+      ).toThrow(/FOREIGN KEY constraint failed/);
+    } finally {
+      banco.close();
+    }
+
+    // Abrir de novo não migra de novo: a escolha gravada fica.
+    const deNovo = abrirBanco(arquivo);
+    try {
+      expect(deNovo.prepare("SELECT revisao FROM templates WHERE id = 'tpldapessoa00001'").get()).toEqual({ revisao: 'juiz' });
+      expect(deNovo.prepare('SELECT COUNT(*) AS total FROM tarefa_passagens').get()).toEqual({ total: 4 });
+    } finally {
+      deNovo.close();
     }
   });
 });

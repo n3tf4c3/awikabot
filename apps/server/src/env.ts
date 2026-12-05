@@ -1,6 +1,13 @@
 import path from 'node:path';
+import { EsquemaBotEntrada, MOTOR_PADRAO } from '@awikabot/core';
 import { z } from 'zod';
-import { motorDoCatalogo } from './catalogo';
+import { esforcoValido, motorDoCatalogo } from './catalogo';
+
+/** Um valor opcional do ambiente: vazio, ou só com espaços, é o mesmo que não informado. */
+const opcional = z
+  .string()
+  .default('')
+  .transform((valor) => (valor.trim() === '' ? null : valor.trim()));
 
 function avisoPushValido(valor: string): boolean {
   if (valor === 'expo' || valor === 'desligado') return true;
@@ -54,12 +61,30 @@ const EsquemaEnv = z
      * serviço de mentira, como o do `pnpm verificar`: só `https://`, ou `http://` em loopback.
      */
     AWIKA_AVISO_PUSH: z.string().default('expo').refine(avisoPushValido),
+    /**
+     * O juiz que revisa a entrega das tarefas: o motor em que o turno dele roda, o modelo e o
+     * esforço. O motor tem de ter o papel de decisão no catálogo. Sem modelo ou sem esforço, vale o
+     * padrão do motor. O acesso é o escolhido para o motor, como no comando `julgar`.
+     */
+    AWIKA_JUIZ_MOTOR: z.string().min(1).default(MOTOR_PADRAO),
+    AWIKA_JUIZ_MODELO: opcional.pipe(EsquemaBotEntrada.shape.modelo.unwrap()),
+    AWIKA_JUIZ_ESFORCO: opcional,
   })
   // O motor simulado só existe para teste; em produção ele derruba a partida.
   .refine((env) => !(env.NODE_ENV === 'production' && env.AWIKA_MOTOR === 'simulado'), { path: ['AWIKA_MOTOR'] })
   .refine((env) => env.AWIKA_PORTA !== env.AWIKA_PORTA_GANCHO, { path: ['AWIKA_PORTA_GANCHO'] })
   // Só um motor que o catálogo conhece pode estar em prova.
-  .refine((env) => env.AWIKA_MOTORES_EM_PROVA.every((motor) => motorDoCatalogo(motor) !== null), { path: ['AWIKA_MOTORES_EM_PROVA'] });
+  .refine((env) => env.AWIKA_MOTORES_EM_PROVA.every((motor) => motorDoCatalogo(motor) !== null), { path: ['AWIKA_MOTORES_EM_PROVA'] })
+  // O juiz só roda num motor que o catálogo dá por capaz de decidir, e num esforço que esse motor tem.
+  .refine((env) => motorDoCatalogo(env.AWIKA_JUIZ_MOTOR)?.papeis.includes('decisao') === true, { path: ['AWIKA_JUIZ_MOTOR'] })
+  .refine(
+    (env) => {
+      const motor = motorDoCatalogo(env.AWIKA_JUIZ_MOTOR);
+      // Com o motor recusado, o erro é dele: o esforço não tem contra o que ser conferido.
+      return motor === null || esforcoValido(motor, env.AWIKA_JUIZ_ESFORCO);
+    },
+    { path: ['AWIKA_JUIZ_ESFORCO'] },
+  );
 
 export type Env = z.infer<typeof EsquemaEnv>;
 

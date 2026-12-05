@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { GestorDeAprovacoes } from './aprovacoes';
 import { EsquemaPergunta, esquemaDaResposta, subirEscada, type Decisor, type PerguntaEntrada } from './decisao';
 import { criarAppDoGancho, Ganchos } from './gancho';
@@ -18,6 +18,7 @@ import type { Motor, PedidoMotor } from './motor';
 import { criarMotorClaudeCode } from './motor-claude-code';
 import { criarMotorCodex, ORIENTACAO_DO_AMBIENTE } from './motor-codex';
 import { criarMotorSimulado } from './motor-simulado';
+import { perguntaDaRevisao } from './revisao';
 
 const CLAUDE = fileURLToPath(new URL('./claude-de-mentira.ts', import.meta.url));
 const CODEX = fileURLToPath(new URL('./codex-de-mentira.ts', import.meta.url));
@@ -287,5 +288,45 @@ describe('o juiz e o motor', () => {
     expect(await subirEscada([juiz], { tipo: 'nota', enunciado: 'Nota?', minimo: 2, maximo: 4 })).toMatchObject({ quem: 'decisor', decisao: { resposta: 2 } });
     const semGancho = criarJuiz({ motor: criarMotorSimulado({ atrasoMs: 1 }), motorId: 'claude-code', modelo: null, esforco: null, pasta, gancho: null });
     expect(await subirEscada([semGancho], ESCOLHA)).toMatchObject({ quem: 'pessoa', tentativas: [{ razao: 'ilegivel' }] });
+  });
+
+  it('com o motor simulado, a marca "!juiz" no que o juiz lê escolhe a resposta da revisão, e a que o esquema não tem sobe à pessoa', async () => {
+    const juiz = criarJuiz({ motor: criarMotorSimulado({ atrasoMs: 1 }), motorId: 'claude-code', modelo: null, esforco: null, pasta, gancho: { ganchos, comando: 'x', porta } });
+    const revisao = (descricao: string): PerguntaEntrada => {
+      const pergunta = perguntaDaRevisao({ titulo: 'Resumo', descricao, template: null, entrega: 'feito' });
+      if (pergunta === null) throw new Error('a pergunta devia caber');
+      return pergunta;
+    };
+    expect(await subirEscada([juiz], revisao('Resuma o texto.'))).toMatchObject({ quem: 'decisor', decisao: { resposta: 'aprovada' } });
+    expect(await subirEscada([juiz], revisao('Resuma o texto. !juiz reprovada'))).toMatchObject({
+      quem: 'decisor',
+      decisao: { resposta: 'reprovada', motivo: 'resposta do motor simulado' },
+    });
+    expect(await subirEscada([juiz], revisao('Resuma o texto. !juiz aprovada'))).toMatchObject({ quem: 'decisor', decisao: { resposta: 'aprovada' } });
+    expect(await subirEscada([juiz], revisao('Resuma o texto. !juiz invalida'))).toMatchObject({ quem: 'pessoa', tentativas: [{ razao: 'fora_do_esquema' }] });
+    // Uma marca que não é resposta da pergunta nem o pedido de resposta inválida não muda nada.
+    expect(await subirEscada([juiz], revisao('Resuma o texto. !juiz talvez'))).toMatchObject({ quem: 'decisor', decisao: { resposta: 'aprovada' } });
+    expect(await subirEscada([juiz], { tipo: 'nota', enunciado: 'Nota?', contexto: '!juiz 3', minimo: 2, maximo: 4 })).toMatchObject({ quem: 'decisor', decisao: { resposta: 3 } });
+    expect(await subirEscada([juiz], { tipo: 'nota', enunciado: 'Nota?', contexto: '!juiz invalida', minimo: 2, maximo: 4 })).toMatchObject({
+      quem: 'pessoa',
+      tentativas: [{ razao: 'fora_do_esquema' }],
+    });
+  });
+
+  it('com o motor simulado, "!juiz demora" deixa o turno sem resposta: a pergunta vence o prazo e sobe à pessoa, e o turno parado não deixa token', async () => {
+    let tokenDoTurno = '';
+    const simulado = criarMotorSimulado({ atrasoMs: 1 });
+    const motor: Motor = (pedido) => {
+      tokenDoTurno = pedido.gancho?.token ?? '';
+      return simulado(pedido);
+    };
+    const juiz = criarJuiz({ motor, motorId: 'claude-code', modelo: null, esforco: null, pasta, gancho: { ganchos, comando: 'x', porta }, prazoMs: 80 });
+    const inicio = Date.now();
+    const pergunta = perguntaDaRevisao({ titulo: 'Resumo', descricao: 'Resuma o texto. !juiz demora', template: null, entrega: 'feito' });
+    expect(await subirEscada([juiz], pergunta!)).toMatchObject({ quem: 'pessoa', tentativas: [{ razao: 'atrasada' }] });
+    expect(Date.now() - inicio).toBeGreaterThanOrEqual(70);
+    // O prazo vencido manda o turno parar, e o turno que para devolve o token do gancho.
+    await vi.waitFor(() => expect(ganchos.obter(tokenDoTurno)).toBeUndefined());
+    expect(tokenDoTurno).not.toBe('');
   });
 });

@@ -2622,6 +2622,7 @@ fn a_resposta_de_uma_abertura_velha_e_descartada_e_o_aviso_de_eventos_perdidos_r
         para,
         causa: causa.into(),
         mensagem_id: None,
+        nota: None,
         criada_em: seq,
     };
     let duas = || ListaPassagens {
@@ -2900,7 +2901,7 @@ fn a_tela_de_templates_cria_edita_so_o_que_mudou_e_apaga_no_servidor(cx: &mut Te
 
     // Só o nome muda: as instruções que outro aparelho trocou no meio não são desfeitas.
     clicar(&mut cx, "template-3");
-    let edicao = TemplateEdicao { nome: None, instrucoes: Some("Instruções de outro aparelho.".into()) };
+    let edicao = TemplateEdicao { nome: None, instrucoes: Some("Instruções de outro aparelho.".into()), revisao: None };
     Api::new().editar_template(&credencial, &criado.id, &edicao).expect("edição de outro aparelho");
     esperar(&mut cx, &janela, "as instruções de outro aparelho", |janela| {
         templates_no_app(janela).get(DE_FABRICA).is_some_and(|(_, instrucoes)| instrucoes == "Instruções de outro aparelho.")
@@ -2940,8 +2941,11 @@ fn a_tela_de_templates_cria_edita_so_o_que_mudou_e_apaga_no_servidor(cx: &mut Te
 fn apagar_um_template_em_uso_vira_frase_o_formulario_fica_e_o_template_ainda_se_edita(cx: &mut TestAppContext) {
     let (_servidor, guardada, bot, ambiente, janela, mut cx) = abrir_com_quadro(cx);
     let credencial = guardada.credencial();
-    let template: Template =
-        enviar_direto(&credencial, "/v1/templates", &TemplateEntrada { nome: "Escritor".into(), instrucoes: Some("Escreva.".into()) });
+    let template: Template = enviar_direto(
+        &credencial,
+        "/v1/templates",
+        &TemplateEntrada { nome: "Escritor".into(), instrucoes: Some("Escreva.".into()), revisao: None },
+    );
     esperar(&mut cx, &janela, "o template novo", |janela| templates_no_app(janela).len() == DE_FABRICA + 1);
     let entrada = TarefaEntrada {
         bot_id: bot.id.clone(),
@@ -2987,15 +2991,17 @@ fn template_de_outro_aparelho_aparece_muda_e_some_na_lista_aberta_e_o_apagado_fe
     assert!(!na_tela(&mut cx, "template-3"));
 
     // Um template criado por outro aparelho entra na lista aberta, e a mudança de nome também.
-    let primeiro: Template = enviar_direto(&credencial, "/v1/templates", &TemplateEntrada { nome: "Escritor".into(), instrucoes: None });
+    let primeiro: Template =
+        enviar_direto(&credencial, "/v1/templates", &TemplateEntrada { nome: "Escritor".into(), instrucoes: None, revisao: None });
     esperar(&mut cx, &janela, "o template de outro aparelho", |janela| templates_no_app(janela).len() == DE_FABRICA + 1);
     assert!(na_tela(&mut cx, "template-3") && !na_tela(&mut cx, "template-4"));
-    let edicao = TemplateEdicao { nome: Some("Redator".into()), instrucoes: None };
+    let edicao = TemplateEdicao { nome: Some("Redator".into()), instrucoes: None, revisao: None };
     Api::new().editar_template(&credencial, &primeiro.id, &edicao).expect("edição de outro aparelho");
     esperar(&mut cx, &janela, "o nome novo na lista", |janela| {
         templates_no_app(janela).get(DE_FABRICA).is_some_and(|(nome, _)| nome == "Redator")
     });
-    let segundo: Template = enviar_direto(&credencial, "/v1/templates", &TemplateEntrada { nome: "Tradutor".into(), instrucoes: None });
+    let segundo: Template =
+        enviar_direto(&credencial, "/v1/templates", &TemplateEntrada { nome: "Tradutor".into(), instrucoes: None, revisao: None });
     esperar(&mut cx, &janela, "o segundo template", |janela| templates_no_app(janela).len() == DE_FABRICA + 2);
     assert!(na_tela(&mut cx, "template-4"));
 
@@ -3408,7 +3414,7 @@ fn com_a_tela_de_templates_sobre_a_tarefa_aberta_o_cartao_perde_os_botoes_e_volt
 const TEMPLATE_NOVO: &str = r#"{"id":"templatetemplat9","nome":"Novo","instrucoes":"","criadoEm":1,"atualizadoEm":1}"#;
 
 fn template_de_mentira(id: &str, nome: &str) -> Template {
-    Template { id: id.into(), nome: nome.into(), instrucoes: String::new(), criado_em: 1, atualizado_em: 1 }
+    Template { id: id.into(), nome: nome.into(), instrucoes: String::new(), revisao: "nenhuma".into(), criado_em: 1, atualizado_em: 1 }
 }
 
 /// A abertura do formulário de template que está na tela.
@@ -3504,6 +3510,7 @@ fn a_resposta_de_um_pedido_que_o_fluxo_ja_passou_na_frente_nao_desfaz_o_que_o_fl
         id: TEMPLATE_DE_MENTIRA.into(),
         nome: "Do outro aparelho".into(),
         instrucoes: "Revise.".into(),
+        revisao: "nenhuma".into(),
         criado_em: 1,
         atualizado_em: 3,
     };

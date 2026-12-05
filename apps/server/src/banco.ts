@@ -176,6 +176,17 @@ const MIGRACOES: string[] = [
   ALTER TABLE aprovacoes ADD COLUMN tarefa_id TEXT REFERENCES tarefas (id);
   CREATE INDEX mensagens_por_tarefa ON mensagens (tarefa_id, seq) WHERE tarefa_id IS NOT NULL;
   `,
+  // A revisão da entrega de uma tarefa. O template diz se pede revisão: o de antes, e os três de
+  // fábrica, não pedem. A coluna não tem `CHECK`: quem confere o valor é o esquema do contrato, e um
+  // valor novo (um bot revisor) não pede recriar a tabela. A tarefa guarda quantas vezes seguidas o
+  // juiz a reprovou e o que a última reprovação apontou, para a tentativa seguinte ler; os dois são
+  // do servidor e não saem pela API. A passagem guarda o que a revisão disse.
+  `
+  ALTER TABLE templates ADD COLUMN revisao TEXT NOT NULL DEFAULT 'nenhuma';
+  ALTER TABLE tarefas ADD COLUMN reprovacoes INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE tarefas ADD COLUMN nota_da_revisao TEXT;
+  ALTER TABLE tarefa_passagens ADD COLUMN nota TEXT;
+  `,
 ];
 
 /** A versão do esquema que este servidor grava: o `user_version` depois de todas as migrações. */

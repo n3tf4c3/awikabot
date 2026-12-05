@@ -1813,8 +1813,9 @@ fn templates_criados_editados_e_apagados_pelo_cliente() {
     assert_eq!(api.listar_templates(credencial).expect("templates").templates.last(), Some(&revisor));
 
     // Instruções vazias valem: o servidor guarda o texto vazio.
-    let sem_instrucoes =
-        api.criar_template(credencial, &TemplateEntrada { nome: "Vazio".into(), instrucoes: None }).expect("criar sem instruções");
+    let sem_instrucoes = api
+        .criar_template(credencial, &TemplateEntrada { nome: "Vazio".into(), instrucoes: None, revisao: None })
+        .expect("criar sem instruções");
     assert_eq!(sem_instrucoes.instrucoes, "");
     mesa.receber_ate(
         &aparelho,
@@ -1825,7 +1826,7 @@ fn templates_criados_editados_e_apagados_pelo_cliente() {
     // Editar manda só o que mudou, e o servidor guarda o resto como estava.
     let nova = validar_template(&CamposTemplate { nome: "Revisor".into(), ..campos_do_template(&revisor) }).expect("válido");
     let edicao = edicao_do_template(&revisor, &nova).expect("o nome mudou");
-    assert_eq!(edicao, TemplateEdicao { nome: Some("Revisor".into()), instrucoes: None });
+    assert_eq!(edicao, TemplateEdicao { nome: Some("Revisor".into()), instrucoes: None, revisao: None });
     let no_pedido = mesa.quadro.revisao_do_template(&revisor.id);
     let editado = api.editar_template(credencial, &revisor.id, &edicao).expect("editar");
     assert_eq!(
@@ -1843,23 +1844,23 @@ fn templates_criados_editados_e_apagados_pelo_cliente() {
     assert_eq!(edicao_do_template(&editado, &nova), None, "sem mudança, o formulário não faz pedido");
 
     // As recusas.
-    let outro_nome = TemplateEdicao { nome: Some("Outro".into()), instrucoes: None };
+    let outro_nome = TemplateEdicao { nome: Some("Outro".into()), instrucoes: None, revisao: None };
     assert_eq!(
-        api.criar_template(credencial, &TemplateEntrada { nome: "   ".into(), instrucoes: None }),
+        api.criar_template(credencial, &TemplateEntrada { nome: "   ".into(), instrucoes: None, revisao: None }),
         Err(recusa(400, "dados_invalidos"))
     );
     let nome_longo = "a".repeat(limites::NOME_TEMPLATE + 1);
     assert_eq!(
-        api.criar_template(credencial, &TemplateEntrada { nome: nome_longo.clone(), instrucoes: None }),
+        api.criar_template(credencial, &TemplateEntrada { nome: nome_longo.clone(), instrucoes: None, revisao: None }),
         Err(recusa(400, "dados_invalidos"))
     );
     let instrucoes_longas = "i".repeat(limites::INSTRUCOES + 1);
     assert_eq!(
-        api.editar_template(credencial, &revisor.id, &TemplateEdicao { nome: None, instrucoes: Some(instrucoes_longas) }),
+        api.editar_template(credencial, &revisor.id, &TemplateEdicao { nome: None, instrucoes: Some(instrucoes_longas), revisao: None }),
         Err(recusa(400, "dados_invalidos"))
     );
     assert_eq!(
-        api.editar_template(credencial, &revisor.id, &TemplateEdicao { nome: Some(nome_longo), instrucoes: None }),
+        api.editar_template(credencial, &revisor.id, &TemplateEdicao { nome: Some(nome_longo), instrucoes: None, revisao: None }),
         Err(recusa(400, "dados_invalidos"))
     );
     assert_eq!(api.editar_template(credencial, ID_QUE_NAO_EXISTE, &outro_nome), Err(recusa(404, "nao_encontrado")));

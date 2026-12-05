@@ -557,7 +557,7 @@ mod testes {
         // Recusado antes de sair: ninguém ouve no endereço.
         let credencial = Credencial { servidor: "http://127.0.0.1:9".into(), token: "t".repeat(43) };
         let api = Api::com_prazo(Duration::from_millis(1));
-        let edicao = TemplateEdicao { nome: Some("n".into()), instrucoes: None };
+        let edicao = TemplateEdicao { nome: Some("n".into()), instrucoes: None, revisao: None };
         for ruim in ["", "abc", "../dispositivo", "abcdefgh1234567?", "ABCDEFGH12345678"] {
             assert_eq!(api.editar_template(&credencial, ruim, &edicao).err(), Some(ErroApi::IdInvalido), "editar {ruim}");
             assert_eq!(api.apagar_template(&credencial, ruim).err(), Some(ErroApi::IdInvalido), "apagar {ruim}");
