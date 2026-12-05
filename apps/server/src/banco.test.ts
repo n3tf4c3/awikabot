@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { EsquemaTemplate } from '@awikabot/core';
+import { EsquemaTarefa, EsquemaTemplate, GASTO_ZERADO } from '@awikabot/core';
 import path from 'node:path';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,7 +10,18 @@ import { abrirBanco, emTransacao, EsquemaIncompleto, EsquemaMaisNovo, VERSAO_DO_
 import { criarBot } from './bots';
 import { inserirMensagem, listarMensagens, listarMensagensDaTarefa } from './conversa';
 import { Barramento } from './eventos';
-import { criarTarefa, listarPassagens, obterTarefa, proximasProntas, tarefaPedeRevisao } from './tarefas';
+import {
+  aplicarRevisao,
+  criarTarefa,
+  fecharTentativa,
+  fimDaTentativa,
+  listarPassagens,
+  listarTarefas,
+  obterTarefa,
+  proximasProntas,
+  tarefaParaContrato,
+  tarefaPedeRevisao,
+} from './tarefas';
 import { editarTemplate, listarTemplates } from './templates';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-banco-'));
@@ -427,14 +438,15 @@ describe('banco de antes da revisão', () => {
         bots,
         templates!.map((linha) => ({ ...linha, revisao: 'nenhuma' })),
         ambientes,
-        tarefas!.map((linha) => ({ ...linha, reprovacoes: 0, nota_da_revisao: null })),
+        // As colunas do gasto vieram depois, com a migração seguinte.
+        tarefas!.map((linha) => ({ ...linha, reprovacoes: 0, nota_da_revisao: null, duracao_ms: 0, custo_usd: null, tokens_entrada: null, tokens_saida: null })),
         mensagens,
         passagens!.map((linha) => ({ ...linha, nota: null })),
       ]);
       // As tabelas não foram recriadas: cada uma, e cada índice dela, continua na mesma página do arquivo.
       expect(raizes(banco)).toEqual(raizesAntes);
       expect(colunas(banco, 'templates').at(-1)).toBe('revisao');
-      expect(colunas(banco, 'tarefas').slice(-2)).toEqual(['reprovacoes', 'nota_da_revisao']);
+      expect(colunas(banco, 'tarefas').slice(-6, -4)).toEqual(['reprovacoes', 'nota_da_revisao']);
       expect(colunas(banco, 'tarefa_passagens').at(-1)).toBe('nota');
 
       // O que o servidor lê do banco migrado está no contrato de agora.
@@ -478,6 +490,114 @@ describe('banco de antes da revisão', () => {
     try {
       expect(deNovo.prepare("SELECT revisao FROM templates WHERE id = 'tpldapessoa00001'").get()).toEqual({ revisao: 'juiz' });
       expect(deNovo.prepare('SELECT COUNT(*) AS total FROM tarefa_passagens').get()).toEqual({ total: 4 });
+    } finally {
+      deNovo.close();
+    }
+  });
+});
+
+describe('banco de antes do gasto', () => {
+  it('ganha as colunas do gasto ao abrir, sem recriar tabela e sem perder tarefas nem passagens, e a conta de cada tarefa começa do zero', () => {
+    const arquivo = path.join(pasta, 'sem-gasto.db');
+    const VERSAO_SEM_O_GASTO = 11;
+    const antigo = abrirBanco(arquivo, VERSAO_SEM_O_GASTO);
+    const colunas = (banco: ReturnType<typeof abrirBanco>): string[] =>
+      (banco.prepare('PRAGMA table_info(tarefas)').all() as { name: string }[]).map((coluna) => coluna.name);
+    const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
+      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('tarefas', 'tarefa_passagens') ORDER BY name").all();
+    const NOVAS = ['duracao_ms', 'custo_usd', 'tokens_entrada', 'tokens_saida'];
+    for (const coluna of NOVAS) expect(colunas(antigo)).not.toContain(coluna);
+
+    // Como aquela versão gravava: tarefas em várias colunas, uma que já rodou duas vezes, uma rodando,
+    // uma reprovada pelo juiz e uma que espera a pessoa em Revisão.
+    antigo.exec(`
+      INSERT INTO bots (id, nome, instrucoes, modelo, sessao_motor, motor, esforco, acesso, criado_em, atualizado_em)
+        VALUES ('botdaversao00011', 'Scout', '', NULL, NULL, 'claude-code', NULL, NULL, 1, 2);
+      INSERT INTO templates (id, nome, instrucoes, revisao, criado_em, atualizado_em) VALUES ('tplcomrevisao001', 'Revisado', '', 'juiz', 3, 4);
+      INSERT INTO ambientes (id, nome, criado_em, atualizado_em) VALUES ('ambiente00000011', 'Site', 5, 5), ('ambiente00000012', 'Loja', 5, 5);
+      INSERT INTO tarefas (id, ambiente_id, bot_id, template_id, titulo, descricao, prioridade, coluna, desfecho, tentativas, sessao_motor, reprovacoes, nota_da_revisao, pronta_em, arquivada_em, criada_em, atualizada_em) VALUES
+        ('tarefa0000000011', 'ambiente00000011', 'botdaversao00011', NULL, 'No Backlog', '', 1, 'backlog', NULL, 0, NULL, 0, NULL, NULL, NULL, 10, 10),
+        ('tarefa0000000012', 'ambiente00000011', 'botdaversao00011', NULL, 'Concluída na segunda', '', 2, 'concluida', 'completa', 2, 'conversa-antiga', 0, NULL, 11, NULL, 10, 20),
+        ('tarefa0000000013', 'ambiente00000011', 'botdaversao00011', 'tplcomrevisao001', 'Reprovada, na fila', '', 0, 'pronta', 'completa', 1, 'conversa-2', 1, 'Falta o teste.', 12, NULL, 10, 30),
+        ('tarefa0000000014', 'ambiente00000011', 'botdaversao00011', 'tplcomrevisao001', 'Espera a pessoa', '', 3, 'revisao', 'revisao_sem_acordo', 2, 'conversa-3', 2, 'Ainda falta.', 13, NULL, 10, 40),
+        ('tarefa0000000015', 'ambiente00000012', 'botdaversao00011', NULL, 'Rodando', '', 1, 'rodando', NULL, 1, NULL, 0, NULL, 14, NULL, 10, 50),
+        ('tarefa0000000016', 'ambiente00000012', 'botdaversao00011', 'tplcomrevisao001', 'Espera o juiz', '', 1, 'revisao', 'completa', 1, 'conversa-4', 0, NULL, 15, NULL, 10, 60);
+      INSERT INTO mensagens (id, bot_id, seq, papel, texto, estado, criada_em, tarefa_id) VALUES
+        ('mensagem00000011', 'botdaversao00011', 1, 'bot', '', 'em_andamento', 15, 'tarefa0000000015');
+      INSERT INTO tarefa_passagens (id, tarefa_id, seq, de, para, causa, mensagem_id, nota, criada_em) VALUES
+        ('passagem00000011', 'tarefa0000000014', 1, NULL, 'backlog', 'criada', NULL, NULL, 10),
+        ('passagem00000012', 'tarefa0000000014', 2, 'revisao', 'revisao', 'revisao_sem_acordo', NULL, 'Ainda falta.', 40);
+    `);
+    const TABELAS = ['bots', 'templates', 'ambientes', 'tarefas', 'mensagens', 'tarefa_passagens'] as const;
+    const linhas = (banco: ReturnType<typeof abrirBanco>): Record<string, unknown>[][] =>
+      TABELAS.map((tabela) => banco.prepare(`SELECT * FROM ${tabela} ORDER BY id`).all() as Record<string, unknown>[]);
+    const [bots, templates, ambientes, tarefas, mensagens, passagens] = linhas(antigo);
+    expect([tarefas!.length, passagens!.length]).toEqual([6, 2]);
+    const raizesAntes = raizes(antigo);
+    expect(raizesAntes.length).toBeGreaterThan(4);
+    antigo.close();
+
+    const banco = abrirBanco(arquivo);
+    try {
+      expect(VERSAO_DO_ESQUEMA).toBeGreaterThan(VERSAO_SEM_O_GASTO);
+      expect((banco.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(VERSAO_DO_ESQUEMA);
+      // Cada linha de antes continua igual; a tarefa ganha a conta de quem ainda não foi medido:
+      // duração zero, e custo e tokens sem número, mesmo a que já rodou.
+      expect(linhas(banco)).toEqual([
+        bots,
+        templates,
+        ambientes,
+        tarefas!.map((linha) => ({ ...linha, duracao_ms: 0, custo_usd: null, tokens_entrada: null, tokens_saida: null })),
+        mensagens,
+        passagens,
+      ]);
+      expect(raizes(banco)).toEqual(raizesAntes);
+      expect(colunas(banco).slice(-4)).toEqual(NOVAS);
+
+      // O que o servidor lê do banco migrado está no contrato de agora.
+      const lidas = [...listarTarefas(banco, 'ambiente00000011'), ...listarTarefas(banco, 'ambiente00000012')];
+      expect(lidas).toHaveLength(6);
+      for (const tarefa of lidas) {
+        expect(tarefa.gasto, tarefa.titulo).toEqual(GASTO_ZERADO);
+        const noContrato = tarefaParaContrato(tarefa);
+        expect(EsquemaTarefa.parse(noContrato)).toEqual(noContrato);
+      }
+      expect(obterTarefa(banco, 'tarefa0000000014')).toMatchObject({ tentativas: 2, reprovacoes: 2, notaDaRevisao: 'Ainda falta.', sessaoMotor: 'conversa-3' });
+      expect(proximasProntas(banco).map((tarefa) => tarefa.id)).toEqual(['tarefa0000000013']);
+
+      // A conta anda daqui em diante: a tarefa que rodava fecha a tentativa com o gasto, e a que esperava o juiz soma o dele.
+      const fim = fimDaTentativa('completa', { servidorSaindo: false, aprovacaoVencida: false, pedeRevisao: false });
+      const gasto = { duracaoMs: 1500, uso: { custoUsd: 0.25, tokensEntrada: 100, tokensSaida: 40 } };
+      expect(fecharTentativa(banco, { tarefaId: 'tarefa0000000015', fim, sessao: 's', mensagemId: 'mensagem00000011', gasto })?.gasto).toEqual({
+        duracaoMs: 1500,
+        custoUsd: 0.25,
+        tokensEntrada: 100,
+        tokensSaida: 40,
+      });
+      expect(aplicarRevisao(banco, 'tarefa0000000016', { tipo: 'aprovada', nota: 'Certo.' }, { duracaoMs: 300, uso: null })?.gasto).toEqual({
+        ...GASTO_ZERADO,
+        duracaoMs: 300,
+      });
+
+      // As travas da tabela continuam valendo neste arquivo, e as colunas novas têm tipo.
+      expect(() => banco.prepare("UPDATE tarefas SET coluna = 'arquivada' WHERE id = 'tarefa0000000011'").run()).toThrow(/CHECK constraint failed/);
+      expect(() => banco.prepare("UPDATE tarefas SET pronta_em = NULL WHERE id = 'tarefa0000000013'").run()).toThrow(/CHECK constraint failed/);
+      expect(() => banco.prepare("UPDATE tarefas SET duracao_ms = NULL WHERE id = 'tarefa0000000011'").run()).toThrow(/NOT NULL constraint failed/);
+      expect(() => banco.prepare("UPDATE tarefas SET tokens_saida = 'muitos' WHERE id = 'tarefa0000000011'").run()).toThrow(/cannot store TEXT value/);
+      expect(() => banco.prepare("UPDATE tarefas SET custo_usd = 'caro' WHERE id = 'tarefa0000000011'").run()).toThrow(/cannot store TEXT value/);
+    } finally {
+      banco.close();
+    }
+
+    // Abrir de novo não migra de novo: a conta gravada fica.
+    const deNovo = abrirBanco(arquivo);
+    try {
+      expect(deNovo.prepare("SELECT duracao_ms, custo_usd, tokens_entrada, tokens_saida FROM tarefas WHERE id = 'tarefa0000000015'").get()).toEqual({
+        duracao_ms: 1500,
+        custo_usd: 0.25,
+        tokens_entrada: 100,
+        tokens_saida: 40,
+      });
     } finally {
       deNovo.close();
     }

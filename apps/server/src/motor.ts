@@ -88,12 +88,50 @@ export interface Gancho {
   token: string;
 }
 
+/**
+ * O que um turno gastou, como o motor informou no fim dele. Cada campo é `null` quando o motor não o
+ * informa. O custo é a conta do próprio motor, em dólares: numa assinatura é uma estimativa dele, não
+ * um valor cobrado. Os tokens de entrada são tudo o que o turno mandou ao modelo, com os lidos e os
+ * gravados em cache dentro, num número só.
+ */
+export interface UsoDoMotor {
+  custoUsd: number | null;
+  tokensEntrada: number | null;
+  tokensSaida: number | null;
+}
+
+/** Um custo que o motor informou: número finito e não negativo. Qualquer outra coisa é `null`. */
+export function custoInformado(valor: unknown): number | null {
+  return typeof valor === 'number' && Number.isFinite(valor) && valor >= 0 ? valor : null;
+}
+
+/** Uma contagem de tokens que o motor informou: inteiro não negativo. Qualquer outra coisa é `null`. */
+export function tokensInformados(valor: unknown): number | null {
+  return typeof valor === 'number' && Number.isSafeInteger(valor) && valor >= 0 ? valor : null;
+}
+
+/**
+ * O uso de um turno como ele entra na conta de uma tarefa: cada campo conferido de novo, venha de
+ * que driver vier, e `null` se nenhum sobrou. Quem soma não confia no que não conferiu.
+ */
+export function usoConferido(uso: UsoDoMotor | null | undefined): UsoDoMotor | null {
+  if (!uso) return null;
+  const conferido = {
+    custoUsd: custoInformado(uso.custoUsd),
+    tokensEntrada: tokensInformados(uso.tokensEntrada),
+    tokensSaida: tokensInformados(uso.tokensSaida),
+  };
+  return conferido.custoUsd === null && conferido.tokensEntrada === null && conferido.tokensSaida === null ? null : conferido;
+}
+
 export interface ResultadoMotor {
   estado: 'completa' | 'parada' | 'falhou';
   texto: string;
   sessao: string | null;
   /** Num turno de decisão, a resposta final como o motor a entregou: objeto, texto ou nada. */
   estruturada?: unknown;
+  /** O que o turno gastou, se o motor informou alguma coisa. Sem o campo, nada foi informado. */
+  uso?: UsoDoMotor;
 }
 
 export interface TurnoEmCurso {

@@ -605,6 +605,35 @@ try {
           + `a segunda tentativa leu o comentário do juiz: ${segundoPedido.includes(`Comentário do revisor:\n${NOTA_DO_SIMULADO}`)}; meio segundo depois, em ${ruimMeioSegundoDepois?.coluna} `
           + `com ${ruimMeioSegundoDepois?.tentativas} tentativa(s); a pessoa aprova: status ${aprovadaPelaPessoa.status}, coluna ${aprovadaPelaPessoa.corpo?.coluna} (${passagemDaPessoa?.causa})`);
 
+        // O gasto da tarefa: a soma do que cada tentativa e cada turno do juiz gastou. O motor simulado
+        // informa o mesmo uso em todo turno que termina completo (`USO_SIMULADO`, em `motor-simulado.ts`),
+        // então a conta da tarefa reprovada duas vezes anda de um em um: tentativa, juiz, tentativa, juiz.
+        // O turno parado não informa uso, e a duração dele entra do mesmo jeito.
+        const USO = { custoUsd: 0.015625, tokensEntrada: 12, tokensSaida: 8 };
+        /** Quantos turnos do motor simulado a conta soma; `null` se ela não é um múltiplo inteiro do uso dele. */
+        const turnosPagos = (gasto) => {
+          const vezes = gasto ? gasto.tokensEntrada / USO.tokensEntrada : null;
+          return Number.isInteger(vezes) && vezes > 0 && gasto.custoUsd === vezes * USO.custoUsd && gasto.tokensSaida === vezes * USO.tokensSaida ? vezes : null;
+        };
+        const semNumero = (gasto) => gasto?.custoUsd === null && gasto?.tokensEntrada === null && gasto?.tokensSaida === null;
+        const salvasDaRuim = fluxo.eventos.filter((e) => e.tipo === 'tarefa_salva' && e.tarefa.id === ruim?.id).map((e) => e.tarefa);
+        const noFimDaTentativa = (numero) => salvasDaRuim.find((t) => t.coluna === 'revisao' && t.desfecho === 'completa' && t.tentativas === numero)?.gasto;
+        const contasDaRuim = [noFimDaTentativa(1), noFimDaTentativa(2), ruimParada?.gasto];
+        const pagos = contasDaRuim.map(turnosPagos);
+        const duracoes = contasDaRuim.map((gasto) => gasto?.duracaoMs);
+        const gastoDaLonga = longaNoFim?.gasto;
+        registrar('F8', 'tentativas e gasto: a conta da tarefa cresce a cada tentativa e a cada revisão',
+          semNumero(boa?.gasto) && boa?.gasto?.duracaoMs === 0
+            && pagos.join(', ') === '1, 3, 4' && ruimParada?.tentativas === 2
+            && duracoes.every((duracao) => Number.isInteger(duracao) && duracao > 0) && duracoes[0] < duracoes[1] && duracoes[1] <= duracoes[2]
+            && aprovadaPelaPessoa.corpo?.gasto?.custoUsd === ruimParada?.gasto?.custoUsd && aprovadaPelaPessoa.corpo?.gasto?.duracaoMs === ruimParada?.gasto?.duracaoMs
+            && turnosPagos(boaNoFim?.gasto) === 2 && turnosPagos(simplesNoFim?.gasto) === 1
+            && semNumero(gastoDaLonga) && gastoDaLonga?.duracaoMs > 0,
+          `tarefa nova: duração ${boa?.gasto?.duracaoMs} ms, custo ${boa?.gasto?.custoUsd}; reprovada duas vezes, turnos somados no fim da 1ª tentativa, no fim da 2ª e depois do segundo juiz: ${pagos.join(', ')}, `
+          + `custo US$ ${contasDaRuim.map((gasto) => gasto?.custoUsd).join(', ')}, duração ${duracoes.join(', ')} ms; a pessoa aprova sem mexer na conta: ${aprovadaPelaPessoa.corpo?.gasto?.custoUsd === ruimParada?.gasto?.custoUsd}; `
+          + `aprovada pelo juiz: ${turnosPagos(boaNoFim?.gasto)} turno(s); tarefa simples: ${turnosPagos(simplesNoFim?.gasto)}; `
+          + `tarefa parada: custo ${gastoDaLonga?.custoUsd}, tokens de entrada ${gastoDaLonga?.tokensEntrada}, duração ${gastoDaLonga?.duracaoMs} ms`);
+
         // A resposta do juiz que a pergunta não admite não vira decisão: a tarefa fica em Revisão, à espera da pessoa.
         const semDecisao = (await criarTarefa(ambienteId, { botId, templateId, titulo: 'Entrega sem decisão', descricao: '!juiz invalida' })).corpo;
         await moverParaPronta(semDecisao?.id);
@@ -861,6 +890,6 @@ if (local) {
 const falhas = resultados.filter((resultado) => !resultado.passou);
 console.log(`\n${resultados.length - falhas.length} de ${resultados.length} verificações passaram em ${((Date.now() - inicio) / 1000).toFixed(1)}s, com o motor ${motorReal ? `real (${MOTOR})` : 'simulado'}.`);
 console.log(motorReal
-  ? 'Não verificado por este comando: o app no aparelho; o aviso push; da esteira (F8), a prioridade, o pedido de aprovação e a parada de uma tarefa, a revisão da entrega pelo juiz, o limite de turnos e a partida com tarefa na fila; a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
-  : 'Não verificado por este comando: o app no aparelho; o motor real, e com ele o juiz de verdade na revisão das tarefas; o aviso push entregue pela Expo a um aparelho; o reinício do contêiner pelo Docker e a vigia derrubando um servidor travado.');
+  ? 'Não verificado por este comando: o app no aparelho; o aviso push; da esteira (F8), a prioridade, o pedido de aprovação e a parada de uma tarefa, a revisão da entrega pelo juiz, o gasto de uma tarefa, o limite de turnos e a partida com tarefa na fila; a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
+  : 'Não verificado por este comando: o app no aparelho; o motor real, e com ele o juiz de verdade na revisão das tarefas e o custo e os tokens que um motor de verdade informa; o aviso push entregue pela Expo a um aparelho; o reinício do contêiner pelo Docker e a vigia derrubando um servidor travado.');
 process.exit(falhas.length === 0 ? 0 : 1);

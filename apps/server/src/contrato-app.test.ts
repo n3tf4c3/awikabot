@@ -31,7 +31,7 @@ import { Esteira } from './esteira';
 import { Barramento } from './eventos';
 import { criarAppDoGancho, Ganchos } from './gancho';
 import { comAcesso } from './motor';
-import { criarMotorSimulado } from './motor-simulado';
+import { criarMotorSimulado, USO_SIMULADO } from './motor-simulado';
 import { GestorDeTurnos } from './turnos';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-contrato-'));
@@ -463,7 +463,13 @@ describe('cliente do app contra o servidor', () => {
     await esperar(() => desde('tarefa_turno_terminado').length === 1 && desde('bot_salvo').some((e) => e.bot.id === botId && !e.bot.turnoAtivo));
     receber();
     expect(desde('tarefa_turno_terminado')[0]).toMatchObject({ tarefaId: tarefa.id, mensagem: { id: pedido.mensagemId, estado: 'completa', texto: 'Comando permitido: echo esteira' } });
-    expect(await lerTarefa(tarefa.id)).toMatchObject({ coluna: 'concluida', desfecho: 'completa' });
+    const concluida = await lerTarefa(tarefa.id);
+    expect(concluida).toMatchObject({ coluna: 'concluida', desfecho: 'completa' });
+    // A conta da tentativa: o que o motor informou e a duração, que aqui é a do relógio de verdade e
+    // cobre a espera pela aprovação.
+    expect(concluida.gasto).toMatchObject(USO_SIMULADO);
+    expect(concluida.gasto.duracaoMs).toBeGreaterThan(0);
+    expect(Number.isInteger(concluida.gasto.duracaoMs)).toBe(true);
     expect(botNoApp()).toMatchObject({ turnoAtivo: false, tarefaAtiva: null });
     expect(situacaoDoBot(botNoApp(), armazem.estado().aprovacoes)).toBeNull();
     expect(desde('turno_terminado')).toEqual([]);

@@ -1,5 +1,5 @@
 import type { RespostaDoGancho } from './gancho';
-import type { Gancho, Motor, ResultadoMotor } from './motor';
+import type { Gancho, Motor, ResultadoMotor, UsoDoMotor } from './motor';
 
 /** Pergunta ao servidor pelo mesmo caminho que o gancho do motor real usa. */
 async function consultarGancho(gancho: Gancho, ferramenta: string, entrada: Record<string, unknown>): Promise<RespostaDoGancho> {
@@ -14,6 +14,14 @@ async function consultarGancho(gancho: Gancho, ferramenta: string, entrada: Reco
     return { decisao: 'deny', motivo: 'servidor de aprovação fora do ar' };
   }
 }
+
+/**
+ * O gasto que todo turno do motor simulado informa ao terminar completo, o de decisão também: é o
+ * que deixa um teste ver a conta de uma tarefa andar de uma tentativa para a outra. O turno parado
+ * não informa nada, como o de um motor que foi morto antes de fazer a conta. O custo é uma fração
+ * exata em binário: a soma de vários turnos não ganha erro de arredondamento.
+ */
+export const USO_SIMULADO: UsoDoMotor = { custoUsd: 0.015625, tokensEntrada: 12, tokensSaida: 8 };
 
 /** A marca com que um teste escolhe a resposta do turno de decisão: `!juiz <valor>`, em qualquer ponto do texto. */
 const MARCA_DO_JUIZ = /!juiz ([a-z0-9_-]+)/;
@@ -55,7 +63,8 @@ function respostaSimulada(esquema: Record<string, unknown>, texto: string): unkn
  * admite, `!juiz invalida` faz a resposta sair fora do esquema, e `!juiz demora` deixa o turno sem
  * resposta até alguém o parar, como um juiz que não termina. A marca vale em qualquer ponto do
  * texto, e a primeira é a que conta: na revisão de uma tarefa, o texto do juiz leva a descrição
- * dela, então é na descrição que o teste a escreve.
+ * dela, então é na descrição que o teste a escreve. Todo turno que termina completo informa o mesmo
+ * gasto, `USO_SIMULADO`.
  */
 export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
   const atrasoMs = opcoes.atrasoMs ?? 15;
@@ -73,7 +82,7 @@ export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
       if (terminado) return;
       terminado = true;
       clearTimeout(relogio);
-      resolver({ estado, texto, sessao: pedido.sessao ?? 'sessao-simulada' });
+      resolver({ estado, texto, sessao: pedido.sessao ?? 'sessao-simulada', ...(estado === 'completa' ? { uso: { ...USO_SIMULADO } } : {}) });
     };
 
     const falar = (fala: string): void => {
@@ -106,7 +115,13 @@ export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
       void consulta.then((veredito) => {
         if (terminado) return;
         terminado = true;
-        resolver({ estado: 'completa', texto: '', sessao: 'sessao-simulada', ...(veredito.decisao === 'allow' ? { estruturada: resposta } : {}) });
+        resolver({
+          estado: 'completa',
+          texto: '',
+          sessao: 'sessao-simulada',
+          ...(veredito.decisao === 'allow' ? { estruturada: resposta } : {}),
+          uso: { ...USO_SIMULADO },
+        });
       });
     } else if (ferramenta) {
       const [, tipo = '', alvo = ''] = ferramenta;

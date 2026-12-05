@@ -9,6 +9,7 @@ import {
 } from '@awikabot/core';
 import { emTransacao, type Banco } from './banco';
 import { novoId } from './ids';
+import { usoConferido, type UsoDoMotor } from './motor';
 import { NOTAS_SEM_DECISAO, REPROVACOES_ATE_A_PESSOA, type Veredito } from './revisao';
 
 /**
@@ -70,13 +71,20 @@ interface LinhaTarefa {
   sessao_motor: string | null;
   reprovacoes: number;
   nota_da_revisao: string | null;
+  duracao_ms: number;
+  custo_usd: number | null;
+  tokens_entrada: number | null;
+  tokens_saida: number | null;
   pronta_em: number | null;
   arquivada_em: number | null;
   criada_em: number;
   atualizada_em: number;
 }
 
-/** A tarefa como o servidor a guarda. `sessaoMotor`, `reprovacoes` e `notaDaRevisao` nunca saem pela API. */
+/**
+ * A tarefa como o servidor a guarda. `sessaoMotor`, `reprovacoes` e `notaDaRevisao` nunca saem pela
+ * API. `gasto` é a soma do que todos os turnos da tarefa gastaram: os das tentativas e os do juiz.
+ */
 export interface TarefaInterna extends Tarefa {
   /** A conversa da tarefa com o modelo. É dela, não do bot: a sessão do bot é a da conversa dele. */
   sessaoMotor: string | null;
@@ -87,7 +95,7 @@ export interface TarefaInterna extends Tarefa {
 }
 
 const COLUNAS =
-  'id, ambiente_id, bot_id, template_id, titulo, descricao, prioridade, coluna, desfecho, tentativas, sessao_motor, reprovacoes, nota_da_revisao, pronta_em, arquivada_em, criada_em, atualizada_em';
+  'id, ambiente_id, bot_id, template_id, titulo, descricao, prioridade, coluna, desfecho, tentativas, sessao_motor, reprovacoes, nota_da_revisao, duracao_ms, custo_usd, tokens_entrada, tokens_saida, pronta_em, arquivada_em, criada_em, atualizada_em';
 
 function deLinha(linha: LinhaTarefa): TarefaInterna {
   return {
@@ -101,6 +109,7 @@ function deLinha(linha: LinhaTarefa): TarefaInterna {
     coluna: linha.coluna,
     desfecho: linha.desfecho,
     tentativas: linha.tentativas,
+    gasto: { duracaoMs: linha.duracao_ms, custoUsd: linha.custo_usd, tokensEntrada: linha.tokens_entrada, tokensSaida: linha.tokens_saida },
     sessaoMotor: linha.sessao_motor,
     reprovacoes: linha.reprovacoes,
     notaDaRevisao: linha.nota_da_revisao,
@@ -124,6 +133,7 @@ export function tarefaParaContrato(tarefa: TarefaInterna): Tarefa {
     coluna: tarefa.coluna,
     desfecho: tarefa.desfecho,
     tentativas: tarefa.tentativas,
+    gasto: { ...tarefa.gasto },
     prontaEm: tarefa.prontaEm,
     arquivadaEm: tarefa.arquivadaEm,
     criadaEm: tarefa.criadaEm,
@@ -458,19 +468,55 @@ export function tarefaPedeRevisao(banco: Banco, tarefaId: string): boolean {
 }
 
 /**
- * Fecha a tentativa em curso: a tarefa sai de Rodando, com o desfecho, a sessão e a passagem. Roda
- * dentro da transação que fecha a resposta, sem abrir a dela. Ninguém mais tira uma tarefa de
- * Rodando; se ela não estiver lá, nada muda, e a resposta fecha do mesmo jeito.
+ * O que um turno gastou: quanto durou, pelo relógio do servidor, e o que o motor informou, se
+ * informou. Vale para o turno de uma tentativa e para o do juiz que revisou a entrega.
+ */
+export interface GastoDoTurno {
+  duracaoMs: number;
+  uso: UsoDoMotor | null;
+}
+
+/**
+ * Soma o gasto de um turno à conta da tarefa. Roda dentro da transação que grava o fim desse turno:
+ * a conta nunca anda sem o resultado dele, nem o resultado sem ela. A duração sempre soma. O custo e
+ * os tokens só mudam no que o turno informou: o que ele não informou fica como estava, nulo ou não,
+ * e o primeiro que informa parte de zero. O que chega é conferido de novo aqui, venha de que driver
+ * vier.
+ */
+function somarGasto(banco: Banco, tarefaId: string, gasto: GastoDoTurno): void {
+  const duracaoMs = Number.isFinite(gasto.duracaoMs) ? Math.max(0, Math.round(gasto.duracaoMs)) : 0;
+  const uso = usoConferido(gasto.uso);
+  const custo = uso?.custoUsd ?? null;
+  const entrada = uso?.tokensEntrada ?? null;
+  const saida = uso?.tokensSaida ?? null;
+  banco
+    .prepare(
+      `UPDATE tarefas SET
+         duracao_ms = duracao_ms + ?,
+         custo_usd = CASE WHEN ? IS NULL THEN custo_usd ELSE COALESCE(custo_usd, 0) + ? END,
+         tokens_entrada = CASE WHEN ? IS NULL THEN tokens_entrada ELSE COALESCE(tokens_entrada, 0) + ? END,
+         tokens_saida = CASE WHEN ? IS NULL THEN tokens_saida ELSE COALESCE(tokens_saida, 0) + ? END
+       WHERE id = ?`,
+    )
+    .run(duracaoMs, custo, custo, entrada, entrada, saida, saida, tarefaId);
+}
+
+/**
+ * Fecha a tentativa em curso: a tarefa sai de Rodando, com o desfecho, a sessão, a passagem e o
+ * gasto do turno somado à conta dela. Roda dentro da transação que fecha a resposta, sem abrir a
+ * dela. Ninguém mais tira uma tarefa de Rodando; se ela não estiver lá, nada muda, nem a conta, e a
+ * resposta fecha do mesmo jeito.
  */
 export function fecharTentativa(
   banco: Banco,
-  dados: { tarefaId: string; fim: FimDaTentativa; sessao: string | null; mensagemId: string },
+  dados: { tarefaId: string; fim: FimDaTentativa; sessao: string | null; mensagemId: string; gasto?: GastoDoTurno | null },
   agora = Date.now(),
 ): TarefaInterna | null {
   const mudou = banco
     .prepare("UPDATE tarefas SET coluna = ?, desfecho = ?, sessao_motor = ?, atualizada_em = ? WHERE id = ? AND coluna = 'rodando'")
     .run(dados.fim.coluna, dados.fim.desfecho, dados.fim.guardaSessao ? dados.sessao : null, agora, dados.tarefaId).changes;
   if (Number(mudou) === 1) {
+    if (dados.gasto) somarGasto(banco, dados.tarefaId, dados.gasto);
     registrarPassagem(
       banco,
       { tarefaId: dados.tarefaId, de: 'rodando', para: dados.fim.coluna, causa: dados.fim.causa, mensagemId: dados.mensagemId },
@@ -516,11 +562,21 @@ export function tarefasEsperandoOJuiz(banco: Banco): TarefaInterna[] {
  *   tarefa para a tentativa seguinte ler. Na reprovação que completa `REPROVACOES_ATE_A_PESSOA`
  *   seguidas, a tarefa fica em Revisão e passa a esperar a pessoa.
  * - Sem decisão: fica em Revisão e passa a esperar a pessoa. Nunca vira aprovação.
+ *
+ * `gasto` é o do turno do juiz, se houve um: entra na conta da tarefa na mesma gravação do veredito.
+ * Com o veredito descartado, o gasto se perde com ele.
  */
-export function aplicarRevisao(banco: Banco, tarefaId: string, veredito: Veredito, agora = Date.now()): TarefaInterna | null {
+export function aplicarRevisao(
+  banco: Banco,
+  tarefaId: string,
+  veredito: Veredito,
+  gasto: GastoDoTurno | null = null,
+  agora = Date.now(),
+): TarefaInterna | null {
   return emTransacao(banco, () => {
     const atual = obterTarefa(banco, tarefaId);
     if (!atual || !esperaOJuiz(atual)) return null;
+    if (gasto) somarGasto(banco, tarefaId, gasto);
     const passagem = (para: ColunaDaTarefa, causa: Causa): void =>
       registrarPassagem(banco, { tarefaId, de: 'revisao', para, causa, nota: veredito.nota }, agora);
 

@@ -10,7 +10,7 @@ import { criarBot } from './bots';
 import { listarMensagens } from './conversa';
 import { Barramento } from './eventos';
 import { avisoDeBotSemChave, comAcesso, type PedidoMotor } from './motor';
-import { criarMotorClaudeCode, prepararChamada } from './motor-claude-code';
+import { criarMotorClaudeCode, prepararChamada, usoDoResultado } from './motor-claude-code';
 import { GestorDeTurnos } from './turnos';
 
 const CLAUDE = fileURLToPath(new URL('./claude-de-mentira.ts', import.meta.url));
@@ -127,6 +127,89 @@ describe('acesso escolhido no turno do Claude Code', () => {
     expect(fim).toEqual({ estado: 'falhou', texto: avisoDeBotSemChave('codex'), sessao: 'sessao-de-antes' });
     expect(trechos).toEqual([avisoDeBotSemChave('codex')]);
     expect(fim.texto).toContain('chave de API');
+  });
+});
+
+describe('o gasto que o Claude Code informa no fim do turno', () => {
+  /** O fim de um turno como o stream-json o descreve: o custo no evento e os tokens em `usage`. */
+  const resultado = { type: 'result', subtype: 'success', is_error: false, result: 'feito', session_id: 's', duration_ms: 1200, num_turns: 2 };
+
+  it('lê o custo e os tokens, e soma à entrada os tokens gravados em cache e os lidos dele', () => {
+    expect(
+      usoDoResultado({
+        ...resultado,
+        total_cost_usd: 0.0421,
+        usage: { input_tokens: 12, cache_creation_input_tokens: 300, cache_read_input_tokens: 4000, output_tokens: 85, service_tier: 'standard' },
+      }),
+    ).toEqual({ custoUsd: 0.0421, tokensEntrada: 4312, tokensSaida: 85 });
+    // Sem os campos de cache, a entrada é só a que o evento diz.
+    expect(usoDoResultado({ ...resultado, total_cost_usd: 0, usage: { input_tokens: 7, output_tokens: 0 } })).toEqual({
+      custoUsd: 0,
+      tokensEntrada: 7,
+      tokensSaida: 0,
+    });
+    expect(usoDoResultado({ ...resultado, usage: { input_tokens: 7, cache_read_input_tokens: null, output_tokens: 3 } })).toEqual({
+      custoUsd: null,
+      tokensEntrada: 7,
+      tokensSaida: 3,
+    });
+  });
+
+  it('cada campo é lido sozinho: o que falta, ou não é número que sirva, fica nulo sem tirar os outros', () => {
+    expect(usoDoResultado({ ...resultado, total_cost_usd: 0.5 })).toEqual({ custoUsd: 0.5, tokensEntrada: null, tokensSaida: null });
+    expect(usoDoResultado({ ...resultado, usage: { output_tokens: 9 } })).toEqual({ custoUsd: null, tokensEntrada: null, tokensSaida: 9 });
+    expect(usoDoResultado({ ...resultado, total_cost_usd: '0.5', usage: { input_tokens: 3, output_tokens: '9' } })).toEqual({
+      custoUsd: null,
+      tokensEntrada: 3,
+      tokensSaida: null,
+    });
+    // O campo de cache que veio e não é um inteiro não negativo deixa a entrada sem número: a soma sem ele diria menos.
+    for (const emCache of [-1, 1.5, '40', Number.NaN, {}]) {
+      expect(usoDoResultado({ ...resultado, total_cost_usd: 1, usage: { input_tokens: 3, cache_read_input_tokens: emCache, output_tokens: 2 } }), String(emCache)).toEqual({
+        custoUsd: 1,
+        tokensEntrada: null,
+        tokensSaida: 2,
+      });
+    }
+  });
+
+  it('sem nada que se aproveite, o turno não informa gasto', () => {
+    expect(usoDoResultado(resultado)).toBeNull();
+    expect(usoDoResultado({ ...resultado, usage: null })).toBeNull();
+    expect(usoDoResultado({ ...resultado, usage: 'muito' })).toBeNull();
+    for (const invalido of [-0.01, Number.NaN, Number.POSITIVE_INFINITY, '1', null, true, [1]]) {
+      const lido = usoDoResultado({ ...resultado, total_cost_usd: invalido, usage: { input_tokens: invalido, output_tokens: invalido } });
+      expect(lido, String(invalido)).toBeNull();
+    }
+    // Token não vem em fração nem acima do que um inteiro guarda sem perder.
+    expect(usoDoResultado({ ...resultado, usage: { input_tokens: 1.5, output_tokens: 2 ** 60 } })).toBeNull();
+  });
+
+  /** Um turno pelo driver, com o `claude` de mentira pondo no evento `result` os campos dados. */
+  const rodar = async (aMais: Record<string, unknown> | null) => {
+    const motor = criarMotorClaudeCode({
+      binario: process.execPath,
+      prefixo: [CLAUDE],
+      ambiente: { ...process.env, ...(aMais ? { CLAUDE_DE_MENTIRA_RESULTADO: JSON.stringify(aMais) } : {}) } as Record<string, string>,
+      ganchoGerenciado: false,
+    });
+    return motor({ motor: 'claude-code', pasta: raiz, texto: 'oi', instrucoes: '', modelo: null, esforco: null, sessao: null, gancho: null, aoTexto: () => {} }).fim;
+  };
+
+  it('o driver entrega o gasto com o resultado do turno, e não inventa um quando o motor não o informa', async () => {
+    const comGasto = await rodar({ total_cost_usd: 0.0125, usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 20, output_tokens: 4 } });
+    expect(comGasto).toEqual({ estado: 'completa', texto: 'sem esquema', sessao: 'sessao-de-mentira', uso: { custoUsd: 0.0125, tokensEntrada: 35, tokensSaida: 4 } });
+
+    const semGasto = await rodar(null);
+    expect(semGasto).toEqual({ estado: 'completa', texto: 'sem esquema', sessao: 'sessao-de-mentira' });
+    expect('uso' in semGasto).toBe(false);
+
+    const invalido = await rodar({ total_cost_usd: -3, usage: { input_tokens: 'dez', output_tokens: -1 } });
+    expect('uso' in invalido).toBe(false);
+
+    // O turno que termina com erro gastou do mesmo jeito.
+    const comErro = await rodar({ is_error: true, total_cost_usd: 0.5, usage: { input_tokens: 1, output_tokens: 1 } });
+    expect(comErro).toMatchObject({ estado: 'falhou', uso: { custoUsd: 0.5, tokensEntrada: 1, tokensSaida: 1 } });
   });
 });
 

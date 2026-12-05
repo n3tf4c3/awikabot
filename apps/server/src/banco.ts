@@ -187,6 +187,16 @@ const MIGRACOES: string[] = [
   ALTER TABLE tarefas ADD COLUMN nota_da_revisao TEXT;
   ALTER TABLE tarefa_passagens ADD COLUMN nota TEXT;
   `,
+  // O que a tarefa gastou, somado em todas as tentativas dela e nos turnos do juiz que a revisaram.
+  // A duração é o servidor que mede, e toda tarefa tem uma: a de antes fica em zero. O custo e os
+  // tokens são o que o motor informou, e ficam nulos enquanto nenhum turno informou: zero diria que
+  // o turno saiu de graça. Não há linha por tentativa: a conta é uma só, na tarefa.
+  `
+  ALTER TABLE tarefas ADD COLUMN duracao_ms INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE tarefas ADD COLUMN custo_usd REAL;
+  ALTER TABLE tarefas ADD COLUMN tokens_entrada INTEGER;
+  ALTER TABLE tarefas ADD COLUMN tokens_saida INTEGER;
+  `,
 ];
 
 /** A versão do esquema que este servidor grava: o `user_version` depois de todas as migrações. */

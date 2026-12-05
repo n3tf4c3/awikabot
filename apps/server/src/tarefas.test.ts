@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   EsquemaPassagemDaTarefa,
   EsquemaTarefa,
+  GASTO_ZERADO,
   LIMITES,
   PRIORIDADE_PADRAO,
   type ColunaDaTarefa,
@@ -586,6 +587,70 @@ describe('a tentativa de uma tarefa', () => {
     expect(listarPassagens(banco, tarefa.id)).toHaveLength(4);
   });
 
+  it('o gasto de cada tentativa soma na conta da tarefa: a duração sempre, e o custo e os tokens só no que o turno informou', () => {
+    const tarefa = pronta();
+    expect(obterTarefa(banco, tarefa.id)?.gasto).toEqual(GASTO_ZERADO);
+    const falha = fimDaTentativa('falhou', { servidorSaindo: false, aprovacaoVencida: false, pedeRevisao: false });
+    let agora = 3000;
+    /** Uma tentativa que falha com este gasto, e a tarefa de volta à fila. Devolve a conta da tarefa depois dela. */
+    const tentar = (gasto: Parameters<typeof fecharTentativa>[1]['gasto']) => {
+      const mensagemId = resposta(tarefa.id);
+      marcarRodando(banco, tarefa.id, mensagemId, (agora += 10));
+      const fechada = fecharTentativa(banco, { tarefaId: tarefa.id, fim: falha, sessao: null, mensagemId, gasto }, (agora += 10))!;
+      aceita(moverTarefa(banco, tarefa.id, 'pronta', (agora += 10)));
+      return fechada.gasto;
+    };
+
+    // O motor que não informa nada: só a duração anda, e o custo e os tokens continuam sem número.
+    expect(tentar({ duracaoMs: 1200, uso: null })).toEqual({ duracaoMs: 1200, custoUsd: null, tokensEntrada: null, tokensSaida: null });
+    // O primeiro turno que informa parte do zero. A duração entra em milissegundos inteiros.
+    expect(tentar({ duracaoMs: 799.6, uso: { custoUsd: 0.25, tokensEntrada: 100, tokensSaida: 40 } })).toEqual({
+      duracaoMs: 2000,
+      custoUsd: 0.25,
+      tokensEntrada: 100,
+      tokensSaida: 40,
+    });
+    // O turno seguinte, sem informar, não zera o que havia.
+    const somado = { duracaoMs: 2500, custoUsd: 0.25, tokensEntrada: 100, tokensSaida: 40 };
+    expect(tentar({ duracaoMs: 500, uso: null })).toEqual(somado);
+    // Sem o campo do gasto, nem a duração anda.
+    expect(tentar(undefined)).toEqual(somado);
+    // O que informa só um campo mexe só nele.
+    expect(tentar({ duracaoMs: 0, uso: { custoUsd: null, tokensEntrada: 5, tokensSaida: null } })).toEqual({ ...somado, tokensEntrada: 105 });
+    // O que não é número que sirva não entra na conta, venha de que driver vier; a duração que não é número também não.
+    for (const uso of [
+      { custoUsd: -1, tokensEntrada: 1.5, tokensSaida: Number.NaN },
+      { custoUsd: Number.POSITIVE_INFINITY, tokensEntrada: -3, tokensSaida: 2 ** 60 },
+      { custoUsd: '1', tokensEntrada: '2', tokensSaida: null } as unknown as { custoUsd: number; tokensEntrada: number; tokensSaida: null },
+    ]) {
+      expect(tentar({ duracaoMs: Number.NaN, uso })).toEqual({ ...somado, tokensEntrada: 105 });
+    }
+    // Uma duração negativa, de um relógio que andou para trás, não tira nada do que já foi medido.
+    expect(tentar({ duracaoMs: -50, uso: { custoUsd: 0.5, tokensEntrada: 1, tokensSaida: 2 } })).toEqual({
+      duracaoMs: 2500,
+      custoUsd: 0.75,
+      tokensEntrada: 106,
+      tokensSaida: 42,
+    });
+    expect(obterTarefa(banco, tarefa.id)?.tentativas).toBe(9);
+
+    // A conta sai pela API inteira, dentro do contrato.
+    const doContrato = tarefaParaContrato(obterTarefa(banco, tarefa.id)!);
+    expect(doContrato.gasto).toEqual({ duracaoMs: 2500, custoUsd: 0.75, tokensEntrada: 106, tokensSaida: 42 });
+    expect(EsquemaTarefa.parse(doContrato)).toEqual(doContrato);
+
+    // Fechar a tarefa que não está rodando não soma nada: o gasto só entra com o fim da tentativa.
+    const mensagemId = resposta(tarefa.id);
+    const cheio = { duracaoMs: 999, uso: { custoUsd: 9, tokensEntrada: 9, tokensSaida: 9 } };
+    expect(fecharTentativa(banco, { tarefaId: tarefa.id, fim: falha, sessao: null, mensagemId, gasto: cheio })?.gasto).toEqual(doContrato.gasto);
+    // E a gravação é uma só: se a passagem não entra, a conta volta com a coluna.
+    marcarRodando(banco, tarefa.id, mensagemId, (agora += 10));
+    expect(() =>
+      emTransacao(banco, () => fecharTentativa(banco, { tarefaId: tarefa.id, fim: falha, sessao: null, mensagemId: 'mensagemquenaoha', gasto: cheio })),
+    ).toThrow(/FOREIGN KEY constraint failed/);
+    expect(obterTarefa(banco, tarefa.id)).toMatchObject({ coluna: 'rodando', gasto: doContrato.gasto });
+  });
+
   it('na partida, a tarefa que rodava vira falha da tentativa, com a sessão de antes, e as outras ficam como estavam', () => {
     const outroAmbiente = criarAmbiente(banco, { nome: 'API' }).id;
     const outroBot = criarBot(banco, { nome: 'Outro', instrucoes: '', modelo: null }).id;
@@ -730,7 +795,7 @@ describe('a revisão de uma tarefa', () => {
   it('aprovada, vai para Concluída com o motivo do juiz na passagem', () => {
     const tarefa = emRevisao();
     banco.prepare('UPDATE tarefas SET reprovacoes = 1 WHERE id = ?').run(tarefa.id);
-    const salva = aplicarRevisao(banco, tarefa.id, veredito('aprovada', 'O rodapé foi trocado e o teste passa.'), 5000);
+    const salva = aplicarRevisao(banco, tarefa.id, veredito('aprovada', 'O rodapé foi trocado e o teste passa.'), null, 5000);
     expect(salva).toMatchObject({
       coluna: 'concluida',
       desfecho: 'completa',
@@ -747,7 +812,7 @@ describe('a revisão de uma tarefa', () => {
   it('reprovada, volta para a fila com o lugar que tinha e leva o que o juiz apontou à tentativa seguinte; na segunda seguida, para na pessoa', () => {
     expect(REPROVACOES_ATE_A_PESSOA).toBe(2);
     const tarefa = emRevisao();
-    const primeira = aplicarRevisao(banco, tarefa.id, veredito('reprovada'), 5000)!;
+    const primeira = aplicarRevisao(banco, tarefa.id, veredito('reprovada'), null, 5000)!;
     expect(primeira).toMatchObject({
       coluna: 'pronta',
       prontaEm: 2000,
@@ -768,7 +833,7 @@ describe('a revisão de uma tarefa', () => {
     const fim = fimDaTentativa('completa', { servidorSaindo: false, aprovacaoVencida: false, pedeRevisao: true });
     fecharTentativa(banco, { tarefaId: tarefa.id, fim, sessao: 'conversa-da-tarefa', mensagemId }, 7000);
 
-    const segunda = aplicarRevisao(banco, tarefa.id, veredito('reprovada', 'Ainda falta o teste.'), 8000)!;
+    const segunda = aplicarRevisao(banco, tarefa.id, veredito('reprovada', 'Ainda falta o teste.'), null, 8000)!;
     expect(segunda).toMatchObject({
       coluna: 'revisao',
       desfecho: 'revisao_sem_acordo',
@@ -785,17 +850,44 @@ describe('a revisão de uma tarefa', () => {
   it('a reprovada que nunca teve data de fila ganha a de agora, para caber em Pronta', () => {
     const tarefa = emRevisao();
     banco.prepare('UPDATE tarefas SET pronta_em = NULL WHERE id = ?').run(tarefa.id);
-    expect(aplicarRevisao(banco, tarefa.id, veredito('reprovada'), 5000)).toMatchObject({ coluna: 'pronta', prontaEm: 5000 });
+    expect(aplicarRevisao(banco, tarefa.id, veredito('reprovada'), null, 5000)).toMatchObject({ coluna: 'pronta', prontaEm: 5000 });
   });
 
   it('sem decisão, fica em Revisão à espera da pessoa, e nunca vira aprovação', () => {
     const tarefa = emRevisao();
     banco.prepare('UPDATE tarefas SET reprovacoes = 1 WHERE id = ?').run(tarefa.id);
-    const salva = aplicarRevisao(banco, tarefa.id, veredito('sem_decisao', NOTAS_SEM_DECISAO.atrasada), 5000)!;
+    const salva = aplicarRevisao(banco, tarefa.id, veredito('sem_decisao', NOTAS_SEM_DECISAO.atrasada), null, 5000)!;
     expect(salva).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao', reprovacoes: 1, notaDaRevisao: null, atualizadaEm: 5000 });
     expect(ultima(tarefa.id)).toEqual(['revisao', 'revisao', 'revisao_sem_decisao', NOTAS_SEM_DECISAO.atrasada]);
     expect(esperaOJuiz(salva)).toBe(false);
     expect(tarefasEsperandoOJuiz(banco)).toEqual([]);
+  });
+
+  it('o gasto do turno do juiz soma na conta da tarefa junto com o veredito, seja ele qual for', () => {
+    const gasto = { duracaoMs: 700, uso: { custoUsd: 0.5, tokensEntrada: 30, tokensSaida: 10 } };
+    for (const tipo of ['aprovada', 'reprovada', 'sem_decisao'] as const) {
+      const tarefa = emRevisao();
+      // A tentativa já tinha deixado a conta dela.
+      banco.prepare('UPDATE tarefas SET duracao_ms = 1000, custo_usd = 0.25, tokens_entrada = 100 WHERE id = ?').run(tarefa.id);
+      expect(aplicarRevisao(banco, tarefa.id, veredito(tipo), gasto, 5000)?.gasto, tipo).toEqual({
+        duracaoMs: 1700,
+        custoUsd: 0.75,
+        tokensEntrada: 130,
+        tokensSaida: 10,
+      });
+    }
+    // O juiz cujo motor não informa o gasto soma só a duração; a revisão sem turno do juiz não soma nada.
+    const semUso = emRevisao();
+    expect(aplicarRevisao(banco, semUso.id, veredito('aprovada'), { duracaoMs: 300, uso: null }, 5000)?.gasto).toEqual({ ...GASTO_ZERADO, duracaoMs: 300 });
+    const semTurno = emRevisao();
+    expect(aplicarRevisao(banco, semTurno.id, veredito('sem_decisao', NOTAS_SEM_DECISAO.naoCoube), null, 5000)?.gasto).toEqual(GASTO_ZERADO);
+    // A segunda reprovação, que para na pessoa, também leva a conta do turno que a decidiu.
+    const duasVezes = emRevisao();
+    banco.prepare('UPDATE tarefas SET reprovacoes = ? WHERE id = ?').run(REPROVACOES_ATE_A_PESSOA - 1, duasVezes.id);
+    expect(aplicarRevisao(banco, duasVezes.id, veredito('reprovada'), gasto, 5000)).toMatchObject({
+      desfecho: DESFECHOS.revisaoSemAcordo,
+      gasto: { duracaoMs: 700, custoUsd: 0.5, tokensEntrada: 30, tokensSaida: 10 },
+    });
   });
 
   it('o veredito que chega para uma tarefa que não espera mais o juiz é descartado, sem gravar nada', () => {
@@ -808,7 +900,9 @@ describe('a revisão de uma tarefa', () => {
     const passagensAntes = (banco.prepare('SELECT COUNT(*) AS n FROM tarefa_passagens').get() as { n: number }).n;
     for (const tarefa of [noBacklog, concluida, comAPessoa, semAcordo]) {
       const antes = obterTarefa(banco, tarefa.id);
-      for (const tipo of ['aprovada', 'reprovada', 'sem_decisao'] as const) expect(aplicarRevisao(banco, tarefa.id, veredito(tipo), 9000)).toBeNull();
+      // O gasto do turno do juiz vai embora com o veredito descartado: a conta da tarefa não muda.
+      const gasto = { duracaoMs: 700, uso: { custoUsd: 0.5, tokensEntrada: 30, tokensSaida: 10 } };
+      for (const tipo of ['aprovada', 'reprovada', 'sem_decisao'] as const) expect(aplicarRevisao(banco, tarefa.id, veredito(tipo), gasto, 9000)).toBeNull();
       expect(obterTarefa(banco, tarefa.id)).toEqual(antes);
     }
     expect(aplicarRevisao(banco, 'tarefaquenaoha01', veredito('aprovada'))).toBeNull();

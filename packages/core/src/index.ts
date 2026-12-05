@@ -453,6 +453,25 @@ export const EsquemaTarefaEdicao = z
   .refine((edicao) => Object.values(edicao).some((valor) => valor !== undefined), { message: 'edição vazia' });
 export type TarefaEdicao = z.infer<typeof EsquemaTarefaEdicao>;
 
+/**
+ * O que a tarefa já gastou, somado em todas as tentativas dela e nos turnos do juiz que a revisaram.
+ * A duração é o servidor que mede, em todo turno. O custo e os tokens são o que o motor informou no
+ * fim de cada turno: `null` enquanto nenhum turno informou, e a soma só conta os turnos que
+ * informaram. O custo é a conta que o motor faz, em dólares: com a chave de API ele acompanha a
+ * cobrança, e numa assinatura é uma estimativa do motor, não um valor cobrado. Os tokens de entrada
+ * levam também os lidos e os gravados em cache.
+ */
+export const EsquemaGastoDaTarefa = z.object({
+  duracaoMs: z.number().int().nonnegative(),
+  custoUsd: z.number().nonnegative().nullable(),
+  tokensEntrada: z.number().int().nonnegative().nullable(),
+  tokensSaida: z.number().int().nonnegative().nullable(),
+});
+export type GastoDaTarefa = z.infer<typeof EsquemaGastoDaTarefa>;
+
+/** O gasto da tarefa que ainda não rodou, e o que vale para a tarefa de um servidor anterior ao campo. */
+export const GASTO_ZERADO: GastoDaTarefa = { duracaoMs: 0, custoUsd: null, tokensEntrada: null, tokensSaida: null };
+
 export const EsquemaTarefa = z.object({
   id: Id,
   ambienteId: Id,
@@ -468,6 +487,8 @@ export const EsquemaTarefa = z.object({
    */
   desfecho: Rotulo.nullable(),
   tentativas: z.number().int().nonnegative(),
+  /** Um servidor anterior ao campo não o manda: o app lê a tarefa como se nada tivesse sido medido. */
+  gasto: EsquemaGastoDaTarefa.default(() => ({ ...GASTO_ZERADO })),
   /** Quando entrou em Pronta pela última vez: é o desempate da fila. */
   prontaEm: Instante.nullable(),
   arquivadaEm: Instante.nullable(),

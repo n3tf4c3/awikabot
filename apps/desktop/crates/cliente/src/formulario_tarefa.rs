@@ -220,6 +220,7 @@ mod testes {
             coluna: ColunaDaTarefa::Backlog,
             desfecho: None,
             tentativas: 0,
+            gasto: crate::contrato::GastoDaTarefa::default(),
             pronta_em: None,
             arquivada_em: None,
             criada_em: 1,

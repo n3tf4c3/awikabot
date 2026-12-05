@@ -25,6 +25,7 @@ import {
   EsquemaRespostaTurno,
   EsquemaSaude,
   EsquemaTarefa,
+  GASTO_ZERADO,
   EsquemaTemplate,
   LIMITES,
   MOTOR_PADRAO,
@@ -933,9 +934,11 @@ describe('templates', () => {
     const desligado = await ambiente.pedir(`/v1/templates/${template.id}`, { token, metodo: 'PATCH', corpo: { revisao: 'nenhuma' } });
     expect(desligado.status).toBe(200);
     expect(EsquemaTemplate.parse(await desligado.json())).toMatchObject({ nome: 'Revisado', instrucoes: 'Entregue o resumo.', revisao: 'nenhuma' });
-    expect((await listar()).map((item) => [item.nome, item.revisao]).slice(-2)).toEqual([
-      ['Sem revisão', 'nenhuma'],
+    // Os dois podem nascer no mesmo milissegundo, e aí a ordem entre eles é a do id: a comparação não depende dela.
+    const osDois = (await listar()).map((item) => [item.nome, item.revisao]).slice(-2);
+    expect(osDois.sort(([a = ''], [b = '']) => a.localeCompare(b))).toEqual([
       ['Revisado', 'nenhuma'],
+      ['Sem revisão', 'nenhuma'],
     ]);
 
     // O que sai no aviso é o template como ficou, dentro do contrato.
@@ -1180,6 +1183,10 @@ describe('tarefas (F8)', () => {
     expect(JSON.stringify(eventos)).not.toMatch(/sessao/i);
     const chaves = Object.keys((await (await ambiente.pedir(`/v1/tarefas/${tarefa.id}`, { token })).json()) as object).sort();
     expect(chaves).toEqual(Object.keys(EsquemaTarefa.shape).sort());
+    expect(chaves).toContain('gasto');
+    // A tarefa que nunca rodou sai com a conta inteira e nada medido: duração zero, e custo e tokens sem número.
+    const crua = (await (await ambiente.pedir(`/v1/tarefas/${tarefa.id}`, { token })).json()) as { gasto: unknown };
+    expect(crua.gasto).toEqual(GASTO_ZERADO);
   });
 
   it('recusa tarefa fora do contrato, de bot ou template que não existe, e em ambiente que não existe', async () => {

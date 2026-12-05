@@ -153,6 +153,8 @@ function servir(env: Env, banco: Banco): void {
     esforco: env.AWIKA_JUIZ_ESFORCO,
     pasta: path.join(env.AWIKA_DADOS, 'decisor'),
     gancho: { ganchos, comando: comandoDoGancho(), porta: env.AWIKA_PORTA_GANCHO },
+    // O que o turno do juiz gastou entra na conta da tarefa que ele revisou: quem sabe qual é, é a esteira.
+    aoUso: (pergunta, uso) => esteira?.anotarUsoDoJuiz(pergunta, uso),
   });
   // Criada depois de as tarefas interrompidas virarem falha: com tarefa em Pronta, começa parada.
   esteira = new Esteira({ banco, turnos, barramento, raiz: trabalho, juiz });

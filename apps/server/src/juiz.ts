@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { esquemaDaResposta, type Decisor, type Pergunta } from './decisao';
 import type { Ganchos } from './gancho';
-import type { Motor } from './motor';
+import { usoConferido, type Motor, type UsoDoMotor } from './motor';
 
 /** Quanto a escada espera o juiz. Um turno curto leva segundos; o prazo cobre o motor lento. */
 export const PRAZO_DO_JUIZ_MS = 120_000;
@@ -61,6 +61,12 @@ export interface OpcoesDoJuiz {
    */
   gancho: { ganchos: Ganchos; comando: string; porta: number } | null;
   prazoMs?: number;
+  /**
+   * Chamado quando o turno do juiz termina e o motor informou o que ele gastou, com a pergunta a que
+   * o turno respondia: quem perguntou sabe de que é a conta. Vem antes de a resposta ser devolvida,
+   * e vale também para o turno que falhou ou foi parado, que gastou do mesmo jeito.
+   */
+  aoUso?: (pergunta: Pergunta, uso: UsoDoMotor) => void;
 }
 
 /**
@@ -94,6 +100,8 @@ export function criarJuiz(opcoes: OpcoesDoJuiz): Decisor {
         if (sinal.aborted) turno.parar();
         else sinal.addEventListener('abort', () => turno.parar(), { once: true });
         const resultado = await turno.fim;
+        const uso = usoConferido(resultado.uso);
+        if (uso) opcoes.aoUso?.(pergunta, uso);
         if (resultado.estado !== 'completa') throw new Error(`o turno do juiz terminou como ${resultado.estado}`);
         return resultado.estruturada;
       } finally {

@@ -1491,6 +1491,13 @@ fn parar_tarefa_pelo_cliente() {
     assert_eq!(contado, esperado);
     let concluida = api.obter_tarefa(credencial, &tarefa.id).expect("a tarefa concluída");
     assert_eq!((concluida.coluna, concluida.desfecho.as_deref(), concluida.tentativas), (Concluida, Some("completa"), 2));
+    // A conta das duas tentativas: a parada não informa uso, a completa informa o do motor simulado, e a
+    // duração das duas é o servidor que mede.
+    assert_eq!(
+        (concluida.gasto.custo_usd, concluida.gasto.tokens_entrada, concluida.gasto.tokens_saida),
+        (Some(0.015625), Some(12), Some(8))
+    );
+    assert!(concluida.gasto.duracao_ms > 0, "{:?}", concluida.gasto);
     assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(&concluida));
     assert_eq!(mesa.quadro.acoes(&concluida), [Acao::Arquivar]);
     // A conversa da tarefa tem as duas tentativas, e o pedido da segunda avisa que é outra.

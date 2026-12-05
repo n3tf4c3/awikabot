@@ -25,6 +25,8 @@ import {
   EsquemaInfoDoServidor,
   EsquemaSaude,
   EsquemaTarefa,
+  EsquemaGastoDaTarefa,
+  GASTO_ZERADO,
   EsquemaTarefaEdicao,
   EsquemaTarefaEntrada,
   EsquemaTemplate,
@@ -380,6 +382,7 @@ describe('tarefas', () => {
     coluna: 'backlog',
     desfecho: null,
     tentativas: 0,
+    gasto: { duracaoMs: 0, custoUsd: null, tokensEntrada: null, tokensSaida: null },
     prontaEm: null,
     arquivadaEm: null,
     criadaEm: 1,
@@ -450,6 +453,48 @@ describe('tarefas', () => {
     expect(EsquemaListaTarefas.parse({ tarefas: [tarefa] }).tarefas).toHaveLength(1);
     // A sessão do motor é do servidor: a tarefa do contrato não tem onde levá-la.
     expect(Object.keys(EsquemaTarefa.shape)).not.toContain('sessaoMotor');
+  });
+
+  it('a tarefa leva o que gastou; a de um servidor anterior ao campo é lida sem nada medido', () => {
+    const gasto = { duracaoMs: 93_000, custoUsd: 0.4275, tokensEntrada: 18_400, tokensSaida: 2100 };
+    expect(EsquemaTarefa.parse({ ...tarefa, gasto }).gasto).toEqual(gasto);
+    // O motor que não informa custo nem tokens deixa os três sem número, com a duração que o servidor mediu.
+    expect(EsquemaTarefa.parse({ ...tarefa, gasto: { ...GASTO_ZERADO, duracaoMs: 1200 } }).gasto).toEqual({
+      duracaoMs: 1200,
+      custoUsd: null,
+      tokensEntrada: null,
+      tokensSaida: null,
+    });
+
+    // O servidor antigo não manda o campo: nada foi medido, e o custo não vira zero.
+    const antiga: Record<string, unknown> = { ...tarefa };
+    delete antiga.gasto;
+    expect(EsquemaTarefa.parse(antiga)).toEqual(tarefa);
+    expect(EsquemaTarefa.parse(antiga).gasto).toEqual(GASTO_ZERADO);
+    // Cada tarefa lida fica com o gasto dela: mexer no de uma não mexe no padrão nem no de outra.
+    const lida = EsquemaTarefa.parse(antiga);
+    lida.gasto.duracaoMs = 5;
+    expect(EsquemaTarefa.parse(antiga).gasto).toEqual(GASTO_ZERADO);
+    expect(GASTO_ZERADO).toEqual({ duracaoMs: 0, custoUsd: null, tokensEntrada: null, tokensSaida: null });
+    expect(EsquemaEvento.parse({ tipo: 'tarefa_salva', tarefa: antiga })).toEqual({ tipo: 'tarefa_salva', tarefa });
+
+    // O gasto que vem tem de vir inteiro e dentro do que se mede: nada negativo, e duração e tokens sem fração.
+    for (const errado of [
+      { ...gasto, duracaoMs: -1 },
+      { ...gasto, duracaoMs: 1.5 },
+      { ...gasto, duracaoMs: null },
+      { ...gasto, custoUsd: -0.01 },
+      { ...gasto, custoUsd: '0.4' },
+      { ...gasto, custoUsd: Number.POSITIVE_INFINITY },
+      { ...gasto, tokensEntrada: 1.5 },
+      { ...gasto, tokensSaida: -2 },
+      { duracaoMs: 10, custoUsd: null, tokensEntrada: null },
+      null,
+      7,
+    ]) {
+      expect(EsquemaTarefa.safeParse({ ...tarefa, gasto: errado }).success, JSON.stringify(errado)).toBe(false);
+    }
+    expect(EsquemaGastoDaTarefa.parse({ ...gasto, custoUsd: 0 }).custoUsd).toBe(0);
   });
 
   it('a passagem leva de onde e para onde, e a de criação não vem de coluna nenhuma', () => {

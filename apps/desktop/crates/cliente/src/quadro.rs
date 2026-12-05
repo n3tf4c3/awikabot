@@ -728,6 +728,7 @@ mod testes {
             coluna,
             desfecho: None,
             tentativas: 0,
+            gasto: crate::contrato::GastoDaTarefa::default(),
             pronta_em: None,
             arquivada_em: None,
             criada_em: n,
@@ -1652,5 +1653,25 @@ mod testes {
     #[test]
     fn a_frase_do_servidor_anterior_fala_do_servidor() {
         assert!(SERVIDOR_ANTERIOR.starts_with("Este servidor ainda não tem ambientes"));
+    }
+
+    #[test]
+    fn a_tarefa_de_um_servidor_anterior_ao_gasto_e_lida_sem_nada_medido() {
+        use crate::contrato::GastoDaTarefa;
+
+        // Um servidor anterior ao campo não o manda: a tarefa é lida, com duração zero e sem custo nem tokens.
+        let mut sem_o_campo = serde_json::to_value(tarefa(1, Backlog)).expect("a tarefa em JSON");
+        assert!(sem_o_campo.as_object_mut().expect("um objeto").remove("gasto").is_some());
+        let lida: Tarefa = serde_json::from_value(sem_o_campo.clone()).expect("a tarefa do servidor anterior");
+        assert_eq!(lida, tarefa(1, Backlog));
+        assert_eq!(lida.gasto, GastoDaTarefa { duracao_ms: 0, custo_usd: None, tokens_entrada: None, tokens_saida: None });
+
+        // O servidor de agora manda a conta inteira, com o custo em fração.
+        sem_o_campo["gasto"] = serde_json::json!({ "duracaoMs": 93000, "custoUsd": 0.4275, "tokensEntrada": 18400, "tokensSaida": 2100 });
+        let com_a_conta: Tarefa = serde_json::from_value(sem_o_campo).expect("a tarefa com o gasto");
+        assert_eq!(
+            com_a_conta.gasto,
+            GastoDaTarefa { duracao_ms: 93_000, custo_usd: Some(0.4275), tokens_entrada: Some(18_400), tokens_saida: Some(2100) }
+        );
     }
 }

@@ -5,6 +5,7 @@ import { obterBot } from './bots';
 import { ultimaRespostaDaTarefa } from './conversa';
 import { subirEscada, type Decisor, type Pergunta } from './decisao';
 import type { Barramento } from './eventos';
+import type { UsoDoMotor } from './motor';
 import { NOTAS_SEM_DECISAO, perguntaDaRevisao, semDecisao, vereditoDaEscada, type Veredito } from './revisao';
 import {
   aplicarRevisao,
@@ -14,6 +15,7 @@ import {
   tarefaParaContrato,
   tarefasEsperandoOJuiz,
   textoDaTentativa,
+  type GastoDoTurno,
   type TarefaInterna,
 } from './tarefas';
 import { obterTemplate } from './templates';
@@ -27,7 +29,8 @@ import type { GestorDeTurnos } from './turnos';
  * Antes da fila, a esteira leva ao juiz as tarefas em Revisão que esperam por ele. O turno do juiz
  * ocupa uma vaga do limite de turnos, como o de um bot, mas não ocupa bot nem ambiente: enquanto a
  * entrega é julgada, os dois seguem livres para outra tarefa. O resultado é gravado quando o juiz
- * responde, e a fila é olhada de novo.
+ * responde, e a fila é olhada de novo. O que o turno do juiz gastou entra na conta da tarefa que ele
+ * revisou, na mesma gravação do resultado.
  *
  * Depois de uma partida do servidor, nada começa sozinho: havendo tarefa em Pronta, a esteira
  * começa parada, e só a pessoa a retoma. O estado é só de memória, refeito a cada partida.
@@ -40,24 +43,40 @@ export class Esteira {
   private outraRodada = false;
   /** As tarefas cuja entrega está com o juiz agora: nenhuma é perguntada duas vezes. */
   private readonly julgando = new Set<string>();
+  /**
+   * O que o motor informou do turno do juiz, pela pergunta a que ele respondia. A pergunta é o
+   * objeto que a esteira entregou ao juiz: é por ele que a conta acha a tarefa. O que ninguém vier
+   * buscar some com a pergunta.
+   */
+  private readonly usosDoJuiz = new WeakMap<Pergunta, UsoDoMotor>();
   private readonly banco: Banco;
   private readonly turnos: GestorDeTurnos;
   private readonly barramento: Barramento;
   private readonly raiz: string;
   private readonly juiz: Decisor | null;
+  private readonly relogio: () => number;
 
   /**
    * Criada na partida, depois de as tarefas que rodavam virarem falha e de as que esperavam o juiz
    * passarem a esperar a pessoa. `raiz` é a pasta `trabalho`, onde mora a pasta de cada ambiente.
    * `juiz` é quem revisa a entrega das tarefas cujo template pede revisão; sem ele, toda revisão vai
-   * à pessoa.
+   * à pessoa. `relogio` mede quanto a revisão durou, em milissegundos; o padrão é o do processo, que
+   * só anda para a frente.
    */
-  constructor(deps: { banco: Banco; turnos: GestorDeTurnos; barramento: Barramento; raiz: string; juiz?: Decisor | null }) {
+  constructor(deps: {
+    banco: Banco;
+    turnos: GestorDeTurnos;
+    barramento: Barramento;
+    raiz: string;
+    juiz?: Decisor | null;
+    relogio?: () => number;
+  }) {
     this.banco = deps.banco;
     this.turnos = deps.turnos;
     this.barramento = deps.barramento;
     this.raiz = deps.raiz;
     this.juiz = deps.juiz ?? null;
+    this.relogio = deps.relogio ?? (() => performance.now());
     // A tarefa que espera em Pronta foi posta lá antes desta partida: pode ser de antes de uma
     // queda, ou de um backup restaurado. Quem decide se ela roda agora é a pessoa.
     this.andando = !haTarefaPronta(this.banco);
@@ -75,6 +94,15 @@ export class Esteira {
     }
     this.despachar();
     return this.estado();
+  }
+
+  /**
+   * O juiz diz o que o turno dele gastou, com a pergunta a que respondia (a opção `aoUso` de
+   * `criarJuiz`). Fica guardado até o resultado dessa revisão ser gravado. O que chega depois disso,
+   * como o do turno que estourou o prazo e só então terminou, não entra em conta nenhuma.
+   */
+  anotarUsoDoJuiz(pergunta: Pergunta, uso: UsoDoMotor): void {
+    this.usosDoJuiz.set(pergunta, uso);
   }
 
   /**
@@ -177,21 +205,32 @@ export class Esteira {
    * pessoa. A vaga só volta depois de o turno do juiz acabar de fato: a escada desiste do decisor
    * que estoura o prazo sem esperar o processo dele fechar, e a vaga solta antes disso deixaria o
    * servidor rodar um turno a mais que o limite.
+   *
+   * A revisão entra na conta da tarefa junto com o veredito: a duração, do pedido ao juiz até a
+   * gravação, e o que o motor informou do turno dele, se já chegou. Com o servidor saindo nada é
+   * gravado, e a conta desse turno se perde com o veredito.
    */
   private async julgar(tarefaId: string, pergunta: Pergunta, juiz: Decisor, parada: AbortSignal, vaga: () => void): Promise<void> {
     let turnoDoJuiz: Promise<unknown> = Promise.resolve();
+    /** A pergunta como chegou ao juiz: é com ela que ele diz o que o turno gastou. */
+    const entregue: { pergunta: Pergunta | null } = { pergunta: null };
     const degrau: Decisor = {
       id: juiz.id,
       prazoMs: juiz.prazoMs,
       decidir: (feita, prazo) => {
+        entregue.pergunta = feita;
         const resposta = juiz.decidir(feita, AbortSignal.any([prazo, parada]));
         turnoDoJuiz = resposta.catch(() => undefined);
         return resposta;
       },
     };
+    const inicio = this.relogio();
     try {
       const veredito = vereditoDaEscada(await subirEscada([degrau], pergunta));
-      if (!this.turnos.saindo()) this.gravar(tarefaId, veredito);
+      if (!this.turnos.saindo()) {
+        const uso = entregue.pergunta === null ? null : (this.usosDoJuiz.get(entregue.pergunta) ?? null);
+        this.gravar(tarefaId, veredito, { duracaoMs: this.relogio() - inicio, uso });
+      }
       this.julgando.delete(tarefaId);
     } catch (erro) {
       // O veredito não entrou no banco, e a tarefa continua à espera do juiz. Ela fica marcada como
@@ -209,9 +248,12 @@ export class Esteira {
     if (!this.turnos.saindo()) this.despachar();
   }
 
-  /** Grava o veredito e avisa os apps. Se a tarefa não espera mais o juiz, o veredito é descartado e nada sai. */
-  private gravar(tarefaId: string, veredito: Veredito): void {
-    const salva = aplicarRevisao(this.banco, tarefaId, veredito);
+  /**
+   * Grava o veredito, com o gasto do turno do juiz se houve um, e avisa os apps. Se a tarefa não
+   * espera mais o juiz, o veredito é descartado, o gasto vai com ele e nada sai.
+   */
+  private gravar(tarefaId: string, veredito: Veredito, gasto: GastoDoTurno | null = null): void {
+    const salva = aplicarRevisao(this.banco, tarefaId, veredito, gasto);
     if (!salva) return;
     if (veredito.tipo === 'sem_decisao') console.warn(`esteira: revisão sem decisão: ${veredito.nota}`);
     this.barramento.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(salva) });

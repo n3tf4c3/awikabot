@@ -106,6 +106,7 @@ export class GestorDeTurnos {
   private readonly ligacao: LigacaoDeAprovacoes | null;
   private readonly intervaloGravacaoMs: number;
   private readonly aoLiberar: (() => void) | null;
+  private readonly relogio: () => number;
 
   constructor(deps: {
     banco: Banco;
@@ -122,6 +123,11 @@ export class GestorDeTurnos {
      * é chamado.
      */
     aoLiberar?: () => void;
+    /**
+     * O relógio que mede a duração de um turno de tarefa, em milissegundos. O padrão é o do processo,
+     * que só anda para a frente: um acerto da hora do sistema no meio do turno não muda a conta.
+     */
+    relogio?: () => number;
   }) {
     this.banco = deps.banco;
     this.motor = deps.motor;
@@ -131,6 +137,7 @@ export class GestorDeTurnos {
     this.ligacao = deps.aprovacoes ?? null;
     this.intervaloGravacaoMs = deps.intervaloGravacaoMs ?? INTERVALO_GRAVACAO_PARCIAL_MS;
     this.aoLiberar = deps.aoLiberar ?? null;
+    this.relogio = deps.relogio ?? (() => performance.now());
   }
 
   /** O servidor recebeu o pedido de parada. Quem espera um turno de fora confere antes de gravar o que ele devolveu. */
@@ -250,6 +257,9 @@ export class GestorDeTurnos {
     const token = ligacao?.ganchos.registrar({ botId: bot.id, mensagemId: resposta.id, pasta, tarefaId }) ?? null;
 
     this.parciais.set(resposta.id, '');
+    // A duração do turno é do servidor: começa aqui, antes de o motor subir, e termina quando o
+    // resultado dele chega. Vale para todo motor, informe ele o gasto ou não.
+    const inicio = this.relogio();
     let turno: TurnoEmCurso;
     try {
       turno = this.motor({
@@ -293,7 +303,7 @@ export class GestorDeTurnos {
     this.fechos.set(
       bot.id,
       turno.fim.then((resultado) => {
-        this.concluir(bot.id, resposta.id, token, origem.tarefa, resultado);
+        this.concluir(bot.id, resposta.id, token, origem.tarefa, resultado, this.relogio() - inicio);
       }),
     );
 
@@ -366,7 +376,14 @@ export class GestorDeTurnos {
     this.gravacoes.clear();
   }
 
-  private concluir(botId: string, mensagemId: string, token: string | null, tarefa: TarefaDoTurno | null, resultado: ResultadoMotor): void {
+  private concluir(
+    botId: string,
+    mensagemId: string,
+    token: string | null,
+    tarefa: TarefaDoTurno | null,
+    resultado: ResultadoMotor,
+    duracaoMs: number,
+  ): void {
     this.ativos.delete(botId);
     this.fechos.delete(botId);
     this.parciais.delete(mensagemId);
@@ -386,16 +403,17 @@ export class GestorDeTurnos {
       const mensagem = concluirMensagem(this.banco, mensagemId, resultado.texto, resultado.estado);
       this.barramento.publicar({ tipo: 'turno_terminado', botId, mensagem });
     } else {
-      this.concluirDaTarefa(botId, mensagemId, tarefa, resultado, aprovacaoVencida);
+      this.concluirDaTarefa(botId, mensagemId, tarefa, resultado, aprovacaoVencida, duracaoMs);
     }
     // O estado já está limpo: quem é chamado aqui pode começar outro turno.
     if (!this.encerrando) this.aoLiberar?.();
   }
 
   /**
-   * O fim da tentativa de uma tarefa. A resposta, a sessão da tarefa, a coluna, o desfecho e a
-   * passagem entram numa gravação só: a tarefa não sai de Rodando com a resposta em andamento. A
-   * sessão do bot fica como estava.
+   * O fim da tentativa de uma tarefa. A resposta, a sessão da tarefa, a coluna, o desfecho, a
+   * passagem e o gasto do turno entram numa gravação só: a tarefa não sai de Rodando com a resposta
+   * em andamento, nem com a conta por fazer. O gasto soma em toda tentativa, termine ela como
+   * terminar. A sessão do bot fica como estava.
    */
   private concluirDaTarefa(
     botId: string,
@@ -403,6 +421,7 @@ export class GestorDeTurnos {
     tarefa: TarefaDoTurno,
     resultado: ResultadoMotor,
     aprovacaoVencida: boolean,
+    duracaoMs: number,
   ): void {
     const fim = fimDaTentativa(resultado.estado, {
       servidorSaindo: this.encerrando,
@@ -411,7 +430,13 @@ export class GestorDeTurnos {
     });
     const { mensagem, salva } = emTransacao(this.banco, () => ({
       mensagem: concluirMensagem(this.banco, mensagemId, resultado.texto, resultado.estado),
-      salva: fecharTentativa(this.banco, { tarefaId: tarefa.id, fim, sessao: resultado.sessao, mensagemId }),
+      salva: fecharTentativa(this.banco, {
+        tarefaId: tarefa.id,
+        fim,
+        sessao: resultado.sessao,
+        mensagemId,
+        gasto: { duracaoMs, uso: resultado.uso ?? null },
+      }),
     }));
     this.barramento.publicar({ tipo: 'tarefa_turno_terminado', tarefaId: tarefa.id, mensagem });
     if (salva) this.barramento.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(salva) });

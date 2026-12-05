@@ -1744,6 +1744,7 @@ Hoje um bot é uma conversa só, numa pasta só dele, e o acesso (assinatura ou 
    Verificar: entrega aprovada e reprovada; a resposta do juiz fora do esquema sobe à pessoa; duas rodadas sem acordo param na pessoa.
    Feito em 05/12, no servidor e no contrato, a primeira parte: o juiz. A tarefa de um template com revisão passa por ele antes de concluir: aprovada, conclui; reprovada, volta uma vez a quem a executou, com o comentário; duas reprovações seguidas e toda resposta que não é decisão param na pessoa. Só com juiz de mentira e com o motor simulado. Pendentes: o bot com o template de revisor, que é a segunda parte do passo, e a tela, que vem a seguir no desktop (o campo da revisão no template, e os botões e a nota na tarefa em Revisão). Ver "Etapa 8, passo 4: resultado da revisão pelo juiz".
 5. **Tentativas e custo por tarefa**: quantas vezes rodou e quanto gastou, onde o motor informar.
+   Feito em 05/12, no servidor e no contrato: a tarefa leva o `gasto` dela, somado em todas as tentativas e nos turnos do juiz. A duração é medida pelo servidor, em todo motor; o custo e os tokens são o que o motor informa, e ficam nulos quando ele não informa. Só o Claude Code informa, e os nomes dos campos de tokens dele não foram vistos num evento real; o Codex e o Antigravity não informam nada. Quantas vezes a tarefa rodou já estava nela desde o passo 2 (`tentativas`). Só com motores de mentira e com o simulado. Pendente: a tela, no desktop e no celular. Ver "Etapa 8, passo 5: resultado das tentativas e do custo por tarefa".
 
 ### Decisões que são do titular
 
@@ -2002,6 +2003,91 @@ Não feito nem visto:
 - o servidor do Pi continua na versão anterior: nada deste passo foi posto no ar.
 
 O que falta do passo 4 é o bot revisor; antes dele vem a tela da revisão no desktop.
+
+## Etapa 8, passo 5: resultado das tentativas e do custo por tarefa (2026-12-05)
+
+O servidor passou a guardar o que cada tarefa gastou, e o contrato, a entregar essa conta aos apps. Nenhuma tela mudou: o desktop só foi ajustado para compilar com o contrato novo, e o celular não foi tocado. Nenhum motor de verdade rodou, e nenhum binário foi instalado.
+
+O que entrou:
+
+- **Contrato** (`packages/core`): a tarefa ganhou `gasto` (`EsquemaGastoDaTarefa`), com `duracaoMs`, inteiro, `custoUsd`, número ou nulo, e `tokensEntrada` e `tokensSaida`, inteiros ou nulos. A tarefa de um servidor anterior ao campo é lida com a conta zerada (`GASTO_ZERADO`). O contrato em Rust foi gerado de novo.
+- **Banco**: a migração 12 só acrescenta quatro colunas a `tarefas`: `duracao_ms`, com padrão zero, e `custo_usd`, `tokens_entrada` e `tokens_saida`, que nascem nulas. Não há tabela por tentativa.
+- **O que o motor informa** (`motor.ts`): o resultado de um turno ganhou `uso`, opcional, com o custo e os tokens de entrada e de saída, cada um nulo quando o motor não o informa. O custo só vale se for número finito e não negativo, e os tokens, inteiro não negativo; o resto vira nulo, nunca zero.
+- **Claude Code** (`usoDoResultado`, em `motor-claude-code.ts`): lê do evento `result` o `total_cost_usd` e, de `usage`, `output_tokens` e a soma de `input_tokens`, `cache_creation_input_tokens` e `cache_read_input_tokens`. O turno parado ou falho que chegou a emitir o evento também entrega o gasto.
+- **Codex e Antigravity**: os drivers não leem gasto nenhum, e custo e tokens ficam nulos.
+- **Duração** (`turnos.ts`): o gestor mede cada turno de tarefa com o relógio do processo, do instante antes de o motor subir até o resultado chegar. Vale para todo motor.
+- **A soma** (`somarGasto`, em `tarefas.ts`): entra na transação que fecha a tentativa (`fecharTentativa`). A duração sempre soma. O custo e os tokens só mudam no que o turno informou: o que ele não informou fica como estava, nulo ou não.
+- **O turno do juiz** (`juiz.ts`, `esteira.ts`): `criarJuiz` ganhou a opção `aoUso`, chamada com a pergunta e o uso quando o turno dele termina. A esteira guarda o uso pela pergunta e, na transação que grava o veredito (`aplicarRevisao`), soma à tarefa a duração da revisão e esse uso. A interface `Decisor` não mudou.
+- **Motor simulado e motor dirigido**: o simulado informa o mesmo gasto, `USO_SIMULADO`, em todo turno que termina completo, o de decisão inclusive; no dirigido, o teste escolhe o uso de cada turno.
+- **Eventos**: nenhum novo. O `tarefa_salva` que já saía no fim da tentativa e no veredito leva a conta.
+- **`pnpm verificar`**: o F8 ganhou o passo "tentativas e gasto", descrito na tabela das verificações.
+
+O que cada motor informa, e de onde vem o nome de cada campo:
+
+| Motor, na versão do `Dockerfile` | O que o driver lê | O que o repositório tem sobre o nome |
+|---|---|---|
+| Claude Code 2.1.330 | `total_cost_usd`, no evento `result` | As provas `spike/motor-claude-code/prova/prova.mjs` e `spike/motores-etapa-7/orquestrador/prova-orquestrador.mjs`, feitas para a mesma versão, leem esse campo do evento `result` do motor de verdade. O valor que veio não ficou gravado em lugar nenhum. |
+| Claude Code 2.1.330 | `input_tokens`, `output_tokens`, `cache_creation_input_tokens` e `cache_read_input_tokens`, dentro de `usage`, no evento `result` | Nada: os nomes não aparecem em prova, gravação nem documento do repositório. São lidos de forma defensiva, e nenhum evento real foi visto com eles. Se não vierem assim, os tokens ficam nulos. |
+| Codex 0.172.0 | nada | Só o `usage` do `turn.completed` do `codex exec --json` (`spike/motores-etapa-7/prova/prova.mjs`), que não é o `app-server` que o driver usa; a prova do `app-server` não lê uso. |
+| Antigravity 1.5.18 | nada | A prova do ACP (`spike/motores-etapa-7/prova/prova-agy-acp.mjs`), a interface que o driver usa, tenta `usage` e `_meta` na resposta de `session/prompt`, e não registrou o que veio. A outra prova lê `usage` do `agy -p`, que o driver não usa. |
+
+Decisões que o titular pode rever (detalhe em `docs/decisoes.md`):
+
+1. O gasto é uma conta só por tarefa, com as tentativas e os turnos do juiz somados; não há o gasto de cada tentativa.
+2. Custo e tokens ficam nulos enquanto nenhum turno informa, e o turno que não informa não muda o que havia. Um número pode ser a soma de só parte dos turnos.
+3. Os tokens de entrada são um número só: a entrada comum, os gravados em cache e os lidos dele. Campo de cache ausente conta zero; campo de cache que veio inválido deixa a entrada nula.
+4. A duração é do servidor, pelo relógio do processo, e inclui a espera por aprovação dentro do turno. A do juiz vai do pedido a ele até a gravação do veredito.
+5. O gasto do turno parado ou falho também soma, quando o motor o informou.
+6. O turno do juiz entra na conta da tarefa que ele revisou, sem separar o juiz de quem executou.
+7. O gasto do turno do juiz se perde com o veredito descartado, com o servidor saindo e quando o turno termina depois de o resultado estar gravado. A conta pode dizer menos do que foi gasto, nunca gasto de um turno cujo resultado não entrou.
+8. O Codex e o Antigravity ficam sem custo e sem tokens até alguém ver o fim de um turno de verdade deles.
+
+Divergências do desenho para o código:
+
+- O uso do juiz chega à esteira por `aoUso(pergunta, uso)`, e a esteira o guarda pela pergunta que entregou ao juiz (`anotarUsoDoJuiz`). É o que liga o turno à tarefa sem mudar `Decisor`.
+- `aplicarRevisao` recebe o gasto do turno do juiz como parâmetro, antes de `agora`, e `fecharTentativa`, num campo opcional dos dados.
+- O que o driver entrega é conferido de novo na hora da soma (`usoConferido`): quem soma não confia no que não conferiu.
+- O motor simulado não informa gasto no turno parado, como um motor morto antes de fazer a conta. O custo dele é uma fração exata em binário, para a soma de vários turnos ser comparada por igualdade.
+- O gerador do contrato em Rust (`contrato-rust.ts`) aprendeu o número com fração e o campo de objeto com valor padrão, que a tarefa ainda não tinha.
+- O processo de mentira do Claude Code ganhou `CLAUDE_DE_MENTIRA_RESULTADO`, por onde um teste põe campos no evento `result`.
+- O teste da migração 11, do passo 4, passou a esperar as colunas da 12, porque abre o banco com o servidor de agora.
+- Um teste do passo 4 falhava de vez em quando e foi consertado: `app.test.ts` comparava a ordem de dois templates criados no mesmo milissegundo. Agora compara sem depender dela.
+- O roteiro do `pnpm verificar` (`.claude/skills/verificar/SKILL.md`) foi atualizado junto com os documentos pedidos.
+
+| Verificação | Resultado |
+|---|---|
+| O gasto lido do evento do Claude Code | Passa por teste. `motor-claude-code.test.ts`, no bloco "o gasto que o Claude Code informa no fim do turno": o evento com todos os campos, o evento sem eles, cada campo sozinho, e valor negativo, texto, fração de token, `NaN` e infinito, que viram nulo; e o driver, contra o processo de mentira, no turno completo, no que termina com erro, no que não informa gasto e no que informa valores inválidos. O evento é montado pelo teste, não gravado do motor. |
+| A soma de duas tentativas, e o motor que não informa | Passa por teste. `esteira.test.ts` ("a duração e o uso de cada tentativa somam na tarefa, termine ela como terminar, e o motor que não informa não zera o que havia") e `tarefas.test.ts` ("o gasto de cada tentativa soma na conta da tarefa: a duração sempre, e o custo e os tokens só no que o turno informou"). |
+| A duração medida | Passa por teste. `esteira.test.ts`, com o relógio do teste, e `contrato-app.test.ts`, com o relógio de verdade e uma aprovação no meio do turno. |
+| O que não é número não entra na conta | Passa por teste. `esteira.test.ts` ("o que o driver entrega fora do que é número não entra na conta, e o turno de conversa do bot não mexe em tarefa nenhuma"). |
+| O gasto do juiz somado | Passa por teste. `esteira.test.ts` ("o turno do juiz soma na conta da tarefa que ele revisou: quanto a revisão durou e o que o motor informou" e "o turno do juiz que falha gasta do mesmo jeito, e a conta entra com a revisão sem decisão"), `tarefas.test.ts` ("o gasto do turno do juiz soma na conta da tarefa junto com o veredito, seja ele qual for") e `juiz.test.ts` (o `aoUso`, pelo processo de mentira do Claude Code e por um motor de resultado fixo, no turno que decide, no que falha e no parado). |
+| O gasto do juiz que se perde | Passa por teste. `esteira.test.ts` ("o gasto do turno do juiz se perde com o veredito descartado e com o servidor saindo" e "do juiz que estoura o prazo, a espera entra na conta, e o uso que ele informa depois de a revisão estar gravada não entra") e `tarefas.test.ts` (o veredito descartado, sem gravar nada). |
+| Migração 12 sobre um banco na versão 11 com dados | Passa por teste. `banco.test.ts` ("ganha as colunas do gasto ao abrir, sem recriar tabela e sem perder tarefas nem passagens, e a conta de cada tarefa começa do zero"). |
+| Rotas e contrato | Passa por teste. As respostas com a tarefa são conferidas contra o esquema em `app.test.ts` (o `gasto` na lista de chaves da tarefa) e em `esteira.test.ts`; o contrato, em `packages/core/src/index.test.ts` ("a tarefa leva o que gastou; a de um servidor anterior ao campo é lida sem nada medido"). Nenhuma rota nova. |
+| A tarefa de um servidor anterior, no desktop | Passa por teste. `quadro.rs` (`a_tarefa_de_um_servidor_anterior_ao_gasto_e_lida_sem_nada_medido`); e `tests/contrato.rs` (`parar_tarefa_pelo_cliente`) lê do servidor de verdade a conta de duas tentativas. |
+| `pnpm verificar` | O F8 ganhou "tentativas e gasto: a conta da tarefa cresce a cada tentativa e a cada revisão": a tarefa nova sem nada medido; a reprovada duas vezes com 1, 3 e 4 turnos somados, lidos nos eventos `tarefa_salva`, e a duração crescendo; a aprovação da pessoa sem mexer na conta; a tarefa parada com duração e sem custo. O gasto é o fixo do motor simulado, no pacote de produção. |
+
+Provas finais do passo 5, em 05/12, no Windows, nesta árvore:
+
+- `pnpm lint` e `pnpm typecheck`: limpos. `pnpm test`: 212 testes no `core`, 1166 no celular e 921 no servidor, em 31 arquivos, todos passaram.
+- `pnpm server:build`: o pacote saiu. `pnpm verificar`: 49 de 49, duas vezes seguidas, com o motor simulado.
+- Desktop: `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` limpos; `cargo test --workspace` com 576 testes, todos passaram. O desktop só mudou para compilar com o contrato novo, mais um teste da tarefa lida de um servidor anterior.
+- Quebras de propósito: 13 contra os testes (o turno que não informa zerando o custo nulo, o gasto do juiz somado com o veredito descartado ou com o servidor saindo, a duração sem medir, o uso do juiz fora da conta, o cache fora da entrada, a migração com custo zero, a soma com a tarefa fora de Rodando, o juiz que só diz o gasto do turno completo, o custo negativo aceito, o gasto do turno falho sem entrega, a tarefa sem `gasto` recusada pelo contrato e a rota sem o campo) e 1 contra o `pnpm verificar` (o turno do juiz fora da conta). Todas foram pegas por pelo menos um teste ou passo.
+
+Não feito nem visto:
+
+- nenhum motor de verdade rodou: nenhum custo nem contagem de tokens de verdade passou pelo servidor;
+- os nomes dos campos de tokens do Claude Code não foram vistos num evento real, e o do custo só foi visto como nome lido pelas provas, sem valor gravado. Antes de confiar na conta, olha-se o evento `result` de um turno de verdade;
+- não foi conferido se, num turno que retoma a sessão, o custo que o Claude Code informa é só o daquele turno ou o acumulado da conversa; se for o acumulado, a soma das tentativas conta a mais;
+- o Codex e o Antigravity não informam nada: a tarefa de um bot deles só tem a duração;
+- nenhuma tela mostra o gasto, no desktop nem no celular: a conta só se lê pela API;
+- o desktop publicado não foi rodado contra este servidor: o que rodou foi o workspace desta árvore, já com o contrato novo;
+- não há o gasto de cada tentativa, nem o do juiz separado, nem o do turno de conversa de um bot;
+- a tentativa e a revisão interrompidas por uma queda não somam nada, nem a duração;
+- o turno do Claude Code que é parado depois de emitir o evento `result` entrega o gasto pelo código, sem teste: o processo de mentira morre antes de emitir o evento;
+- o servidor do Pi continua na versão anterior: nada deste passo foi posto no ar.
+
+O que falta do passo 5 é a tela, no desktop e depois no celular, e ver o fim de um turno de verdade de cada motor.
 
 ## Riscos
 

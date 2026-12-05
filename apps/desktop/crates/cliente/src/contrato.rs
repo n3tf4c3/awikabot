@@ -329,6 +329,15 @@ pub enum ColunaDaTarefa {
     Concluida,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GastoDaTarefa {
+    pub duracao_ms: u64,
+    pub custo_usd: Option<f64>,
+    pub tokens_entrada: Option<u64>,
+    pub tokens_saida: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tarefa {
@@ -342,6 +351,8 @@ pub struct Tarefa {
     pub coluna: ColunaDaTarefa,
     pub desfecho: Option<String>,
     pub tentativas: u64,
+    #[serde(default)]
+    pub gasto: GastoDaTarefa,
     pub pronta_em: Option<u64>,
     pub arquivada_em: Option<u64>,
     pub criada_em: u64,
