@@ -5,7 +5,10 @@ import { expect, it } from 'vitest';
 // Os scripts do host (`deploy/backup.sh` e `deploy/restaurar.sh`) são shell e não têm workspace
 // próprio: o teste deles, com um `docker` de mentira, roda daqui para entrar em `pnpm test` e na CI.
 // Sem um `sh` no PATH, como num Windows sem as ferramentas do Git, o caso é pulado.
-it('os scripts de backup e de restauração do host passam nos casos de deploy/testes/testar.sh', { timeout: 180_000 }, (contexto) => {
+// O prazo é folgado de propósito: no Windows cada caso abre dezenas de processos, e os 63 casos
+// levaram de 170 a 195 segundos num computador ocupado. Com o prazo de 180 segundos o teste falhava
+// pelo relógio, com todos os casos passando.
+it('os scripts de backup e de restauração do host passam nos casos de deploy/testes/testar.sh', { timeout: 600_000 }, (contexto) => {
   const roteiro = fileURLToPath(new URL('../../../deploy/testes/testar.sh', import.meta.url));
   const execucao = spawnSync('sh', [roteiro], { encoding: 'utf8' });
   if (execucao.error && (execucao.error as NodeJS.ErrnoException).code === 'ENOENT') {
