@@ -61,6 +61,13 @@ const PEDIDOS: Record<string, ZodType> = {
   ChaveDoMotor: core.EsquemaChaveDoMotor,
 };
 
+/**
+ * Os tipos que levam um segredo. O texto de depuração deles (`{:?}`) diz o tipo e o nome de cada
+ * campo, e nunca o valor: um log, um `assert` ou um `dbg!` de quem guarda o tipo não leva o segredo
+ * para um arquivo nem para o terminal. Tipo novo com segredo entra aqui.
+ */
+const SEM_VALOR_NA_DEPURACAO: ReadonlySet<string> = new Set(['ChaveDoMotor']);
+
 const emSnake = (nome: string): string => nome.replace(/[A-Z]/g, (letra) => `_${letra.toLowerCase()}`);
 const emCamel = (nome: string): string => nome.replace(/_([a-z0-9])/g, (_tudo, letra: string) => letra.toUpperCase());
 const emPascal = (nome: string): string => {
@@ -98,6 +105,8 @@ class Gerador {
   private readonly blocos: string[] = [];
   /** Um enum de primeiro nível usado por respostas e por pedidos aparece nas duas listas: sai uma vez só. */
   private readonly enumsDeclarados = new Set<string>();
+  /** Os tipos com segredo que já saíram com o texto de depuração sem valor. */
+  private readonly semValorNaDepuracao = new Set<string>();
 
   private enumDeTexto(nome: string, valores: string[]): void {
     const linhas = valores.map((valor) => `    #[serde(rename = "${valor}")]\n    ${emPascal(valor)},`);
@@ -179,9 +188,30 @@ class Gerador {
 
   private estrutura(nome: string, esquema: Json): void {
     const campos = this.campos(esquema, nome, '    ', true);
+    const comSegredo = SEM_VALOR_NA_DEPURACAO.has(nome);
+    const derivados = comSegredo ? 'Clone, PartialEq, Serialize, Deserialize' : 'Debug, Clone, PartialEq, Serialize, Deserialize';
+    this.blocos.push(`#[derive(${derivados})]\n#[serde(rename_all = "camelCase")]\npub struct ${nome} {\n${campos.join('\n')}\n}`);
+    if (!comSegredo) return;
+    this.semValorNaDepuracao.add(nome);
+    const nomes = Object.keys(ehObjeto(esquema.properties) ? esquema.properties : {}).map(emSnake);
+    const ocultos = nomes.map((campo) => `.field("${campo}", &format_args!("<oculto>"))`).join('');
     this.blocos.push(
-      `#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]\n#[serde(rename_all = "camelCase")]\npub struct ${nome} {\n${campos.join('\n')}\n}`,
+      [
+        '/// Leva um segredo: o texto de depuração diz os campos e nunca o valor deles.',
+        `impl std::fmt::Debug for ${nome} {`,
+        "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {",
+        `        f.debug_struct("${nome}")${ocultos}.finish()`,
+        '    }',
+        '}',
+      ].join('\n'),
     );
+  }
+
+  /** Falha se um tipo da lista de segredos não saiu como estrutura: sairia com o `Debug` derivado, ou nem sairia. */
+  exigirSegredosOcultos(): void {
+    for (const nome of SEM_VALOR_NA_DEPURACAO) {
+      if (!this.semValorNaDepuracao.has(nome)) throw new Error(`contrato-rust: ${nome} leva um segredo e não saiu como estrutura`);
+    }
   }
 
   /** Uma união marcada por um campo de texto fixo vira um enum com esse campo como marca. */
@@ -233,6 +263,7 @@ export function gerarContratoRust(): string {
   const gerador = new Gerador();
   gerador.declarar(paraJson(RESPOSTAS, 'output'));
   gerador.declarar(paraJson(PEDIDOS, 'input'));
+  gerador.exigirSegredosOcultos();
 
   return `// Gerado de packages/core/src/index.ts. Não editar à mão.
 // Para atualizar: pnpm --filter @awikabot/core contrato

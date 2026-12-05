@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { EsquemaTemplate, LIMITES } from '@awikabot/core';
 import { abrirBanco, VERSAO_DO_ESQUEMA } from './banco';
 import { listarBots } from './bots';
-import { apagarTemplate, criarTemplate, editarTemplate, listarTemplates, obterTemplate } from './templates';
+import { apagarTemplate, criarTemplate, editarTemplate, limiteDeTemplatesAtingido, listarTemplates, obterTemplate } from './templates';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-templates-'));
 afterAll(() => {
@@ -71,6 +71,20 @@ describe('templates da pessoa', () => {
     expect(apagarTemplate(banco, criado.id)).toBe(false);
     expect(obterTemplate(banco, criado.id)).toBeNull();
     expect(editarTemplate(banco, criado.id, { nome: 'X' })).toBeNull();
+    banco.close();
+  });
+
+  it('o servidor guarda até LIMITES.templates templates, com os de fábrica na conta, e apagar um abre a vaga', () => {
+    const banco = abrirBanco(':memory:');
+    expect(limiteDeTemplatesAtingido(banco)).toBe(false);
+    const inserir = banco.prepare("INSERT INTO templates (id, nome, instrucoes, criado_em, atualizado_em) VALUES (?, 'T', '', 1, 1)");
+    for (let i = listarTemplates(banco).length; i < LIMITES.templates - 1; i += 1) inserir.run(`cheio${String(i).padStart(11, '0')}`);
+    expect(limiteDeTemplatesAtingido(banco)).toBe(false);
+    const ultimo = criarTemplate(banco, { nome: 'O último que cabe', instrucoes: '' });
+    expect(listarTemplates(banco)).toHaveLength(LIMITES.templates);
+    expect(limiteDeTemplatesAtingido(banco)).toBe(true);
+    expect(apagarTemplate(banco, ultimo.id)).toBe(true);
+    expect(limiteDeTemplatesAtingido(banco)).toBe(false);
     banco.close();
   });
 });

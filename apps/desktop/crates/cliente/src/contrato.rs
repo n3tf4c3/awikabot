@@ -19,6 +19,8 @@ pub mod limites {
     pub const NOME_BOT: usize = 60;
     pub const NOME_TEMPLATE: usize = 60;
     pub const NOME_AMBIENTE: usize = 60;
+    pub const TEMPLATES: usize = 100;
+    pub const AMBIENTES: usize = 200;
     pub const TITULO_TAREFA: usize = 120;
     pub const DESCRICAO_TAREFA: usize = 16000;
     pub const PRIORIDADE_MAXIMA: usize = 3;
@@ -609,8 +611,15 @@ pub struct EscolhaDeAcesso {
     pub modo: ModoDeAcesso,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChaveDoMotor {
     pub chave: String,
+}
+
+/// Leva um segredo: o texto de depuração diz os campos e nunca o valor deles.
+impl std::fmt::Debug for ChaveDoMotor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChaveDoMotor").field("chave", &format_args!("<oculto>")).finish()
+    }
 }

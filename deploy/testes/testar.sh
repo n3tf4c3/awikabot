@@ -98,6 +98,27 @@ mkdir "$raiz/bom"
 cp "$tar_bom" "$tar_bom.sha256" "$raiz/bom/"
 tar_bom="$raiz/bom/$(basename "$tar_bom")"
 
+# Fora do banco, o volume guarda as chaves de API (acessos/) e o login de cada motor. Nada disso
+# entra no arquivo, nem pelo nome nem pelos bytes. A conversa do Codex, vizinha do login dele, entra:
+# é ela que mostra que o backup leu o volume de verdade.
+novo_volume
+mkdir -p "$dados/acessos/codex" "$dados/codex/sessions/2026"
+echo "chave-de-api-de-mentira" >"$dados/acessos/chave-claude-code"
+echo "login-por-chave-de-mentira" >"$dados/acessos/codex/auth.json"
+echo "login-de-mentira-do-claude-code" >"$dados/claude/.credentials.json"
+echo "login-de-mentira-do-codex" >"$dados/codex/auth.json"
+echo "conversa do codex" >"$dados/codex/sessions/2026/conversa.jsonl"
+fazer_backup ''
+tar_do_volume_com_segredos=$(ls "$destino"/*.tar 2>/dev/null | head -n 1)
+tar -tf "$tar_do_volume_com_segredos" >"$raiz/lista" 2>/dev/null || true
+backup_do_volume_com_segredos=$(todas "$(se [ "$estado" -eq 0 ])" "$(se um_backup_bom_em "$destino")" "$(se grep -qxF codex/sessions/2026/conversa.jsonl "$raiz/lista")")
+conferir "volume com chaves de API em acessos/: o backup sai sem nenhuma entrada de acessos/ e sem os bytes das chaves" \
+  "$(todas "$backup_do_volume_com_segredos" "$(se nao grep -q '^acessos' "$raiz/lista")" \
+    "$(se nao grep -qaF -e chave-de-api-de-mentira -e login-por-chave-de-mentira "$tar_do_volume_com_segredos")")"
+conferir "volume com o login dos motores: o backup sai sem claude/.credentials.json, sem codex/auth.json e sem os bytes deles" \
+  "$(todas "$backup_do_volume_com_segredos" "$(se nao grep -qF -e .credentials.json -e auth.json "$raiz/lista")" \
+    "$(se nao grep -qaF -e login-de-mentira-do-claude-code -e login-de-mentira-do-codex "$tar_do_volume_com_segredos")")"
+
 novo_volume
 fazer_backup arquivo-mudou
 conferir "arquivo de bot muda durante a leitura: grava o backup e avisa" \
@@ -269,6 +290,43 @@ for cortado in no-meio no-limite; do
   conferir "arquivo cortado ($cortado de um membro): recusa na listagem, antes de abrir o volume" \
     "$(todas "$(se [ "$estado" -ne 0 ])" "$(se volume_nao_foi_aberto)" "$(se vazio "$dados")")"
 done
+
+# Um arquivo com o que o backup.sh nunca põe nele: as chaves de API e o login de um motor. Primeiro
+# o mesmo conteúdo do backup bom, empacotado de novo aqui, que tem de restaurar: é o que mostra que a
+# recusa dos seguintes vem da entrada a mais, e não do jeito de empacotar.
+mkdir -p "$raiz/intruso/conteudo" "$raiz/intruso/arquivos"
+tar -C "$raiz/intruso/conteudo" -xf "$tar_bom"
+tar -C "$raiz/intruso/conteudo" -cf "$raiz/intruso/arquivos/so-o-do-backup.tar" awikabot.db trabalho claude/projects
+novo_destino_de_restauracao
+restaurar '' "$raiz/intruso/arquivos/so-o-do-backup.tar"
+conferir "arquivo empacotado de novo, só com o que o backup traz: restaura" "$(todas "$(se [ "$estado" -eq 0 ])" "$(se restaurado)")"
+
+mkdir -p "$raiz/intruso/conteudo/acessos/codex" "$raiz/intruso/conteudo/codex"
+echo "chave-de-api-de-mentira" >"$raiz/intruso/conteudo/acessos/chave-claude-code"
+echo "login-por-chave-de-mentira" >"$raiz/intruso/conteudo/acessos/codex/auth.json"
+echo "login-de-mentira-do-claude-code" >"$raiz/intruso/conteudo/claude/.credentials.json"
+echo "login-de-mentira-do-codex" >"$raiz/intruso/conteudo/codex/auth.json"
+while IFS='|' read -r intruso o_que; do
+  tar -C "$raiz/intruso/conteudo" -cf "$raiz/intruso/arquivos/com-intruso.tar" awikabot.db trabalho claude/projects "$intruso"
+  novo_destino_de_restauracao
+  restaurar '' "$raiz/intruso/arquivos/com-intruso.tar"
+  conferir "arquivo que traz $o_que ($intruso): recusa inteiro, antes de abrir o volume, e nada chega a ele" \
+    "$(todas "$(se [ "$estado" -ne 0 ])" "$(se grep -qF 'entradas que um backup do awikabot não tem' "$raiz/saida")" "$(se volume_nao_foi_aberto)" "$(se vazio "$dados")")"
+done <<'INTRUSOS'
+acessos|as chaves de API
+acessos/chave-claude-code|uma chave de API
+acessos/codex/auth.json|o login do Codex pela chave
+claude/.credentials.json|o login do Claude Code
+codex/auth.json|o login do Codex
+INTRUSOS
+
+# As chaves de API que já estão no volume não vêm no backup e têm de ficar como estavam.
+novo_destino_de_restauracao
+mkdir -p "$dados/acessos"
+echo "chave que já estava no volume" >"$dados/acessos/chave-claude-code"
+restaurar ''
+conferir "o volume já tem chaves de API em acessos/: a restauração passa e não mexe nelas" \
+  "$(todas "$(se [ "$estado" -eq 0 ])" "$(se restaurado)" "$(se [ "$(cat "$dados/acessos/chave-claude-code")" = "chave que já estava no volume" ])")"
 
 novo_destino_de_restauracao
 FALSO_NO_AR=1

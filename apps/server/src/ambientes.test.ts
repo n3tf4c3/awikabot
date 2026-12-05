@@ -1,8 +1,8 @@
 // Os ambientes no banco, e a pasta de trabalho de cada um, que sai do id e de mais nada.
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { EsquemaAmbiente } from '@awikabot/core';
-import { apagarAmbiente, criarAmbiente, editarAmbiente, listarAmbientes, obterAmbiente, pastaDoAmbiente } from './ambientes';
+import { EsquemaAmbiente, LIMITES } from '@awikabot/core';
+import { apagarAmbiente, criarAmbiente, editarAmbiente, limiteDeAmbientesAtingido, listarAmbientes, obterAmbiente, pastaDoAmbiente } from './ambientes';
 import { abrirBanco } from './banco';
 import { criarBot } from './bots';
 import { novoId } from './ids';
@@ -51,6 +51,23 @@ describe('ambientes da pessoa', () => {
       // A tarefa de um ambiente não prende o outro.
       expect(apagarAmbiente(banco, vazio.id)).toBe('apagado');
       expect(banco.isTransaction).toBe(false);
+    } finally {
+      banco.close();
+    }
+  });
+
+  it('o servidor guarda até LIMITES.ambientes ambientes, e apagar um abre a vaga', () => {
+    const banco = abrirBanco(':memory:');
+    try {
+      expect(limiteDeAmbientesAtingido(banco)).toBe(false);
+      const inserir = banco.prepare("INSERT INTO ambientes (id, nome, criado_em, atualizado_em) VALUES (?, 'A', 1, 1)");
+      for (let i = 0; i < LIMITES.ambientes - 1; i += 1) inserir.run(`cheio${String(i).padStart(11, '0')}`);
+      expect(limiteDeAmbientesAtingido(banco)).toBe(false);
+      const ultimo = criarAmbiente(banco, { nome: 'O último que cabe' });
+      expect(listarAmbientes(banco)).toHaveLength(LIMITES.ambientes);
+      expect(limiteDeAmbientesAtingido(banco)).toBe(true);
+      expect(apagarAmbiente(banco, ultimo.id)).toBe('apagado');
+      expect(limiteDeAmbientesAtingido(banco)).toBe(false);
     } finally {
       banco.close();
     }

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { EsquemaAmbiente, type Ambiente, type AmbienteEdicao, type AmbienteEntrada } from '@awikabot/core';
+import { EsquemaAmbiente, LIMITES, type Ambiente, type AmbienteEdicao, type AmbienteEntrada } from '@awikabot/core';
 import { emTransacao, type Banco } from './banco';
 import { novoId } from './ids';
 
@@ -45,6 +45,16 @@ export function listarAmbientes(banco: Banco): Ambiente[] {
 export function obterAmbiente(banco: Banco, id: string): Ambiente | null {
   const linha = banco.prepare(`SELECT ${COLUNAS} FROM ambientes WHERE id = ?`).get(id) as unknown as LinhaAmbiente | undefined;
   return linha ? deLinha(linha) : null;
+}
+
+/**
+ * O servidor já guarda `LIMITES.ambientes` ambientes, e não cabe outro. A rota pergunta antes de
+ * criar, no mesmo trecho síncrono da gravação. O teto é o que dá fim à lista, que vai inteira numa
+ * resposta, e à conta de tarefas vivas, que tem teto por ambiente.
+ */
+export function limiteDeAmbientesAtingido(banco: Banco): boolean {
+  const { total } = banco.prepare('SELECT COUNT(*) AS total FROM ambientes').get() as { total: number };
+  return total >= LIMITES.ambientes;
 }
 
 /** A pasta não nasce aqui: só no primeiro turno de uma tarefa do ambiente. */

@@ -12,6 +12,10 @@ export const LIMITES = {
   nomeBot: 60,
   nomeTemplate: 60,
   nomeAmbiente: 60,
+  /** Templates que um servidor guarda, com os três de fábrica na conta. */
+  templates: 100,
+  /** Ambientes que um servidor guarda. O ambiente com tarefa, arquivada inclusive, não se apaga. */
+  ambientes: 200,
   tituloTarefa: 120,
   /** Deixa folga para o título e a frase da nova tentativa caberem em `texto`. */
   descricaoTarefa: 16_000,

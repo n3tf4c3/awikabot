@@ -9,6 +9,7 @@ import {
   PRIORIDADE_PADRAO,
   type ColunaDaTarefa,
   type MovimentoDaTarefa,
+  type TarefaEdicao,
   type TarefaEntrada,
 } from '@awikabot/core';
 import { criarAmbiente } from './ambientes';
@@ -341,6 +342,19 @@ describe('editar tarefa', () => {
     expect(recusada(editarTarefa(banco, tarefa.id, { templateId: 'templatequenaoha' }))).toBe('dados_invalidos');
     expect(recusada(editarTarefa(banco, 'tarefaquenaoha01', { titulo: 'X' }))).toBe('nao_encontrado');
     expect(obterTarefa(banco, tarefa.id)).toEqual(tarefa);
+    expect(banco.isTransaction).toBe(false);
+  });
+
+  it('a tarefa arquivada não se edita, em nenhuma das colunas de que se arquiva', () => {
+    const outro = criarBot(banco, { nome: 'Outro', instrucoes: '', modelo: null }).id;
+    for (const coluna of ['backlog', 'falhou', 'concluida'] as const) {
+      const tarefa = criar({ titulo: `Em ${coluna}` });
+      if (coluna !== 'backlog') porNaColuna(tarefa.id, coluna);
+      const arquivada = aceita(arquivarTarefa(banco, tarefa.id, 3000));
+      const edicoes: TarefaEdicao[] = [{ titulo: 'Outro' }, { descricao: 'Outra' }, { prioridade: 0 }, { templateId: 'tplrevisor000001' }, { botId: outro }];
+      for (const edicao of edicoes) expect(recusada(editarTarefa(banco, tarefa.id, edicao, 4000))).toBe('tarefa_arquivada');
+      expect(obterTarefa(banco, tarefa.id)).toEqual(arquivada);
+    }
     expect(banco.isTransaction).toBe(false);
   });
 });

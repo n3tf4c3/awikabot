@@ -1011,7 +1011,8 @@ impl Janela {
 
     /// Avisa pelo sistema que um bot parou à espera da pessoa. Quem está com a janela na frente
     /// já vê o cartão ou a marca na lista de bots. O aviso não leva o conteúdo do pedido, que
-    /// pode ter dado sensível e apareceria na tela de bloqueio: a decisão é no cartão.
+    /// pode ter dado sensível e apareceria na tela de bloqueio, nem o nome da ferramenta: só diz
+    /// qual bot espera, como o aviso push do celular. A decisão é no cartão.
     fn avisar_pedido(&mut self, aprovacao: &Aprovacao, cx: &mut Context<Self>) {
         if self.na_frente || aprovacao.estado != AprovacaoEstado::Pendente {
             return;
@@ -1024,7 +1025,7 @@ impl Janela {
         cx.show_system_notification(SystemNotification {
             tag: etiqueta_do_aviso(&aprovacao.id).into(),
             title: format!("{bot} pede aprovação").into(),
-            body: format!("Quer usar {}. Abra o awikabot para ver o pedido e decidir.", aprovacao.ferramenta).into(),
+            body: "Abra o awikabot para ver o pedido e decidir.".into(),
             actions: Vec::new(),
         });
         self.avisados.insert(aprovacao.id.clone());

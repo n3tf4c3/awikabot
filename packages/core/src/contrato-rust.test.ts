@@ -19,6 +19,18 @@ describe('contrato em Rust', () => {
     expect(gerado).toContain('pub const MOTOR_PADRAO: &str = "claude-code";');
   });
 
+  it('o tipo que leva a chave de API não deriva Debug: o texto de depuração dele esconde o valor', () => {
+    // Com o `Debug` derivado, um `{:?}` de quem guarda o corpo do pedido escreveria a chave num log.
+    // O teste que formata o tipo de verdade está no cliente do desktop (`chave_do_motor.rs`).
+    const gerado = gerarContratoRust();
+    expect(gerado).toContain('#[derive(Clone, PartialEq, Serialize, Deserialize)]\n#[serde(rename_all = "camelCase")]\npub struct ChaveDoMotor {');
+    expect(gerado).toContain('impl std::fmt::Debug for ChaveDoMotor {');
+    expect(gerado).toContain('f.debug_struct("ChaveDoMotor").field("chave", &format_args!("<oculto>")).finish()');
+    // Só ele: os outros tipos seguem com o `Debug` derivado, que os testes do desktop usam.
+    expect(gerado.match(/impl std::fmt::Debug for /g)).toHaveLength(1);
+    expect(gerado).toContain('#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]\n#[serde(rename_all = "camelCase")]\npub struct EscolhaDeAcesso {');
+  });
+
   it('dá ao campo de resposta com valor padrão o mesmo padrão do esquema', () => {
     // Um servidor anterior ao campo não o manda: o bot dele é do motor padrão, com o esforço padrão.
     const gerado = gerarContratoRust();
