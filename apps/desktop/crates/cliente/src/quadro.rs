@@ -656,6 +656,13 @@ pub fn mensagem_da_recusa(erro: &ErroApi) -> String {
             "O ambiente chegou ao limite de {} tarefas. Arquive as que já terminaram para criar outra.",
             limites::TAREFAS_ATIVAS_POR_AMBIENTE
         ),
+        "tarefa_arquivada" => "A tarefa foi arquivada e não muda mais.".to_owned(),
+        "limite_de_ambientes" => {
+            format!("O servidor chegou ao limite de {} ambientes. Apague um ambiente sem tarefas para criar outro.", limites::AMBIENTES)
+        }
+        "limite_de_templates" => {
+            format!("O servidor chegou ao limite de {} templates. Apague um que nenhuma tarefa usa para criar outro.", limites::TEMPLATES)
+        }
         "ambiente_com_tarefas" => "Só um ambiente sem tarefas pode ser apagado, e as arquivadas também contam.".to_owned(),
         "template_em_uso" => "Há tarefa usando este template. Conclua ou arquive a tarefa, ou troque o template dela.".to_owned(),
         "dados_invalidos" => "O servidor não aceitou os dados. Confira os campos e tente de novo.".to_owned(),
@@ -1520,6 +1527,15 @@ mod testes {
             (
                 recusa(409, "limite_de_tarefas"),
                 "O ambiente chegou ao limite de 200 tarefas. Arquive as que já terminaram para criar outra.",
+            ),
+            (recusa(409, "tarefa_arquivada"), "A tarefa foi arquivada e não muda mais."),
+            (
+                recusa(409, "limite_de_ambientes"),
+                "O servidor chegou ao limite de 200 ambientes. Apague um ambiente sem tarefas para criar outro.",
+            ),
+            (
+                recusa(409, "limite_de_templates"),
+                "O servidor chegou ao limite de 100 templates. Apague um que nenhuma tarefa usa para criar outro.",
             ),
             (recusa(409, "ambiente_com_tarefas"), "Só um ambiente sem tarefas pode ser apagado, e as arquivadas também contam."),
             (recusa(409, "template_em_uso"), "Há tarefa usando este template. Conclua ou arquive a tarefa, ou troque o template dela."),

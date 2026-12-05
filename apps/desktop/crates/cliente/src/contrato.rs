@@ -19,6 +19,8 @@ pub mod limites {
     pub const NOME_BOT: usize = 60;
     pub const NOME_TEMPLATE: usize = 60;
     pub const NOME_AMBIENTE: usize = 60;
+    pub const TEMPLATES: usize = 100;
+    pub const AMBIENTES: usize = 200;
     pub const TITULO_TAREFA: usize = 120;
     pub const DESCRICAO_TAREFA: usize = 16000;
     pub const PRIORIDADE_MAXIMA: usize = 3;

@@ -1,4 +1,4 @@
-import type { Template, TemplateEdicao, TemplateEntrada } from '@awikabot/core';
+import { LIMITES, type Template, type TemplateEdicao, type TemplateEntrada } from '@awikabot/core';
 import type { Banco } from './banco';
 import { novoId } from './ids';
 
@@ -36,6 +36,16 @@ export function listarTemplates(banco: Banco): Template[] {
 export function obterTemplate(banco: Banco, id: string): Template | null {
   const linha = banco.prepare(`SELECT ${COLUNAS} FROM templates WHERE id = ?`).get(id) as unknown as LinhaTemplate | undefined;
   return linha ? deLinha(linha) : null;
+}
+
+/**
+ * O servidor já guarda `LIMITES.templates` templates, com os de fábrica na conta, e não cabe outro.
+ * A rota pergunta antes de criar, no mesmo trecho síncrono da gravação. O teto é o que dá fim à
+ * lista, que vai inteira numa resposta, com as instruções de cada um.
+ */
+export function limiteDeTemplatesAtingido(banco: Banco): boolean {
+  const { total } = banco.prepare('SELECT COUNT(*) AS total FROM templates').get() as { total: number };
+  return total >= LIMITES.templates;
 }
 
 export function criarTemplate(banco: Banco, entrada: TemplateEntrada, agora = Date.now()): Template {

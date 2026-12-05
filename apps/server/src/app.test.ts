@@ -940,6 +940,25 @@ describe('templates', () => {
     expect([apagar.status, await erroDe(apagar)]).toEqual([404, 'nao_encontrado']);
     expect(await listar()).toHaveLength(3);
   });
+
+  it('o teto de templates do servidor responde 409, sem gravar nem avisar, e apagar um abre a vaga', async () => {
+    const inserir = ambiente.banco.prepare("INSERT INTO templates (id, nome, instrucoes, criado_em, atualizado_em) VALUES (?, 'T', '', 1, 1)");
+    // Os três de fábrica contam.
+    for (let i = 3; i < LIMITES.templates; i += 1) inserir.run(`cheio${String(i).padStart(11, '0')}`);
+    const eventos: Evento[] = [];
+    ambiente.barramento.assinar(undefined, (item) => eventos.push(item.evento));
+
+    const recusa = await ambiente.pedir('/v1/templates', { token, corpo: { nome: 'Um a mais', instrucoes: '' } });
+    expect([recusa.status, await erroDe(recusa)]).toEqual([409, 'limite_de_templates']);
+    expect(eventos).toEqual([]);
+    expect(await listar()).toHaveLength(LIMITES.templates);
+    // O teto é de criar: o que existe continua editável.
+    expect((await ambiente.pedir('/v1/templates/tplrevisor000001', { token, metodo: 'PATCH', corpo: { nome: 'Revisor 2' } })).status).toBe(200);
+
+    expect((await ambiente.pedir('/v1/templates/tplpesquisador01', { token, metodo: 'DELETE' })).status).toBe(204);
+    expect((await ambiente.pedir('/v1/templates', { token, corpo: { nome: 'Agora cabe', instrucoes: '' } })).status).toBe(201);
+    expect(await listar()).toHaveLength(LIMITES.templates);
+  });
 });
 
 describe('ambientes (F8)', () => {
@@ -996,6 +1015,24 @@ describe('ambientes (F8)', () => {
     const apagar = await ambiente.pedir('/v1/ambientes/abcdefgh12345678', { token, metodo: 'DELETE' });
     expect([apagar.status, await erroDe(apagar)]).toEqual([404, 'nao_encontrado']);
     expect(await listar()).toEqual([site]);
+  });
+
+  it('o teto de ambientes do servidor responde 409, sem gravar nem avisar, e apagar um abre a vaga', async () => {
+    const inserir = ambiente.banco.prepare("INSERT INTO ambientes (id, nome, criado_em, atualizado_em) VALUES (?, 'A', 1, 1)");
+    for (let i = 0; i < LIMITES.ambientes; i += 1) inserir.run(`cheio${String(i).padStart(11, '0')}`);
+    const eventos: Evento[] = [];
+    ambiente.barramento.assinar(undefined, (item) => eventos.push(item.evento));
+
+    const recusa = await ambiente.pedir('/v1/ambientes', { token, corpo: { nome: 'Um a mais' } });
+    expect([recusa.status, await erroDe(recusa)]).toEqual([409, 'limite_de_ambientes']);
+    expect(eventos).toEqual([]);
+    expect(await listar()).toHaveLength(LIMITES.ambientes);
+    // O teto é de criar: o que existe continua editável.
+    expect((await ambiente.pedir('/v1/ambientes/cheio00000000000', { token, metodo: 'PATCH', corpo: { nome: 'Outro nome' } })).status).toBe(200);
+
+    expect((await ambiente.pedir('/v1/ambientes/cheio00000000001', { token, metodo: 'DELETE' })).status).toBe(204);
+    expect((await ambiente.pedir('/v1/ambientes', { token, corpo: { nome: 'Agora cabe' } })).status).toBe(201);
+    expect(await listar()).toHaveLength(LIMITES.ambientes);
   });
 });
 
@@ -1318,6 +1355,10 @@ describe('tarefas (F8)', () => {
     expect(EsquemaTarefa.parse(await deNovo.json())).toEqual(arquivada);
     const mover = await ambiente.pedir(`/v1/tarefas/${sai.id}/mover`, { token, corpo: { para: 'pronta' } });
     expect([mover.status, await erroDe(mover)]).toEqual([409, 'movimento_invalido']);
+    // Nem muda: o que a arquivada guarda é o que ela tinha ao sair do quadro.
+    const editar = await ambiente.pedir(`/v1/tarefas/${sai.id}`, { token, metodo: 'PATCH', corpo: { titulo: 'Outro título' } });
+    expect([editar.status, await erroDe(editar)]).toEqual([409, 'tarefa_arquivada']);
+    expect(await obter(sai.id)).toEqual(arquivada);
     expect(eventos).toHaveLength(1);
 
     // Em Pronta, a tarefa sai da fila antes de ser arquivada. Ela espera lá porque o bot dela conversa.

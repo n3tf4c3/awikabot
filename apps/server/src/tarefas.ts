@@ -116,6 +116,7 @@ export type RecusaDeTarefa =
   | 'limite_de_tarefas'
   | 'tarefa_rodando'
   | 'tarefa_ja_rodou'
+  | 'tarefa_arquivada'
   | 'movimento_invalido';
 
 /** `mudou` é falso quando o pedido já estava atendido: não há o que gravar nem o que avisar. */
@@ -215,12 +216,14 @@ export function criarTarefa(banco: Banco, ambienteId: string, entrada: TarefaEnt
  * Edita a tarefa que não está rodando: o turno em curso já levou o título, a descrição e as
  * instruções. O bot só troca antes da primeira tentativa, porque a ordem das mensagens da tarefa é
  * a do bot que a executa. O ambiente não se edita: a conversa da tarefa com o modelo é da pasta dele.
+ * A arquivada não se edita: saiu do quadro, e o que ela guarda é o que tinha ao sair.
  */
 export function editarTarefa(banco: Banco, id: string, edicao: TarefaEdicao, agora = Date.now()): ResultadoDeTarefa {
   return emTransacao(banco, () => {
     const atual = obterTarefa(banco, id);
     if (!atual) return recusa('nao_encontrado');
     if (atual.coluna === 'rodando') return recusa('tarefa_rodando');
+    if (atual.arquivadaEm !== null) return recusa('tarefa_arquivada');
     const botId = edicao.botId ?? atual.botId;
     const templateId = edicao.templateId === undefined ? atual.templateId : edicao.templateId;
     if (botId !== atual.botId && !existe(banco, 'bots', botId)) return recusa('dados_invalidos');

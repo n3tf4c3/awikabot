@@ -29,7 +29,7 @@ import {
 } from '@awikabot/core';
 import type { ZodType } from 'zod';
 import { AcessosDosMotores } from './acessos';
-import { apagarAmbiente, criarAmbiente, editarAmbiente, listarAmbientes, obterAmbiente } from './ambientes';
+import { apagarAmbiente, criarAmbiente, editarAmbiente, limiteDeAmbientesAtingido, listarAmbientes, obterAmbiente } from './ambientes';
 import type { GestorDeAprovacoes } from './aprovacoes';
 import type { Banco } from './banco';
 import {
@@ -69,7 +69,7 @@ import {
   templateEmUso,
   type ResultadoDeTarefa,
 } from './tarefas';
-import { apagarTemplate, criarTemplate, editarTemplate, listarTemplates } from './templates';
+import { apagarTemplate, criarTemplate, editarTemplate, limiteDeTemplatesAtingido, listarTemplates } from './templates';
 import type { GestorDeTurnos } from './turnos';
 
 export interface Dependencias {
@@ -351,6 +351,8 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
   app.post('/v1/templates', async (c) => {
     const corpo = await lerCorpo(c, EsquemaTemplateEntrada);
     if ('resposta' in corpo) return corpo.resposta;
+    // A conta vem depois do corpo, no mesmo trecho síncrono da gravação: dois pedidos juntos não passam do teto.
+    if (limiteDeTemplatesAtingido(deps.banco)) return c.json({ erro: 'limite_de_templates' }, 409);
     const template = criarTemplate(deps.banco, corpo.dados);
     deps.barramento.publicar({ tipo: 'template_salvo', template });
     return c.json(template, 201);
@@ -381,6 +383,8 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
   app.post('/v1/ambientes', async (c) => {
     const corpo = await lerCorpo(c, EsquemaAmbienteEntrada);
     if ('resposta' in corpo) return corpo.resposta;
+    // Como nos templates: a conta e a gravação no mesmo trecho síncrono, depois do corpo.
+    if (limiteDeAmbientesAtingido(deps.banco)) return c.json({ erro: 'limite_de_ambientes' }, 409);
     const ambiente = criarAmbiente(deps.banco, corpo.dados);
     deps.barramento.publicar({ tipo: 'ambiente_salvo', ambiente });
     return c.json(ambiente, 201);
