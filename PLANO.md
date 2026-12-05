@@ -1119,6 +1119,26 @@ A 0.1.10 leva a quem já instalou o que entrou na `main` em 04/12 (PR 111): a te
 
 Segue o roteiro: o merge do PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular. O pacote sem assinatura ainda não passou pelo Sandbox nesta versão.
 
+### Release 0.1.10: resultado (2026-12-05)
+
+Em 05/12 saiu a versão 0.1.10, de `8960c6c` (merge do PR 113). O roteiro de release rodou inteiro pela décima primeira vez. O gate de `6c9fc4a` valeu para `8960c6c`: depois dele entraram os documentos da preparação, o `minimatch` 11.0.10 no lockfile, que só chega pelas ferramentas do celular, e o prazo de um teste do servidor, sem código do app nem do servidor.
+
+| Verificação | Resultado |
+|---|---|
+| Conferências do candidato, em `b4dfd41` (merge do PR 112) | Reprovadas na auditoria do pnpm: o `minimatch` de 11.0.6 a 11.0.9 ganhou um aviso de severidade baixa (GHSA-3924-r96c-gp9w), que a auditoria da 0.1.9, em 03/12, não apontava. Lint, build, typecheck, testes e `pnpm verificar` tinham passado. O conserto entrou pelo PR 113: o piso do override e o lockfile na 11.0.10. |
+| Conferências do candidato, em `8960c6c` | 14 de 14 passos, sem mudança pendente, na primeira rodada. A sessão do certificado só foi pedida depois delas. Rodadas pelo PowerShell, sem `sh` no PATH, o teste que roda `deploy/testes/testar.sh` se pula; os 63 casos dele passaram à parte, pelo Git Bash, na mesma árvore, e o job `suite` da CI os roda. |
+| Prazo do teste dos scripts do host | Com o computador ocupado, os 63 casos de `testar.sh` levaram de 190 a 210 segundos, e o teste falhava pelo relógio, com todos os casos passando. O prazo foi de 180 para 600 segundos, no PR 113. |
+| Pacote assinado e conferência dos artefatos | Executável e instalador assinados com o mesmo certificado da 0.1.9, com o Inno Setup 6.7.3, de primeira. Os artefatos foram conferidos. |
+| Sandbox, pacote assinado, partindo da 0.1.9 publicada, sem rede | 42 de 42 passos, com o Smart App Control ligado, de primeira. |
+| Sandbox, pacote assinado, partindo da 0.1.9 publicada, com rede e marca de download | 43 de 43 passos, com o Smart App Control ligado, de primeira, com a tela desbloqueada e prazo de 45 minutos. As duas capturas da janela foram olhadas: o rascunho de volta no campo, numa janela que já mostra "Ambientes" e "Motores", e a tela de pareamento depois de desparear. |
+| Rascunho no GitHub | Criado com os três arquivos, baixado de volta e comparado com os conferidos. As notas são as do modelo. |
+| Publicação | Feita pelo titular em 05/12. Lido no GitHub depois: o release é público e o mais recente, a etiqueta `desktop-v0.1.10` aponta para `8960c6c`, e o `publicado.json` foi gravado. |
+| Atualização vista num app instalado, com `-Clicar` | 6 de 6 passos, sem ninguém na frente, da 0.1.9 para a 0.1.10, em cerca de sete segundos do aviso ao app reaberto. As três capturas saíram e foram olhadas. O app novo apagou o pacote baixado. |
+
+Fora desta versão: o PR 114 entrou na `main` em `83e4cb3`, depois do commit do pacote, com os achados 69 a 76 do gate de 05/12. O aviso do sistema sem o nome da ferramenta e o tipo da chave de API sem `Debug` ficam para a próxima versão do desktop; o teto de ambientes e de templates e a tarefa arquivada sem edição, para o próximo deploy do servidor, que segue na `2b434e6`.
+
+Não coberto, desta versão: a tela "Motores" e o quadro de tarefas num app instalado, pareado com o servidor de verdade; uma tarefa rodando com motor real pelo quadro.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
