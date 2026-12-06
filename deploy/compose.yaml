@@ -20,8 +20,10 @@
 # Para ensaio com a própria conta, a pessoa dona dela entra pelo fluxo da CLI:
 #   docker compose -f deploy/compose.yaml run --rm -it --entrypoint agy server acp --login
 # Revisão das tarefas pelo juiz: o servidor tem um juiz só, que roda no Claude Code com o modelo e o
-# esforço padrão dele. Para trocar, AWIKA_JUIZ_MOTOR, AWIKA_JUIZ_MODELO e AWIKA_JUIZ_ESFORCO no
-# ambiente do serviço (docs/servidor.md). Cada revisão gasta uso da conta do motor.
+# esforço padrão dele. Para trocar, AWIKA_JUIZ_MOTOR, AWIKA_JUIZ_MODELO e AWIKA_JUIZ_ESFORCO em
+# deploy/.env ou no arquivo passado em --env-file: o serviço repassa as três ao servidor quando
+# definidas, e subir de novo com `up -d` recria o contêiner (docs/servidor.md). Cada revisão gasta
+# uso da conta do motor.
 # Código para parear um aparelho:
 #   docker compose -f deploy/compose.yaml exec server node /app/server.mjs parear
 # Backup e restauração: deploy/backup.sh e deploy/restaurar.sh.
@@ -40,6 +42,13 @@ services:
       context: ..
       dockerfile: apps/server/Dockerfile
     init: true
+    # Só o nome, sem valor: a variável vai ao servidor como estiver no ambiente do compose. A que
+    # não está definida não chega ao contêiner, e vale o padrão do servidor. Vazia, ela chega
+    # vazia: no modelo e no esforço é o mesmo que ausente, e no motor derruba a partida.
+    environment:
+      - AWIKA_JUIZ_MOTOR
+      - AWIKA_JUIZ_MODELO
+      - AWIKA_JUIZ_ESFORCO
     read_only: true
     tmpfs:
       - /tmp
