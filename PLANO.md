@@ -1216,7 +1216,31 @@ Pedido do titular em 06/12, depois da 0.1.11 publicada e do merge do PR 119: o d
 
 Volta: o esquema é o mesmo, então voltar é devolver a etiqueta e a pasta da `427b0d2`, que ficaram no Pi com a imagem. A volta não foi ensaiada.
 
-Não feito nem visto: nenhuma tarefa rodou no Pi, com ou sem motor de verdade, então a soma no teto só foi vista nos testes do servidor e na sonda do gate; o desktop 0.1.11 instalado não foi aberto contra o servidor novo. As pastas e as imagens da `2b434e6` e da `de2b319` seguem no Pi, sem uso.
+Não feito nem visto, na hora do deploy: nenhuma tarefa tinha rodado no Pi, com ou sem motor de verdade, então a soma no teto só foi vista nos testes do servidor e na sonda do gate; o desktop 0.1.11 instalado não tinha sido aberto contra o servidor novo. As duas coisas aconteceram depois, no mesmo dia (seção seguinte), sem chegar perto do teto. As pastas e as imagens da `2b434e6` e da `de2b319` seguem no Pi, sem uso.
+
+### Tarefas com motor de verdade pelo quadro (2026-12-06)
+
+Pedido do titular em 06/12, depois do deploy da `5b71b45`: rodar uma tarefa com motor de verdade pelo quadro, no app instalado. Era o que faltava de "uma tarefa rodando com motor real pelo quadro, com ou sem revisão pelo juiz". O app é o desktop 0.1.11 instalado no Windows, pareado com a instância do titular no Pi. Um agente conduziu a janela; cada pedido de aprovação do bot parou no cartão e foi aprovado pelo titular, na tarefa aberta. O bot é do Claude Code 2.1.330, no haiku, pela assinatura.
+
+| Rodada | Na tela | No servidor |
+|---|---|---|
+| 1, template sem revisão: criar um arquivo com uma frase | Ambiente e tarefa criados pelos formulários; "Pôr na fila" levou a tarefa do Backlog a Pronta e a Rodando em segundos; dois pedidos de comando, aprovados; Concluída, "a última tentativa: completa". Conta: 1 tentativa · 1 min 19 s · US$ 0,0086 · 126.111 tokens de entrada, 605 de saída | Tarefa `concluida`, desfecho `completa`, 4 passagens, 1 tentativa, e os mesmos valores da conta. O arquivo está na pasta do ambiente, com a frase. |
+| 2, template com "Pelo juiz": criar outro arquivo | Template criado pelo formulário, e a lista diz "revisão pelo juiz"; um pedido de comando, aprovado depois de uns seis minutos; "Revisão · juiz revisando…", com a frase de que a tarefa não se move, edita nem arquiva, e sem botões; uns quatro segundos depois, Concluída, com "Revisão · o bot terminou", "Concluída · o juiz aprovou" e o "Comentário do revisor" no histórico. Conta: 1 tentativa · 6 min 15 s · US$ 0,1039 · 92.339 de entrada, 723 de saída | Tarefa `concluida`, desfecho `completa`, 5 passagens, a última `revisao_aprovada` com a nota do juiz, e os mesmos valores da conta. O arquivo está na pasta do ambiente. |
+
+O que a rodada mostrou além de funcionar:
+
+- **A revisão custou mais de onze vezes a tentativa.** Antes do juiz a conta da rodada 2 dizia 6 min 11 s, US$ 0,0082 e 86.739 tokens de entrada; o juiz somou quatro segundos, cerca de US$ 0,096 e 5.600 tokens de entrada. O servidor não tem `AWIKA_JUIZ_MODELO`, então o juiz roda no modelo padrão do Claude Code, e o bot, no haiku. Qual modelo respondeu não foi lido. É uma medida só.
+- **A duração é quase toda espera pela pessoa.** Na rodada 2, cerca de seis dos 6 min 15 s foram o pedido à espera de aprovação; `docs/limitacoes.md` já dizia que a espera entra.
+- **Os tokens de entrada passam de 80 mil numa tarefa de uma linha.** A conta soma os tokens de cache à entrada, por desenho. O evento do motor não foi lido, então os nomes dos dois campos de cache seguem sem prova (`docs/motores.md`).
+- **O bot gravou por comando, não pela ferramenta de gravação.** O cartão de gravação com o conteúdo não apareceu em nenhuma das duas.
+
+O log do servidor não trouxe erro nas duas rodadas. As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git: o pedido e o fim de cada rodada e o formulário de template. A tela do "juiz revisando…" foi vista e não ficou guardada.
+
+Ficou em produção, na instância do titular: o ambiente `prova-motor-real`, com as duas tarefas concluídas e os dois arquivos, e o template de teste com revisão. Nada foi arquivado nem apagado.
+
+Não feito nem visto: a reprovação pelo juiz e a tentativa seguinte com o comentário; as duas reprovações seguidas; a Revisão que espera a pessoa e o "Aprovar entrega"; "Negar", "Parar", "Tirar da fila" e o pedido vencido com motor de verdade; a tarefa em Falhou; duas tarefas ao mesmo tempo; bot do Codex ou do Antigravity e o acesso por chave de API; o reinício do servidor com a fila parada e o "Retomar"; o aviso do sistema, porque a janela estava à frente; o celular e o macOS.
+
+Decisão que fica com o titular: fixar um modelo mais barato para o juiz com `AWIKA_JUIZ_MODELO`, que pede reiniciar o servidor.
 
 ### Decisões que são do titular
 
