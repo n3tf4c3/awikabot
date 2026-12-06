@@ -66,6 +66,17 @@ export function usoDoResultado(evento: Record<string, unknown>): UsoDoMotor | nu
   return usoConferido({ custoUsd: custoInformado(evento.total_cost_usd), tokensEntrada, tokensSaida: tokensInformados(uso.output_tokens) });
 }
 
+/**
+ * O que falta ao texto que já chegou para que o bloco de texto seguinte comece depois de uma linha
+ * em branco. O Claude Code manda os trechos de cada bloco sem nada entre um bloco e o outro: o que
+ * o bot escreve antes de pedir uma ferramenta e o que escreve depois sairiam emendados. Antes do
+ * primeiro texto não falta nada, e as quebras que o bloco anterior já trouxe no fim contam.
+ */
+export function separacaoDeBloco(textoAteAqui: string): string {
+  if (textoAteAqui === '' || textoAteAqui.endsWith('\n\n')) return '';
+  return textoAteAqui.endsWith('\n') ? '\n' : '\n\n';
+}
+
 /** Quanto o driver espera o Claude Code sair depois do pedido de parada, antes de matar o que ele abriu. */
 export const PRAZO_DA_PARADA_MS = 5000;
 /**
@@ -121,6 +132,8 @@ export function criarMotorClaudeCode(opcoes: {
     };
 
     let texto = '';
+    /** Um bloco de texto abriu (`content_block_start`) e ainda não trouxe trecho nenhum. */
+    let blocoDeTextoAberto = false;
     let sessao = pedido.sessao;
     let parado = false;
     let resultadoComErro: boolean | null = null;
@@ -142,10 +155,16 @@ export function criarMotorClaudeCode(opcoes: {
       }
       if (typeof evento.session_id === 'string') sessao = evento.session_id;
       if (evento.type === 'stream_event') {
-        const delta = (evento.event as { delta?: { type?: unknown; text?: unknown } } | undefined)?.delta;
-        if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
-          texto += delta.text;
-          pedido.aoTexto(delta.text);
+        const daApi = evento.event as { type?: unknown; content_block?: { type?: unknown }; delta?: { type?: unknown; text?: unknown } } | undefined;
+        if (daApi?.type === 'content_block_start' && daApi.content_block?.type === 'text') blocoDeTextoAberto = true;
+        const delta = daApi?.delta;
+        if (delta?.type === 'text_delta' && typeof delta.text === 'string' && delta.text !== '') {
+          // A separação vai junto do primeiro trecho do bloco, e só se já havia texto: o bloco que
+          // abre e não escreve nada não deixa linha em branco, e o que foi ao vivo é o que fica.
+          const trecho = (blocoDeTextoAberto ? separacaoDeBloco(texto) : '') + delta.text;
+          blocoDeTextoAberto = false;
+          texto += trecho;
+          pedido.aoTexto(trecho);
         }
       } else if (evento.type === 'result') {
         resultadoComErro = evento.is_error === true;

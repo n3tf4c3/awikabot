@@ -7,6 +7,9 @@
 // CLAUDE_DE_MENTIRA_ATRASO_MS espera antes de responder
 // CLAUDE_DE_MENTIRA_RESULTADO campos a mais do evento `result`, em JSON: é por onde um teste põe o
 //                             gasto do turno (`total_cost_usd`, `usage`)
+// CLAUDE_DE_MENTIRA_EVENTOS   lista, em JSON, dos eventos da API que saem antes do `result`, cada um
+//                             num `stream_event`, na ordem dada: é por onde um teste monta os blocos
+//                             de um turno (`content_block_start`, `content_block_delta`, ...)
 // CLAUDE_DE_MENTIRA_REGISTRO  arquivo onde grava as opções recebidas e a entrada padrão
 // CLAUDE_DE_MENTIRA_TEIMOSO   ignora o pedido de parada: abre um processo que herda a saída dele,
 //                             manda um trecho de texto e não sai mais. O registro leva os dois pids.
@@ -58,6 +61,9 @@ if (process.env.CLAUDE_DE_MENTIRA_TEIMOSO) {
   escrever({ type: 'stream_event', session_id: sessao, event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'até aqui' } } });
   setInterval(() => {}, 1000);
 } else if (!comEsquema) {
+  for (const evento of JSON.parse(process.env.CLAUDE_DE_MENTIRA_EVENTOS ?? '[]') as unknown[]) {
+    escrever({ type: 'stream_event', session_id: sessao, parent_tool_use_id: null, event: evento });
+  }
   escrever({ type: 'result', subtype: 'success', is_error: false, result: 'sem esquema', session_id: sessao, ...aMais });
 } else {
   const resposta: unknown = JSON.parse(process.env.CLAUDE_DE_MENTIRA_RESPOSTA ?? '{"resposta":false,"motivo":"2 + 2 = 4"}');
