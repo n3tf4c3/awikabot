@@ -213,6 +213,104 @@ describe('o gasto que o Claude Code informa no fim do turno', () => {
   });
 });
 
+describe('os blocos de texto de um turno do Claude Code', () => {
+  // Os eventos são os da API, como a documentação do Claude Code os descreve para o
+  // `--include-partial-messages`: cada bloco abre com `content_block_start`, que diz o tipo dele em
+  // `content_block.type`, recebe os `content_block_delta` e fecha com `content_block_stop`. A
+  // mensagem seguinte, depois da ferramenta, recomeça a contar os blocos do zero.
+  const abre = (index: number, bloco: Record<string, unknown>) => ({ type: 'content_block_start', index, content_block: bloco });
+  const texto = (index: number, trecho: string) => ({ type: 'content_block_delta', index, delta: { type: 'text_delta', text: trecho } });
+  const fecha = (index: number) => ({ type: 'content_block_stop', index });
+  const blocoDeTexto = (index: number, ...trechos: string[]) => [abre(index, { type: 'text', text: '' }), ...trechos.map((trecho) => texto(index, trecho)), fecha(index)];
+  const pedidoDeFerramenta = (index: number) => [
+    abre(index, { type: 'tool_use', id: 'toolu_de_mentira', name: 'Bash', input: {} }),
+    { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: '{"command":"ls"}' } },
+    fecha(index),
+  ];
+  const comecoDaMensagem = { type: 'message_start', message: { role: 'assistant', content: [] } };
+  const fimDaMensagem = (motivo: string) => [{ type: 'message_delta', delta: { stop_reason: motivo } }, { type: 'message_stop' }];
+
+  /** Um turno pelo driver, com o `claude` de mentira mandando os eventos dados: o que fica no resultado e o que foi ao vivo. */
+  const rodar = async (eventos: unknown[]) => {
+    const trechos: string[] = [];
+    const motor = criarMotorClaudeCode({
+      binario: process.execPath,
+      prefixo: [CLAUDE],
+      ambiente: { ...process.env, CLAUDE_DE_MENTIRA_EVENTOS: JSON.stringify(eventos) } as Record<string, string>,
+      ganchoGerenciado: false,
+    });
+    const fim = await motor({
+      motor: 'claude-code',
+      pasta: raiz,
+      texto: 'oi',
+      instrucoes: '',
+      modelo: null,
+      esforco: null,
+      sessao: null,
+      gancho: null,
+      aoTexto: (trecho) => trechos.push(trecho),
+    }).fim;
+    return { fim, trechos };
+  };
+
+  it('o texto de antes e o de depois de um pedido de ferramenta saem separados por uma linha em branco, no resultado e ao vivo', async () => {
+    const { fim, trechos } = await rodar([
+      comecoDaMensagem,
+      ...blocoDeTexto(0, 'Vou olhar a pasta ', 'antes de tentar de novo.'),
+      ...pedidoDeFerramenta(1),
+      ...fimDaMensagem('tool_use'),
+      comecoDaMensagem,
+      ...blocoDeTexto(0, 'O resultado ', 'está aí.'),
+      ...fimDaMensagem('end_turn'),
+    ]);
+    expect(fim).toMatchObject({ estado: 'completa', texto: 'Vou olhar a pasta antes de tentar de novo.\n\nO resultado está aí.' });
+    // A tela ao vivo soma os trechos: tem de dar o mesmo que o banco guarda.
+    expect(trechos.join('')).toBe(fim.texto);
+    // A separação chega junto do primeiro trecho do bloco novo, nunca sozinha nem no fim.
+    expect(trechos).toEqual(['Vou olhar a pasta ', 'antes de tentar de novo.', '\n\nO resultado ', 'está aí.']);
+  });
+
+  it('um bloco só, em vários trechos, sai como chegou: nada antes, nada entre os trechos, nada no fim', async () => {
+    const { fim, trechos } = await rodar([comecoDaMensagem, ...blocoDeTexto(0, 'Um ', 'bloco ', 'só.\n'), ...fimDaMensagem('end_turn')]);
+    expect(fim.texto).toBe('Um bloco só.\n');
+    expect(trechos).toEqual(['Um ', 'bloco ', 'só.\n']);
+  });
+
+  it('dois blocos de texto seguidos na mesma mensagem também saem separados', async () => {
+    const { fim, trechos } = await rodar([...blocoDeTexto(0, 'Primeiro.'), ...blocoDeTexto(1, 'Segundo.')]);
+    expect(fim.texto).toBe('Primeiro.\n\nSegundo.');
+    expect(trechos.join('')).toBe(fim.texto);
+  });
+
+  it('o bloco de texto que abre e não traz texto não deixa separação, nem no começo, nem no meio, nem no fim', async () => {
+    const { fim, trechos } = await rodar([
+      ...blocoDeTexto(0),
+      ...pedidoDeFerramenta(1),
+      ...blocoDeTexto(0, '', 'Só isto.'),
+      ...pedidoDeFerramenta(1),
+      ...blocoDeTexto(0),
+    ]);
+    expect(fim.texto).toBe('Só isto.');
+    expect(trechos.join('')).toBe('Só isto.');
+  });
+
+  it('o bloco que já termina em quebra de linha só recebe o que falta para a linha em branco', async () => {
+    const umaQuebra = await rodar([...blocoDeTexto(0, 'Primeiro.\n'), ...pedidoDeFerramenta(1), ...blocoDeTexto(0, 'Segundo.')]);
+    expect(umaQuebra.fim.texto).toBe('Primeiro.\n\nSegundo.');
+    expect(umaQuebra.trechos.join('')).toBe(umaQuebra.fim.texto);
+
+    const duasQuebras = await rodar([...blocoDeTexto(0, 'Primeiro.\n\n'), ...pedidoDeFerramenta(1), ...blocoDeTexto(0, 'Segundo.')]);
+    expect(duasQuebras.fim.texto).toBe('Primeiro.\n\nSegundo.');
+    expect(duasQuebras.trechos).toEqual(['Primeiro.\n\n', 'Segundo.']);
+  });
+
+  it('sem o evento que abre o bloco, os trechos somam como antes', async () => {
+    const { fim, trechos } = await rodar([texto(0, 'até '), texto(0, 'aqui')]);
+    expect(fim.texto).toBe('até aqui');
+    expect(trechos).toEqual(['até ', 'aqui']);
+  });
+});
+
 describe('motor do Claude Code', () => {
   it('o processo que ignora a parada é morto no prazo, com o que abriu, e o turno fecha com o que chegou', async () => {
     const registro = path.join(raiz, 'registro.json');
