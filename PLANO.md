@@ -1744,7 +1744,7 @@ Hoje um bot é uma conversa só, numa pasta só dele, e o acesso (assinatura ou 
    Verificar: entrega aprovada e reprovada; a resposta do juiz fora do esquema sobe à pessoa; duas rodadas sem acordo param na pessoa.
    Feito em 05/12, no servidor e no contrato, a primeira parte: o juiz. A tarefa de um template com revisão passa por ele antes de concluir: aprovada, conclui; reprovada, volta uma vez a quem a executou, com o comentário; duas reprovações seguidas e toda resposta que não é decisão param na pessoa. Só com juiz de mentira e com o motor simulado. Pendente: o bot com o template de revisor, que é a segunda parte do passo. A tela entrou no desktop no mesmo dia (o campo da revisão no template, e os botões e a nota na tarefa em Revisão), vista só no Windows e com o motor simulado. Ver "Etapa 8, passo 4: resultado da revisão pelo juiz" e "Etapa 8, passo 4: resultado da revisão no desktop".
 5. **Tentativas e custo por tarefa**: quantas vezes rodou e quanto gastou, onde o motor informar.
-   Feito em 05/12, no servidor e no contrato: a tarefa leva o `gasto` dela, somado em todas as tentativas e nos turnos do juiz. A duração é medida pelo servidor, em todo motor; o custo e os tokens são o que o motor informa, e ficam nulos quando ele não informa. Só o Claude Code informa, e os nomes dos campos de tokens dele não foram vistos num evento real; o Codex e o Antigravity não informam nada. Quantas vezes a tarefa rodou já estava nela desde o passo 2 (`tentativas`). Só com motores de mentira e com o simulado. Pendente: a tela, no desktop e no celular. Ver "Etapa 8, passo 5: resultado das tentativas e do custo por tarefa".
+   Feito em 05/12, no servidor e no contrato: a tarefa leva o `gasto` dela, somado em todas as tentativas e nos turnos do juiz. A duração é medida pelo servidor, em todo motor; o custo e os tokens são o que o motor informa, e ficam nulos quando ele não informa. Só o Claude Code informa, e os nomes dos campos de tokens dele não foram vistos num evento real; o Codex e o Antigravity não informam nada. Quantas vezes a tarefa rodou já estava nela desde o passo 2 (`tentativas`). Só com motores de mentira e com o simulado. No mesmo dia a conta ganhou tela no desktop, na tarefa aberta. Pendente: a tela no celular. Ver "Etapa 8, passo 5: resultado das tentativas e do custo por tarefa" e "Etapa 8, passo 5: resultado do gasto no desktop".
 
 ### Decisões que são do titular
 
@@ -2046,7 +2046,7 @@ Provas finais, em 05/12, no Windows, nesta árvore, de dentro de `apps/desktop`:
 Não feito nem visto:
 
 - nenhuma revisão com motor de verdade: o juiz é sempre o do motor simulado, cujo comentário é uma frase fixa e curta;
-- `pnpm lint`, `pnpm typecheck`, `pnpm test` e `pnpm verificar` não rodaram: nada mudou fora de `apps/desktop`, dos dois roteiros de prova visual e dos documentos;
+- `pnpm lint`, `pnpm typecheck`, `pnpm test` e `pnpm verificar` não rodaram nesta parte: nada mudou fora de `apps/desktop`, dos dois roteiros de prova visual e dos documentos. Rodaram depois, com a conta da tarefa já na árvore (seção do passo 5 no desktop);
 - o macOS: no roteiro dele só o lugar do "Salvar" do formulário de template foi acertado, com a medida do Windows, e ele não rodou depois disso;
 - na prova visual: o tema claro, fora a lista de templates; a tarefa que espera o juiz; "Rodar de novo", "Voltar ao Backlog" e "Arquivar" a partir de Revisão; a revisão sem decisão; um comentário longo, cuja rolagem acima dos botões nenhum teste move;
 - o aviso do sistema para a tarefa que passa a esperar a pessoa, que não existe, e a lateral, que não marca o ambiente dela;
@@ -2138,7 +2138,57 @@ Não feito nem visto:
 - o turno do Claude Code que é parado depois de emitir o evento `result` entrega o gasto pelo código, sem teste: o processo de mentira morre antes de emitir o evento;
 - o servidor do Pi continua na versão anterior: nada deste passo foi posto no ar.
 
-O que falta do passo 5 é a tela, no desktop e depois no celular, e ver o fim de um turno de verdade de cada motor.
+O que faltava do passo 5 quando esta parte fechou era a tela, no desktop e depois no celular, e ver o fim de um turno de verdade de cada motor. A tela do desktop entrou no mesmo dia e está na seção seguinte; as outras duas coisas continuam faltando.
+
+## Etapa 8, passo 5: resultado do gasto no desktop (2026-12-05)
+
+O desktop passou a mostrar a conta da tarefa, na tarefa aberta. Servidor, contrato e celular não mudaram.
+
+O que entrou:
+
+- **Formatação** (`crates/cliente/src/gasto.rs`, sem GPUI): `duracao_na_tela` (horas, minutos e segundos inteiros, sem arredondar para cima; "menos de 1 s" abaixo de um segundo), `custo_na_tela` (dólares com quatro casas, vírgula decimal e ponto de milhar; "menos de US$ 0,0001" para o que não chega à última casa), `milhar` e `conta_da_tarefa`, que monta as partes da linha.
+- **Tarefa aberta** (`janela/quadro/tarefa.rs`): uma linha sob os dados, "Conta, com as revisões do juiz: 2 tentativas · 1 min 12 s · custo informado pelo motor: US$ 0,0625 · tokens: 48 de entrada, 32 de saída". O que o motor não informou sai como "o motor não informou", e não como zero. A linha quebra em vez de cortar.
+- **Tentativas num lugar só**: a linha dos dados deixou de dizer quantas vezes a tarefa rodou, que agora está na conta; ela continua dizendo "ainda não rodou" e, em Falhou e Concluída, "a última tentativa: …".
+- **Atualização**: nada novo. A conta é lida da tarefa que o quadro mantém em dia com o `tarefa_salva`.
+- **Cartão**: nada novo.
+- **Prova visual do Windows**: confere pelo servidor a conta da tarefa reprovada duas vezes antes das capturas `54` e `55`, e ganhou a `57`, a tarefa parada sem custo nem tokens. O "Aprovar entrega" desceu com a linha nova, e a coordenada dele foi medida de novo. O script passou a apagar do cofre o item da execução que para no meio: o `cmdkey` recusava o nome com espaço do jeito que o PowerShell o passava, e o item ficava.
+
+Decisões que o titular pode rever (detalhe em `docs/desktop-quadro.md`):
+
+1. O cartão não mostra a conta. Ele já leva título, bot, selo, tentativa e botão numa coluna de menos de 150 pontos de largura, e o gasto não muda o que se faz com o cartão: quem quer ver abre a tarefa.
+2. O rótulo diz "com as revisões do juiz" em toda tarefa, mesmo na que não passou por revisão, em vez de um texto de apoio numa segunda linha: o topo da tarefa aberta já divide a janela de 680 pontos com a descrição, o histórico e a conversa.
+3. O custo tem quatro casas. Com duas, um turno que custa frações de centavo apareceria como zero.
+4. A tarefa que já começou a rodar e tem a conta zerada diz "nada medido ainda", em vez de "0 s" e "o motor não informou". É o que toda tarefa mostra durante a primeira tentativa. O mesmo texto aparece num servidor anterior à conta, que o app não distingue.
+5. A duração não arredonda para cima e, de uma hora em diante, não mostra os segundos.
+6. O número de tentativas saiu da linha dos dados para não aparecer duas vezes, uma sobre a outra.
+
+| Verificação | Resultado |
+|---|---|
+| Formatação da duração, do custo e dos inteiros | Passa por teste de tabela, em `gasto.rs`: zero, um milissegundo, a virada do segundo, do minuto e da hora, mil horas e o maior valor que cabe; o custo zero, o menor que existe, o que arredonda para cima, o de milhão e o de quatrilhão; os inteiros de zero ao maior que cabe. |
+| A conta na tela: o que foi e o que não foi informado | Passa por teste de tabela, em `gasto.rs`: sem tentativa, sem nada medido, só a duração, tudo informado, zero que o motor disse, custo sem tokens, tokens sem custo, tokens só de um lado, valores grandes e o custo que não é um número possível. Em `quadro.rs`, a linha dos dados sem o número de tentativas e a conta com ele. |
+| A conta lida do servidor de verdade | Passa por teste, com o motor simulado, em `tests/contrato.rs`. `parar_tarefa_pelo_cliente`: nada medido com a primeira tentativa em curso; só a duração depois da tentativa parada, com "o motor não informou" na tela; e o gasto de um turno depois da completa, com a duração maior. `a_entrega_que_o_juiz_aprova_passa_pela_revisao_e_chega_a_concluida_com_a_nota`: o evento da Revisão traz o gasto da tentativa, e o da aprovação soma o turno do juiz, no custo, nos tokens e na duração. `a_entrega_que_o_juiz_reprova_duas_vezes_espera_a_pessoa_e_o_cliente_a_aprova`: quatro turnos somados, e a aprovação da pessoa sem mexer na conta. Os casos já existiam e foram estendidos. |
+| A tarefa aberta acompanha o `tarefa_salva` | Passa por teste da janela. Com servidor de mentira, `a_conta_da_tarefa_aberta_acompanha_o_gasto_que_o_evento_traz_e_diz_o_que_o_motor_nao_informou`: a tarefa sem o campo `gasto`, como a de um servidor anterior; o evento que só traz a duração; o que traz tudo; o atrasado, que não leva a conta para trás; nenhum deles busca o histórico de novo; e a linha com os maiores valores quebra dentro do painel, acima dos botões, na janela de 980 por 680. Contra o servidor de verdade, o fim de `a_tarefa_que_o_juiz_aprova_passa_pela_revisao_e_chega_a_concluida_com_a_nota_no_historico`: sem conta antes de rodar, e a tentativa e o turno do juiz somados depois, sem reabrir a tarefa. O teste lê a conta do estado de que o desenho sai e mede o bloco desenhado; o texto desenhado ele não lê. |
+| Prova visual no Windows | Rodou até o fim duas vezes em 05/12, contra um servidor local com o motor simulado: 57 capturas. Olhadas: `54` e `55` (a conta numa linha, com "2 tentativas", "1 s", "custo informado pelo motor: US$ 0,0625" e "tokens: 48 de entrada, 32 de saída", e o "Aprovar entrega" clicado no lugar novo), `57` (a tarefa parada: "1 tentativa · menos de 1 s · custo e tokens: o motor não informou"), `38` e `49` (a tarefa que roda, com "nada medido ainda", nos temas escuro e claro), `44` (uma arquivada, com o gasto de um turno) e `11b`. As demais não foram olhadas de novo. |
+| Limpeza da prova visual | Conferida em 05/12. As duas formas do `cmdkey` contra um item de ensaio com o mesmo formato de nome: a antiga devolve erro de sintaxe e deixa o item, a nova o apaga. Uma cópia do script, parada de propósito logo depois de parear, saiu sem deixar o item da execução no cofre. Depois das rodadas, o cofre tinha os mesmos itens de antes, e nenhuma pasta nova ficou na pasta temporária do sistema, apagadas à mão as das capturas, que o script deixa para quem roda olhar. |
+
+Provas finais, em 05/12, no Windows, nesta árvore, de dentro de `apps/desktop`, depois de `pnpm server:build`:
+
+- `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings`: limpos.
+- `cargo test --workspace`: 605 testes, todos passaram (322 de unidade do cliente, 17 de atualização, 23 de contrato, 13 do fluxo e 230 da janela).
+- Quebras de propósito: 2. Com zero no lugar de "o motor não informou", falharam dois testes de unidade, `parar_tarefa_pelo_cliente` e o teste da janela; com a linha cortada em vez de quebrada, falhou o teste da janela.
+- Na mesma árvore, com o servidor e o desktop dos passos 4 e 5 juntos, da raiz: `pnpm lint` e `pnpm typecheck` limpos; `pnpm test` com 212 testes no `core`, 1.166 no celular e 921 no servidor, todos passaram; `pnpm server:build`; e `pnpm verificar`, 49 de 49, com o motor simulado.
+
+Não feito nem visto:
+
+- nenhum gasto de motor de verdade passou pela tela: os valores são os fixos do motor simulado, e a conta com frações de centavo de um turno real, com milhares de tokens ou com horas de duração só existe nos testes de tabela;
+- o macOS: o roteiro dele não ganhou o passo da conta nem rodou; ele não clica em nenhum botão da tarefa aberta que a linha nova tenha empurrado;
+- na prova visual: a conta com custo e tokens no tema claro, uma linha longa o bastante para quebrar, e tokens informados só de um lado;
+- o aviso do sistema com a janela minimizada: nas duas rodadas o script contou zero avisos, com a sessão do Windows bloqueada na hora, e nas rodadas do passo 4 tinha contado um. O script só relata esse número, e o código do aviso não mudou; fica por rever numa rodada com a sessão aberta;
+- o desktop novo contra um servidor anterior à conta: só o teste que tira o campo da resposta e o do servidor de mentira, que não o manda;
+- o total por coluna, por ambiente ou por bot, e a conta no cartão, que não existem;
+- o app instalado e o celular, que não tem quadro.
+
+O que falta do passo 5 é a tela no celular e ver o fim de um turno de verdade de cada motor.
 
 ## Riscos
 

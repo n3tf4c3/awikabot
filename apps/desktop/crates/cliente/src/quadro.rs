@@ -754,19 +754,18 @@ pub fn revisao_na_tela(tarefa: &Tarefa, passagens: &[PassagemDaTarefa]) -> Optio
     }
 }
 
-/// O que a tarefa aberta diz dela numa linha, depois do bot e do template: a prioridade, quantas
-/// vezes já rodou e, parada em Falhou ou em Concluída, como a última tentativa acabou.
+/// O que a tarefa aberta diz dela numa linha, depois do bot e do template: a prioridade, que ainda
+/// não rodou e, parada em Falhou ou em Concluída, como a última tentativa acabou. Quantas vezes
+/// ela rodou está na conta, na linha de baixo (`gasto::conta_da_tarefa`).
 pub fn dados_da_tarefa(tarefa: &Tarefa) -> Vec<String> {
     let mut dados = vec![format!("Prioridade {}", rotulo_da_prioridade(tarefa.prioridade))];
-    dados.push(match tarefa.tentativas {
-        0 => "ainda não rodou".to_owned(),
-        1 => "1 tentativa".to_owned(),
-        tentativas => format!("{tentativas} tentativas"),
-    });
+    if tarefa.tentativas == 0 {
+        dados.push("ainda não rodou".to_owned());
+    }
     if matches!(tarefa.coluna, ColunaDaTarefa::Falhou | ColunaDaTarefa::Concluida)
         && let Some(desfecho) = &tarefa.desfecho
     {
-        dados.push(format!("a última: {}", rotulo_do_desfecho_da_tarefa(desfecho)));
+        dados.push(format!("a última tentativa: {}", rotulo_do_desfecho_da_tarefa(desfecho)));
     }
     dados
 }
@@ -2016,17 +2015,28 @@ mod testes {
     }
 
     #[test]
-    fn os_dados_da_tarefa_aberta_dizem_a_prioridade_as_tentativas_e_o_fim_da_ultima() {
+    fn os_dados_da_tarefa_aberta_dizem_a_prioridade_que_nao_rodou_e_o_fim_da_ultima_tentativa() {
+        use crate::gasto::conta_da_tarefa;
+
         assert_eq!(dados_da_tarefa(&tarefa(1, Backlog)), ["Prioridade Normal", "ainda não rodou"]);
         let rodando = Tarefa { prioridade: 3, ..na_tentativa(1, tarefa(2, Rodando)) };
-        assert_eq!(dados_da_tarefa(&rodando), ["Prioridade Urgente", "1 tentativa"]);
+        assert_eq!(dados_da_tarefa(&rodando), ["Prioridade Urgente"]);
         let parada = Tarefa { desfecho: Some("parada".into()), ..na_tentativa(2, tarefa(3, Falhou)) };
-        assert_eq!(dados_da_tarefa(&parada), ["Prioridade Normal", "2 tentativas", "a última: parada"]);
+        assert_eq!(dados_da_tarefa(&parada), ["Prioridade Normal", "a última tentativa: parada"]);
         let concluida = Tarefa { desfecho: Some("completa".into()), prioridade: 0, ..na_tentativa(1, tarefa(4, Concluida)) };
-        assert_eq!(dados_da_tarefa(&concluida), ["Prioridade Baixa", "1 tentativa", "a última: completa"]);
+        assert_eq!(dados_da_tarefa(&concluida), ["Prioridade Baixa", "a última tentativa: completa"]);
         // De volta à fila, o desfecho da tentativa anterior já não é o estado da tarefa.
         let de_novo = Tarefa { desfecho: Some("parada".into()), ..na_tentativa(1, tarefa(5, Pronta)) };
-        assert_eq!(dados_da_tarefa(&de_novo), ["Prioridade Normal", "1 tentativa"]);
+        assert_eq!(dados_da_tarefa(&de_novo), ["Prioridade Normal"]);
+
+        // As tentativas saem num lugar só: a que ainda não rodou diz isso aqui e não tem conta, e
+        // a que já rodou as diz na conta, na linha de baixo.
+        assert_eq!(conta_da_tarefa(&tarefa(1, Backlog)), None);
+        for (rodou, tentativas) in
+            [(&rodando, "1 tentativa"), (&parada, "2 tentativas"), (&concluida, "1 tentativa"), (&de_novo, "1 tentativa")]
+        {
+            assert_eq!(conta_da_tarefa(rodou).expect("a conta de quem já rodou")[0], tentativas);
+        }
     }
 
     #[test]

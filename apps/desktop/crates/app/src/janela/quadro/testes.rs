@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use awikabot_cliente::api::Api;
 use awikabot_cliente::contrato::{
-    Ambiente, AmbienteEntrada, Aprovacao, AprovacaoEstado, Bot, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, ListaMensagens,
-    ListaPassagens, ListaTarefas, Mensagem, MensagemEstado, MensagemPapel, MovimentoDaTarefa, MovimentoDaTarefaPara, PedidoTurno,
-    RevisaoDeTemplate, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada, limites,
+    Ambiente, AmbienteEntrada, Aprovacao, AprovacaoEstado, Bot, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, GastoDaTarefa,
+    ListaMensagens, ListaPassagens, ListaTarefas, Mensagem, MensagemEstado, MensagemPapel, MovimentoDaTarefa, MovimentoDaTarefaPara,
+    PedidoTurno, RevisaoDeTemplate, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada, limites,
 };
 use awikabot_cliente::fluxo::{Conexao, Sinal};
 use awikabot_cliente::formulario_tarefa::{ErrosTarefa, ErrosTemplate, edicao_do_template, validar_template};
+use awikabot_cliente::gasto::{NADA_MEDIDO, conta_da_tarefa};
 use awikabot_cliente::quadro::{COMENTARIO_DO_REVISOR, NotaDaPassagem, RevisaoNaTela, linha_da_passagem, revisao_na_tela};
 use awikabot_cliente::servidor_de_teste::{Portao, RespostaFalsa, ServidorDeTeste, ServidorFalso, enviar_direto};
 use awikabot_cliente::sessao::Sessao;
@@ -3171,6 +3172,9 @@ fn a_tarefa_que_o_juiz_aprova_passa_pela_revisao_e_chega_a_concluida_com_a_nota_
     esperar(&mut cx, &janela, "a tarefa no Backlog", |janela| coluna_no_app(janela, &tarefa.id) == Some(ColunaDaTarefa::Backlog));
     clicar(&mut cx, "tarefa-backlog-0");
     esperar(&mut cx, &janela, "a tarefa aberta", |janela| tarefa_carregada(janela, &tarefa.id));
+    // Antes de rodar, a tarefa não tem conta.
+    assert!(!na_tela(&mut cx, "conta-da-tarefa"));
+    janela.read_with(&cx, |janela, _| assert_eq!(conta_na_tela(janela), None));
 
     clicar(&mut cx, "tarefa-por-na-fila");
     esperar(&mut cx, &janela, "a tarefa concluída pelo juiz, com o histórico", |janela| {
@@ -3194,6 +3198,103 @@ fn a_tarefa_que_o_juiz_aprova_passa_pela_revisao_e_chega_a_concluida_com_a_nota_
     assert_eq!(botoes_da_tarefa(&mut cx), ["tarefa-arquivar"]);
     assert!(!na_tela(&mut cx, "revisao-da-tarefa") && !na_tela(&mut cx, "coluna-revisao"));
     assert_eq!(coluna_no_servidor(&credencial, &tarefa), ColunaDaTarefa::Concluida);
+
+    // A conta chegou pelos eventos, sem a tarefa ser aberta de novo: uma tentativa e o turno do
+    // juiz, cada um com o gasto que o motor simulado informa, e a duração que o servidor mediu.
+    assert!(na_tela(&mut cx, "conta-da-tarefa"));
+    let conta = janela.read_with(&cx, |janela, _| conta_na_tela(janela)).expect("a conta da tarefa que rodou");
+    assert_eq!(conta.len(), 4, "{conta:?}");
+    assert_eq!(conta[0], "1 tentativa");
+    assert!(conta[1] != "0 s" && conta[1] != NADA_MEDIDO, "a duração medida pelo servidor: {conta:?}");
+    assert_eq!(conta[2..], ["custo informado pelo motor: US$ 0,0312", "tokens: 24 de entrada, 16 de saída"]);
+}
+
+// --- A conta da tarefa ------------------------------------------------------------------
+
+/// A conta que a tarefa na tela mostra, sob os dados.
+fn conta_na_tela(janela: &Janela) -> Option<Vec<String>> {
+    let aberta_na_tela = tarefa_na_tela(janela)?;
+    let do_quadro = aberta(janela)?.quadro.tarefa(&aberta_na_tela.tarefa_id);
+    conta_da_tarefa(aberta_na_tela.arquivada.as_ref().or(do_quadro)?)
+}
+
+fn partes(conta: &[&str]) -> Option<Vec<String>> {
+    Some(conta.iter().map(|parte| (*parte).to_owned()).collect())
+}
+
+#[gpui::test]
+fn a_conta_da_tarefa_aberta_acompanha_o_gasto_que_o_evento_traz_e_diz_o_que_o_motor_nao_informou(cx: &mut TestAppContext) {
+    // A tarefa de mentira vem sem o campo `gasto`, como a de um servidor anterior à conta, e na
+    // primeira tentativa.
+    let falso = servidor_com_rotas(
+        fluxo_parado,
+        |caminho| {
+            let tarefas = [tarefa_de_mentira(TAREFA_UM, "rodando")];
+            foto_de_mentira(caminho, &[ambiente_de_mentira(AMBIENTE_UM, "Loja")], &tarefas, true)
+        },
+        |_, caminho| (caminho == format!("/v1/tarefas/{TAREFA_UM}/passagens")).then(|| passagens_de_mentira(TAREFA_UM, 3)),
+    );
+    let (janela, mut cx) = abrir_o_quadro_no_falso(&falso, cx);
+    let buscas = || chegaram(&falso, &format!("GET /v1/tarefas/{TAREFA_UM}/passagens "));
+    clicar(&mut cx, "tarefa-rodando-0");
+    esperar(&mut cx, &janela, "a tarefa aberta", |janela| tarefa_carregada(janela, TAREFA_UM));
+    janela.read_with(&cx, |janela, _| assert_eq!(conta_na_tela(janela), partes(&["1 tentativa", NADA_MEDIDO])));
+    let uma_linha = area(&mut cx, "conta-da-tarefa");
+    assert_eq!(buscas(), 1);
+
+    let salvar = |cx: &mut VisualTestContext, mudar: &dyn Fn(&mut Tarefa)| {
+        let mut tarefa =
+            janela.read_with(cx, |janela, _| aberta(janela).and_then(|sessao| sessao.quadro.tarefa(TAREFA_UM).cloned()).expect("tarefa"));
+        mudar(&mut tarefa);
+        tarefa.atualizada_em += 1;
+        chegar_do_fluxo(&janela, cx, Evento::TarefaSalva { tarefa });
+    };
+
+    // A tentativa de um motor que não informa gasto: só a duração, e nada de zero no resto. O
+    // evento que só muda a conta não pede o histórico de novo.
+    salvar(&mut cx, &|tarefa: &mut Tarefa| tarefa.gasto.duracao_ms = 72_000);
+    janela.read_with(&cx, |janela, _| {
+        assert_eq!(conta_na_tela(janela), partes(&["1 tentativa", "1 min 12 s", "custo e tokens: o motor não informou"]));
+    });
+    assert_eq!(buscas(), 1);
+
+    // A segunda tentativa, de um motor que informa: a conta cresce na tarefa aberta, sem reabrir.
+    salvar(&mut cx, &|tarefa: &mut Tarefa| {
+        tarefa.tentativas = 2;
+        tarefa.gasto =
+            GastoDaTarefa { duracao_ms: 93_000, custo_usd: Some(0.4275), tokens_entrada: Some(18_400), tokens_saida: Some(2100) };
+    });
+    let cheia = ["2 tentativas", "1 min 33 s", "custo informado pelo motor: US$ 0,4275", "tokens: 18.400 de entrada, 2.100 de saída"];
+    janela.read_with(&cx, |janela, _| assert_eq!(conta_na_tela(janela), partes(&cheia)));
+
+    // O evento atrasado, de uma tentativa anterior, não leva a conta para trás.
+    salvar(&mut cx, &|tarefa: &mut Tarefa| {
+        tarefa.tentativas = 1;
+        tarefa.gasto = GastoDaTarefa { duracao_ms: 72_000, ..GastoDaTarefa::default() };
+    });
+    janela.read_with(&cx, |janela, _| assert_eq!(conta_na_tela(janela), partes(&cheia)));
+
+    // A conta fica entre os dados e os botões. Na janela do tamanho que o app abre, a de números
+    // enormes quebra de linha dentro do painel, sem empurrar nada para fora dele.
+    cx.simulate_resize(gpui::size(gpui::px(980.), gpui::px(680.)));
+    let cheia_na_tela = area(&mut cx, "conta-da-tarefa");
+    assert!(
+        cheia_na_tela.top() >= area(&mut cx, "titulo-da-tarefa").bottom() && cheia_na_tela.bottom() <= area(&mut cx, "tarefa-parar").top()
+    );
+    salvar(&mut cx, &|tarefa: &mut Tarefa| {
+        tarefa.tentativas = 1234;
+        tarefa.gasto = GastoDaTarefa {
+            duracao_ms: u64::MAX,
+            custo_usd: Some(1_234_567.891),
+            tokens_entrada: Some(u64::MAX),
+            tokens_saida: Some(u64::MAX),
+        };
+    });
+    let (longa, painel) = (area(&mut cx, "conta-da-tarefa"), area(&mut cx, "tarefa-aberta"));
+    assert!(longa.size.height > uma_linha.size.height, "a conta longa ocupa mais de uma linha: {longa:?} {uma_linha:?} {painel:?}");
+    assert!(longa.left() >= painel.left() && longa.right() <= painel.right());
+    assert!(longa.bottom() <= area(&mut cx, "tarefa-parar").top());
+    assert_eq!(buscas(), 1);
 }
 
 // --- A tela de templates ----------------------------------------------------------------

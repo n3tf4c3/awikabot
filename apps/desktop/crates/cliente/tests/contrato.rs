@@ -27,6 +27,7 @@ use awikabot_cliente::formulario_tarefa::{
     CamposTarefa, CamposTemplate, campos_da_tarefa, campos_do_template, edicao_da_tarefa, edicao_do_template, revisao_na_lista,
     validar_tarefa, validar_template,
 };
+use awikabot_cliente::gasto::{NADA_MEDIDO, conta_da_tarefa, duracao_na_tela};
 use awikabot_cliente::lista_de_bots::ListaDeBots;
 use awikabot_cliente::motores::{Depois, Motores, Operacao};
 use awikabot_cliente::quadro::{
@@ -1011,6 +1012,27 @@ fn caminho(passagens: &[PassagemDaTarefa]) -> Vec<(u64, Option<ColunaDaTarefa>, 
         .collect()
 }
 
+/// O custo e os tokens que a conta de uma tarefa traz, na ordem do contrato.
+fn informado(tarefa: &Tarefa) -> (Option<f64>, Option<u64>, Option<u64>) {
+    (tarefa.gasto.custo_usd, tarefa.gasto.tokens_entrada, tarefa.gasto.tokens_saida)
+}
+
+/// O que a conta soma depois de `turnos` turnos completos do motor simulado, que informa o mesmo
+/// gasto em cada um (`USO_SIMULADO`, em `motor-simulado.ts`): 0,015625 dólar, 12 tokens de
+/// entrada e 8 de saída. O custo é uma fração exata em binário, e a soma não perde nada.
+fn informado_em(turnos: u32) -> (Option<f64>, Option<u64>, Option<u64>) {
+    (Some(0.015625 * f64::from(turnos)), Some(12 * u64::from(turnos)), Some(8 * u64::from(turnos)))
+}
+
+/// A conta como a tarefa aberta a escreve, sem a duração, que muda a cada execução: dela se
+/// confere que o servidor mediu alguma coisa e que a tela diz o que ele mediu.
+fn conta_sem_a_duracao(tarefa: &Tarefa) -> Vec<String> {
+    let mut conta = conta_da_tarefa(tarefa).expect("a conta de uma tarefa que já rodou");
+    assert!(tarefa.gasto.duracao_ms > 0, "{:?}", tarefa.gasto);
+    assert_eq!(conta.remove(1), duracao_na_tela(tarefa.gasto.duracao_ms));
+    conta
+}
+
 #[test]
 fn ambientes_criados_renomeados_e_apagados_pelo_cliente() {
     let servidor = ServidorDeTeste::subir();
@@ -1449,6 +1471,8 @@ fn parar_tarefa_pelo_cliente() {
     let rodando = mesa.quadro.tarefa(&tarefa.id).cloned().expect("a tarefa no quadro");
     assert_eq!((rodando.coluna, mesa.quadro.acoes(&rodando)), (Rodando, vec![Acao::Parar]));
     assert_eq!(mesa.quadro.resumo_do_ambiente(&ambiente.id, &mesa.aprovacoes).rotulo().as_deref(), Some("1 rodando"));
+    // A primeira tentativa ainda roda: a conta só soma o que já acabou, e a tela não mostra zero.
+    assert_eq!(conta_da_tarefa(&rodando), Some(vec!["1 tentativa".to_owned(), NADA_MEDIDO.to_owned()]));
 
     // O "Parar" da tarefa: o aceite marca que ela está parando, e quem a leva a Falhou é o fim do turno.
     assert!(mesa.quadro.comecar(&tarefa.id));
@@ -1462,6 +1486,10 @@ fn parar_tarefa_pelo_cliente() {
     let parada = mesa.quadro.tarefa(&tarefa.id).cloned().expect("a tarefa no quadro");
     assert_eq!((parada.desfecho.as_deref().map(rotulo_do_desfecho_da_tarefa), parada.tentativas), (Some("parada"), 1));
     assert_eq!(api.obter_tarefa(credencial, &tarefa.id), Ok(parada.clone()));
+    // A conta da tentativa parada chegou pelo evento: a duração, que é do servidor, e nada do
+    // motor, que não informa gasto no turno parado. A tela diz isso, e não zero.
+    assert_eq!(informado(&parada), (None, None, None));
+    assert_eq!(conta_sem_a_duracao(&parada), ["1 tentativa", "custo e tokens: o motor não informou"]);
 
     // Da resposta ficou o que já tinha chegado, e só isso.
     let pagina = api.listar_mensagens_da_tarefa(credencial, &tarefa.id).expect("mensagens da tarefa");
@@ -1494,12 +1522,11 @@ fn parar_tarefa_pelo_cliente() {
     let concluida = api.obter_tarefa(credencial, &tarefa.id).expect("a tarefa concluída");
     assert_eq!((concluida.coluna, concluida.desfecho.as_deref(), concluida.tentativas), (Concluida, Some("completa"), 2));
     // A conta das duas tentativas: a parada não informa uso, a completa informa o do motor simulado, e a
-    // duração das duas é o servidor que mede.
-    assert_eq!(
-        (concluida.gasto.custo_usd, concluida.gasto.tokens_entrada, concluida.gasto.tokens_saida),
-        (Some(0.015625), Some(12), Some(8))
-    );
-    assert!(concluida.gasto.duracao_ms > 0, "{:?}", concluida.gasto);
+    // duração das duas é o servidor que mede e soma.
+    assert_eq!(informado(&concluida), informado_em(1));
+    assert!(concluida.gasto.duracao_ms > parada.gasto.duracao_ms, "{:?} depois de {:?}", concluida.gasto, parada.gasto);
+    let na_tela = ["2 tentativas", "custo informado pelo motor: US$ 0,0156", "tokens: 12 de entrada, 8 de saída"];
+    assert_eq!(conta_sem_a_duracao(&concluida), na_tela);
     assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(&concluida));
     assert_eq!(mesa.quadro.acoes(&concluida), [Acao::Arquivar]);
     // A conversa da tarefa tem as duas tentativas, e o pedido da segunda avisa que é outra.
@@ -2025,6 +2052,20 @@ fn a_entrega_que_o_juiz_aprova_passa_pela_revisao_e_chega_a_concluida_com_a_nota
     assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(&concluida));
     assert_eq!((espera_na_revisao(&concluida), mesa.quadro.acoes(&concluida)), (None, vec![Acao::Arquivar]));
 
+    // A conta: o evento da Revisão traz o gasto da tentativa, e o da aprovação soma o turno do
+    // juiz, no custo, nos tokens e na duração. A tentativa continua uma só.
+    assert_eq!(informado(&em_revisao), informado_em(1));
+    assert_eq!(
+        conta_sem_a_duracao(&em_revisao),
+        ["1 tentativa", "custo informado pelo motor: US$ 0,0156", "tokens: 12 de entrada, 8 de saída"]
+    );
+    assert_eq!(informado(&concluida), informado_em(2));
+    assert!(concluida.gasto.duracao_ms > em_revisao.gasto.duracao_ms, "{:?} depois de {:?}", concluida.gasto, em_revisao.gasto);
+    assert_eq!(
+        conta_sem_a_duracao(&concluida),
+        ["1 tentativa", "custo informado pelo motor: US$ 0,0312", "tokens: 24 de entrada, 16 de saída"]
+    );
+
     // As passagens lidas pelo cliente: a da aprovação leva a nota do juiz.
     let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
     let esperado = [
@@ -2089,6 +2130,13 @@ fn a_entrega_que_o_juiz_reprova_duas_vezes_espera_a_pessoa_e_o_cliente_a_aprova(
     assert_eq!((cartao.selo, cartao.tentativa.as_deref()), (Some(Selo::EsperaVoce), Some("tentativa 2")));
     assert_eq!(mesa.quadro.acao_do_cartao(&parada), None);
     assert_eq!(mesa.quadro.acoes(&parada), [Acao::AprovarEntrega, Acao::RodarDeNovo, Acao::VoltarAoBacklog, Acao::Arquivar]);
+    // A conta que a tarefa aberta mostra a quem vai decidir: duas tentativas e duas revisões do
+    // juiz, quatro turnos somados.
+    assert_eq!(informado(&parada), informado_em(4));
+    assert_eq!(
+        conta_sem_a_duracao(&parada),
+        ["2 tentativas", "custo informado pelo motor: US$ 0,0625", "tokens: 48 de entrada, 32 de saída"]
+    );
 
     // As passagens lidas pelo cliente, com a nota das duas reprovações.
     let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
@@ -2127,6 +2175,8 @@ fn a_entrega_que_o_juiz_reprova_duas_vezes_espera_a_pessoa_e_o_cliente_a_aprova(
     let no_pedido = mesa.quadro.revisao_da_tarefa(&tarefa.id);
     let aprovada = api.mover_tarefa(credencial, &tarefa.id, aprovar).expect("aprovar a entrega");
     assert_eq!((aprovada.coluna, aprovada.desfecho.as_deref(), aprovada.tentativas), (Concluida, Some("completa"), 2));
+    // Quem aprova é a pessoa, sem turno nenhum: a conta não muda.
+    assert_eq!(aprovada.gasto, parada.gasto);
     assert!(mesa.quadro.aplicar_resposta_da_tarefa(aprovada.clone(), no_pedido));
     mesa.receber_ate_a_coluna(&aparelho, &tarefa.id, Concluida);
     assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(&aprovada));

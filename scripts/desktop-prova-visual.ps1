@@ -6,7 +6,8 @@
 # nova sem puxar a leitura para o fim, percorrer o quadro de tarefas (criar um ambiente e uma tarefa
 # pelos formulários, ver as tarefas mudarem de coluna, abrir uma tarefa pela conversa do bot e
 # aprovar o pedido dela pelo teclado, arquivar, ver as arquivadas e os templates, criar um template
-# que pede a revisão do juiz e aprovar a entrega de uma tarefa que parou em Revisão), fechar e reabrir
+# que pede a revisão do juiz, aprovar a entrega de uma tarefa que parou em Revisão e ler a conta de
+# uma tarefa, com o que o motor informou e com o que ele não informou), fechar e reabrir
 # com a sessão que estava no cofre do sistema, no tema claro, recolher e abrir a barra dos bots,
 # rever o quadro no tema claro, e desparear com o servidor fora do ar, que deixa um aviso na tela de
 # pareamento até o "Tentar de novo" depois de o servidor voltar.
@@ -110,6 +111,14 @@ function FecharApp {
     Start-Sleep -Milliseconds 700
 }
 function NoCofre { [bool](cmdkey /list | Select-String -SimpleMatch $itemNoCofre) }
+# Apaga do cofre o item desta execução, se ele ainda está lá. O nome tem espaço: o cmdkey só o aceita
+# com as aspas depois do "/delete:", e o PowerShell, ao passar o argumento, as poria antes. Por isso
+# a linha de comando vai pronta ao cmd.
+function ApagarDoCofre {
+    if (-not (NoCofre)) { return }
+    cmd /c "cmdkey /delete:`"$itemNoCofre`"" | Out-Null
+    if (NoCofre) { Write-Warning "o item da prova ficou no cofre do sistema: $itemNoCofre" }
+}
 function Digitar([string]$texto, [int]$pausaMs = 15) {
     foreach ($letra in $texto.ToCharArray()) {
         [JanelaDoApp]::PostMessageW($script:janela, 0x0102, [IntPtr][int]$letra, [IntPtr]1) | Out-Null
@@ -287,7 +296,8 @@ $fecharTemplates = @(932, 82)
 $templatePeloJuiz = @(396, 401)  # no formulário de template: a segunda opção da lista "Revisão",
 $salvarTemplate = @(286, 500)    # e o "Salvar", abaixo da frase que explica a revisão
 $cartaoRevisao = @(736, 125)     # o título do primeiro cartão da coluna Revisão, a quarta de seis
-$aprovarEntrega = @(300, 212)    # na tarefa aberta que espera a pessoa, o primeiro botão
+$aprovarEntrega = @(300, 238)    # na tarefa aberta que espera a pessoa, o primeiro botão, abaixo da conta e do comentário
+$cartaoFalhou = @(758, 125)      # o título do primeiro cartão da coluna Falhou, a quarta de cinco
 
 try {
     SubirServidor
@@ -538,6 +548,10 @@ try {
     EsperarDesfecho $t7.id 'revisao' 'revisao_sem_acordo' $outro.token
     Start-Sleep -Milliseconds 1000
     Capturar '53-quadro-com-a-coluna-revisao.png'
+    # A conta que a tarefa aberta mostra: duas tentativas e duas revisões do juiz, quatro turnos do
+    # motor simulado, que informa em cada um 0,015625 dólar, 12 tokens de entrada e 8 de saída.
+    $gasto = (Pedir 'GET' "/v1/tarefas/$($t7.id)" $null $outro.token).gasto
+    Exigir ($gasto.duracaoMs -gt 0 -and $gasto.custoUsd -eq 0.0625 -and $gasto.tokensEntrada -eq 48 -and $gasto.tokensSaida -eq 32) 'a conta da tarefa reprovada duas vezes, com os quatro turnos somados'
     Clicar $cartaoRevisao[0] $cartaoRevisao[1]
     Start-Sleep -Milliseconds 1500
     Capturar '54-tarefa-em-revisao-esperando-a-pessoa.png'
@@ -552,6 +566,17 @@ try {
     Clicar $voltarAoQuadro[0] $voltarAoQuadro[1]
     Start-Sleep -Milliseconds 800
     Capturar '56-quadro-sem-a-coluna-revisao.png'
+
+    # --- A conta de uma tarefa de que o motor não informou nada ---------------------------
+    # A tarefa parada pelo cartão está em Falhou: o servidor mediu a duração da tentativa, e o motor
+    # simulado não informa custo nem tokens no turno parado. A tela diz isso, e não zero.
+    $gasto = (Pedir 'GET' "/v1/tarefas/$($t4.id)" $null $outro.token).gasto
+    Exigir ($gasto.duracaoMs -gt 0 -and $null -eq $gasto.custoUsd -and $null -eq $gasto.tokensEntrada -and $null -eq $gasto.tokensSaida) 'a conta da tarefa parada, com a duracao e sem custo nem tokens'
+    Clicar $cartaoFalhou[0] $cartaoFalhou[1]
+    Start-Sleep -Milliseconds 1500
+    Capturar '57-conta-da-tarefa-sem-custo-nem-tokens.png'
+    Tecla 0x1B                 # Esc fecha a tarefa
+    Start-Sleep -Milliseconds 600
     # Uma última tarefa pede aprovação e fica esperando, para a prova do tema claro ter um cartão.
     $t6 = NovaTarefa $ambiente.id $relator.id '!comando date' $outro.token
     MoverTarefa $t6.id 'pronta' $outro.token
@@ -631,7 +656,7 @@ finally {
     # Só a pasta de dados que este script criou, dentro da pasta de saída dele.
     Remove-Item -Recurse -Force $dados -ErrorAction SilentlyContinue
     # E só o item que esta execução criou no cofre, se o desparear não chegou a apagá-lo.
-    if (NoCofre) { cmdkey "/delete:$itemNoCofre" | Out-Null }
+    ApagarDoCofre
     # Os avisos do build de desenvolvimento, e o registro da identidade dele, se não existia antes.
     LimparAvisosDoSistema
     if (-not $registroJaExistia -and (Test-Path $registroDaIdentidade)) { Remove-Item -Recurse -Force $registroDaIdentidade -Confirm:$false }

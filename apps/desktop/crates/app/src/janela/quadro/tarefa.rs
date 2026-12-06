@@ -5,6 +5,7 @@ use awikabot_cliente::aprovacoes::{Item, intercalar};
 use awikabot_cliente::contrato::{AprovacaoEstado, Evento, ListaMensagens, ListaPassagens, ListaTarefas, Tarefa};
 use awikabot_cliente::conversa::Efeito;
 use awikabot_cliente::cor_do_bot::cor_automatica;
+use awikabot_cliente::gasto::{ROTULO_DA_CONTA, conta_da_tarefa};
 use awikabot_cliente::quadro::{
     Acao, EfeitoNoQuadro, JUIZ_REVISANDO, NotaDaPassagem, RevisaoNaTela, dados_da_tarefa, linha_da_passagem, mensagem_da_recusa,
     revisao_na_tela, rotulo_da_coluna, so_as_arquivadas,
@@ -73,6 +74,16 @@ fn desenhar_nota(nota: &NotaDaPassagem) -> Option<gpui::Div> {
             .child(texto_pequeno(nota.rotulo, tema::texto_secundario()))
             .child(texto_pequeno(nota.texto.clone(), tema::texto()).w_full().min_w_0().whitespace_normal())
     })
+}
+
+/// A conta da tarefa, sob os dados: o rótulo e as partes numa linha só, que quebra em vez de
+/// cortar, para o custo e os tokens nunca ficarem pela metade.
+fn desenhar_conta(partes: Vec<String>) -> gpui::Div {
+    texto_pequeno(format!("{ROTULO_DA_CONTA}: {}", partes.join(" · ")), tema::texto_secundario())
+        .w_full()
+        .min_w_0()
+        .whitespace_normal()
+        .debug_selector(|| "conta-da-tarefa".into())
 }
 
 /// O que a tarefa aberta diz da revisão, entre os dados e os botões: que o juiz está revisando,
@@ -663,6 +674,7 @@ impl Janela {
             .map(|selo| texto_pequeno(selo.rotulo().to_owned(), cor_do_selo(&selo)).flex_none().debug_selector(|| "selo-da-tarefa".into()));
         let mut dados = vec![cartao.de_quem];
         dados.extend(dados_da_tarefa(tarefa));
+        let conta = conta_da_tarefa(tarefa).map(desenhar_conta);
         let revisao = revisao_na_tela(tarefa, &aberta.passagens).map(desenhar_revisao);
         // A arquivada e a tarefa que espera o juiz em Revisão não têm ação nenhuma.
         let acoes = sessao.quadro.acoes(tarefa);
@@ -698,6 +710,7 @@ impl Janela {
                     .children(selo)
                     .child(texto_pequeno(dados.join(" · "), tema::texto_secundario()).flex_1().min_w_0().truncate()),
             )
+            .children(conta)
             .children(revisao)
             .children(botoes);
 
