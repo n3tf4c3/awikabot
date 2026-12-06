@@ -32,8 +32,12 @@ const RESPOSTA_INVALIDA = 'invalida';
 /** O valor da marca que faz o turno de decisão não responder: ele só termina se for parado. */
 const RESPOSTA_QUE_NAO_VEM = 'demora';
 
-/** O texto que faz o bot falar e não terminar: `!demora <fala>`. O turno só termina se for parado. */
-const FALA_QUE_NAO_TERMINA = /^!demora (.+)$/s;
+/**
+ * O texto que faz o bot falar e não terminar: `!demora <fala>`, no começo do texto do turno ou de uma
+ * linha dele. Numa tarefa, o texto do turno é o título e, depois de uma linha em branco, a descrição:
+ * é na descrição que o teste escreve a marca. O turno só termina se for parado.
+ */
+const FALA_QUE_NAO_TERMINA = /(?:^|\n)!demora (.+)$/s;
 
 /**
  * A resposta do turno de decisão. Sem marca no texto, a primeira que o esquema admite: a primeira
@@ -61,9 +65,9 @@ function respostaSimulada(esquema: Record<string, unknown>, texto: string): unkn
  * Motor de teste: devolve o texto recebido, palavra por palavra. Não fala com modelo nenhum.
  * Três textos fazem o papel de um pedido de ferramenta, sem executar nada: `!comando <linha>`
  * pede para rodar um comando, `!ler <caminho>` pede para ler um arquivo e `!gravar <caminho>`
- * pede para gravar um. `!demora <fala>` diz a fala e não termina: o turno fica no ar até alguém o
- * parar, como um bot no meio de uma resposta, e assim um teste não depende de quanto a resposta
- * dura. Num turno de decisão, responde a primeira coisa que o esquema admite, a não
+ * pede para gravar um. `!demora <fala>`, no começo do texto ou de uma linha dele, diz a fala e não
+ * termina: o turno fica no ar até alguém o parar, como um bot no meio de uma resposta, e assim um
+ * teste não depende de quanto a resposta dura. Num turno de decisão, responde a primeira coisa que o esquema admite, a não
  * ser que o texto do turno traga a marca `!juiz <valor>`: aí responde esse valor, se o esquema o
  * admite, `!juiz invalida` faz a resposta sair fora do esquema, e `!juiz demora` deixa o turno sem
  * resposta até alguém o parar, como um juiz que não termina. A marca vale em qualquer ponto do
