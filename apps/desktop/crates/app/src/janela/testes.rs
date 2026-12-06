@@ -1695,8 +1695,11 @@ fn enviadas_ao_servidor(credencial: &Credencial, bot: &Bot) -> Vec<String> {
 #[gpui::test]
 fn envio_recusado_pelo_servidor_deixa_o_texto_no_campo_e_so_o_aceite_o_tira(cx: &mut TestAppContext) {
     let (_servidor, guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
-    // Uma resposta longa: enquanto ela chega, o servidor recusa outro envio para o mesmo bot.
-    cx.simulate_input(&"palavra ".repeat(600));
+    // Uma resposta que não termina sozinha (`!demora`, no motor simulado): o servidor recusa outro
+    // envio para o mesmo bot até alguém a parar. Com uma resposta longa no lugar, que termina em
+    // poucos segundos, uma máquina lenta só chegava ao segundo Enter depois do fim dela, e o servidor
+    // aceitava o envio.
+    cx.simulate_input("!demora um instante");
     cx.simulate_keystrokes("enter");
     esperar(&mut cx, &janela, "resposta chegando", |janela| {
         ultima_mensagem(janela).is_some_and(|ultima| ultima.estado == MensagemEstado::EmAndamento && !ultima.texto.is_empty())
