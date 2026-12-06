@@ -1242,6 +1242,35 @@ Não feito nem visto: a reprovação pelo juiz e a tentativa seguinte com o come
 
 Decisão que fica com o titular: fixar um modelo mais barato para o juiz com `AWIKA_JUIZ_MODELO`, que pede reiniciar o servidor.
 
+### Servidor no Pi na `5627599`, com o juiz no `sonnet` (2026-12-06)
+
+Decisão do titular em 06/12, depois da rodada acima: fixar o juiz das revisões no `sonnet`, nas duas instâncias. Faltava um passo antes. O servidor já lia `AWIKA_JUIZ_MODELO`, mas o serviço do compose não tinha bloco de ambiente, e o arquivo de `--env-file` só serve ao compose: a variável gravada nele não chegava ao contêiner. O PR 122 fez o serviço repassar as três variáveis do juiz pelo nome, com um teste que confere a lista (`compose.test.ts`). O deploy levou a `main` em `5627599` ao Pi. Da `5b71b45` para cá, do que vai na imagem, só entrou esse teste; o que muda de fato é o `deploy/compose.yaml` da pasta de código e a linha do modelo nos dois arquivos de ambiente.
+
+| Verificação | Resultado |
+|---|---|
+| Imagem `awikabot-server:5627599` no Pi, num contêiner descartável, sem rede e com as travas do compose, sobre uma cópia do banco da instância do titular, com `AWIKA_JUIZ_MODELO=sonnet` | `healthy`, `/healthz` 200 e uma rota de `/v1` sem token com 401. Esquema 12, integridade e chaves estrangeiras sem erro, e as mesmas contagens em todas as tabelas antes e depois. Contêiner, volume e cópia de prova removidos. |
+| Antes da troca | Nenhum turno em andamento, nenhum pedido pendente, nenhuma tarefa pronta ou rodando e nenhuma linha de log em meia hora, nas duas instâncias. Cópia em `/data/backup/antes-5627599.db` nos dois volumes. O compose resolvido mostrou o modelo no serviço antes de subir. |
+| Depois da troca | As duas `healthy` na imagem nova, sem reinício; esquema 12, integridade e chaves sem erro, e os mesmos dados. Dentro do contêiner chega só `AWIKA_JUIZ_MODELO`, das três, e nada do túnel. `/healthz` 200 por loopback e pelos dois endereços do túnel, que não reiniciou. O script do agendamento do backup está no lugar e executável. |
+| Log do túnel | Na instância do titular, as linhas de sempre do fluxo de eventos de um desktop ligado, mais duas dos segundos do reinício. Na outra, sem linha de erro. |
+
+Com o servidor novo, uma terceira tarefa rodou pelo quadro do app 0.1.11 instalado, montada como a rodada 2: o mesmo bot no haiku, o template com "Pelo juiz" e o pedido de criar outro arquivo. Um agente conduziu a janela, e o titular aprovou os dois pedidos de comando no cartão.
+
+| O que | Na tela | No servidor |
+|---|---|---|
+| Fim | Concluída, com "Revisão · o bot terminou", "Concluída · o juiz aprovou" e o "Comentário do revisor" | Tarefa `concluida`, desfecho `completa`, 5 passagens, a última `revisao_aprovada` com a nota. O arquivo está na pasta do ambiente, com a frase. |
+| Conta | 1 tentativa · 39 s · US$ 0,0269 · 139.131 tokens de entrada, 763 de saída | Os mesmos valores. Pelas passagens, a tentativa durou 35 s e o juiz, 4 s. |
+| Modelo do juiz | Não aparece na tela | A conversa que o motor guardou desse turno do juiz traz `claude-sonnet-5-5`; a da rodada 2 trazia `claude-fable-5-2`, o padrão do motor. Foi lido só o campo do modelo. |
+
+A tarefa inteira, com a revisão, saiu por US$ 0,0269, contra US$ 0,1039 na rodada 2. O custo da revisão em si é estimativa: o servidor guarda uma conta só por tarefa, e desta vez a conta não foi lida antes de o juiz entrar. Tirando o que uma tentativa parecida custou nas rodadas 1 e 2, entre US$ 0,0082 e US$ 0,0086, a revisão ficou perto de US$ 0,018, cerca de um quinto dos US$ 0,096 de antes. É uma medida só. O comentário do juiz conferiu o tamanho do arquivo que o bot informou contra a frase pedida.
+
+As capturas do pedido e do fim da rodada ficaram na mesma pasta, `relatorios/motor-real-2026-12-06`, fora do Git. No ambiente de prova da instância do titular há agora três tarefas concluídas e três arquivos; nada foi arquivado.
+
+No mesmo dia, antes do deploy, o titular mandou apagar do Pi as pastas de código da `2b434e6` e da `de2b319`, sem uso: cada uma tinha só os arquivos do commit dela, e nada apontava para elas. Ficaram no Pi a pasta em uso, a da `5b71b45` e a da `427b0d2`, e as imagens das cinco versões.
+
+Volta: o esquema é o mesmo, então voltar é devolver a etiqueta e a pasta da `5b71b45` e tirar a linha do modelo dos dois arquivos de ambiente. A volta não foi ensaiada.
+
+Não feito nem visto: a tela do "juiz revisando…" nesta rodada; a reprovação pelo juiz e o resto do que a rodada anterior deixou sem ver; uma revisão na outra instância, que não tem bot; o que é a linha com um terceiro modelo que aparece nas conversas guardadas do bot e do juiz desta rodada, e se ela conta no custo; o motor recusando um nome de modelo que o servidor aceitou, já que o servidor só confere o formato.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
