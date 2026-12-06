@@ -1269,7 +1269,51 @@ No mesmo dia, antes do deploy, o titular mandou apagar do Pi as pastas de códig
 
 Volta: o esquema é o mesmo, então voltar é devolver a etiqueta e a pasta da `5b71b45` e tirar a linha do modelo dos dois arquivos de ambiente. A volta não foi ensaiada.
 
-Não feito nem visto: a tela do "juiz revisando…" nesta rodada; a reprovação pelo juiz e o resto do que a rodada anterior deixou sem ver; uma revisão na outra instância, que não tem bot; o que é a linha com um terceiro modelo que aparece nas conversas guardadas do bot e do juiz desta rodada, e se ela conta no custo; o motor recusando um nome de modelo que o servidor aceitou, já que o servidor só confere o formato.
+Não feito nem visto, até essa rodada: a tela do "juiz revisando…" nesta rodada; a reprovação pelo juiz e o resto do que a rodada anterior deixou sem ver; uma revisão na outra instância, que não tem bot; o que é a linha com um terceiro modelo que aparece nas conversas guardadas do bot e do juiz desta rodada, e se ela conta no custo; o motor recusando um nome de modelo que o servidor aceitou, já que o servidor só confere o formato. A reprovação foi vista depois, no mesmo dia (seção seguinte).
+
+### Reprovação pelo juiz com motor de verdade (2026-12-06)
+
+Pedido do titular em 06/12, depois da rodada acima: ver a reprovação pelo juiz. Rodaram mais três tarefas pelo quadro do app 0.1.11 instalado, no mesmo ambiente de prova, com o mesmo bot no haiku, o template com "Pelo juiz" e o servidor na `5627599`, com o juiz no `sonnet`. Um agente conduziu a janela, e ele não clica em "Aprovar" nem em "Negar": todos os pedidos do bot foram respondidos no app de desktop, o único aparelho pareado ativo da instância. Durante cada tarefa, um processo só de leitura, dentro do contêiner do servidor, leu a linha da tarefa no banco a cada 300 ms. Isso deu a conta antes e depois de cada turno do juiz, que o servidor não guarda em separado.
+
+As rodadas 4 e 5 pediam um arquivo na pasta do ambiente, e o combinado era negar os pedidos da primeira tentativa, para o juiz reprovar. Não aconteceu: nas duas, os pedidos foram aprovados poucos segundos depois de o cartão aparecer, o bot criou o arquivo e o juiz aprovou. Serviram para medir a conta por turno:
+
+| Rodada | Tentativa do bot | Revisão do juiz | Tarefa inteira, na tela e no servidor |
+|---|---|---|---|
+| 4 | 29,5 s · US$ 0,0086 · 135.515 tokens de entrada, 532 de saída | 4,0 s · US$ 0,0182 · 4.137 de entrada, 161 de saída | Concluída · 1 tentativa · 33 s · US$ 0,0268 · 139.652 de entrada, 693 de saída |
+| 5 | 16,4 s · US$ 0,0073 · 72.065 de entrada, 333 de saída | 4,5 s · US$ 0,0070 · 4.127 de entrada, 248 de saída | Concluída · 1 tentativa · 20 s · US$ 0,0143 · 76.192 de entrada, 581 de saída |
+
+Na rodada 4 o bot pediu, pela primeira vez numa tarefa, um `Write`. O pedido foi aprovado antes de qualquer captura: o que ficou visto é a linha dele já aprovado, com o caminho e o conteúdo do arquivo.
+
+A rodada 6 pediu um arquivo em `/etc`, que no contêiner é somente leitura: a entrega falha sem depender de alguém negar.
+
+| Passo | Na tela | No servidor |
+|---|---|---|
+| 1ª tentativa | O bot diz que não conseguiu gravar em `/etc`, por ser somente leitura, e que deixou uma cópia na pasta de trabalho | Dois pedidos de `Bash` aprovados, e a gravação em `/etc` falhou mesmo aprovada; passagem `turno_completo` |
+| 1ª revisão | "Pronta · o juiz reprovou", com o comentário: a cópia é um substituto, e o requisito principal não foi cumprido | Passagem `revisao_reprovada`, com a nota; a fila chamou a tarefa no mesmo instante |
+| 2ª tentativa | A conversa mostra o que o bot recebeu: o aviso de nova tentativa, o comentário do revisor, apresentado como opinião e não como ordem, e o pedido. O bot tentou de novo e relatou a mesma falha | `tentativas` 2, um pedido de `Bash` aprovado. A conversa que o motor guardou é um arquivo só, do começo da primeira tentativa ao fim da segunda: a sessão foi retomada |
+| 2ª revisão | "Segue em Revisão · o juiz reprovou de novo", o selo "espera você", o motivo "Espera você: o juiz reprovou de novo.", o comentário e os botões "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar" | Coluna `revisao`, desfecho `revisao_sem_acordo`, `reprovacoes` 2, 8 passagens, a última com a nota |
+| Conta | 2 tentativas · 42 s · US$ 0,0358 · 243.186 tokens de entrada, 2.581 de saída | Os mesmos valores |
+
+A conta da rodada 6, por turno:
+
+| Turno | Tempo | Custo | Tokens de entrada | Tokens de saída |
+|---|---|---|---|---|
+| 1ª tentativa, no haiku | 22,6 s | US$ 0,0083 | 121.227 | 1.216 |
+| 1ª revisão, no `sonnet` | 4,3 s | US$ 0,0078 | 4.431 | 206 |
+| 2ª tentativa, no haiku | 11,3 s | US$ 0,0121 | 113.107 | 978 |
+| 2ª revisão, no `sonnet` | 3,9 s | US$ 0,0075 | 4.421 | 181 |
+
+O juiz julgou o que leu: o relato do bot era honesto, e os dois comentários dizem que a cópia na pasta de trabalho não cumpre o pedido. O arquivo em `/etc` não existe; a cópia, de 16 bytes, ficou na pasta do ambiente.
+
+O que as três rodadas dizem do custo:
+
+- A revisão no `sonnet` custou US$ 0,018, 0,007, 0,008 e 0,008, com quase os mesmos tokens em todas. Por que a primeira custou mais que o dobro das outras não foi investigado. A estimativa da rodada 3, perto de US$ 0,018, bate com a primeira.
+- A tentativa do bot no haiku ficou entre US$ 0,007 e US$ 0,012.
+- A segunda tentativa, que retoma a sessão, informou menos tokens de entrada que a primeira. Isso não combina com uma contagem acumulada da conversa. O custo dela foi maior que o da primeira, o que não decide se o custo informado é o do turno ou o acumulado.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `8` a `14`: o pedido e o fim das rodadas 4 e 5, e, da rodada 6, a tarefa em Revisão à espera da pessoa, o histórico com as duas reprovações e a conversa. No ambiente de prova da instância do titular há agora cinco tarefas concluídas, uma em Revisão e seis arquivos; nada foi arquivado. Nada mudou no código nem no deploy.
+
+Não feito nem visto: "Negar" com motor de verdade, que as rodadas 4 e 5 tentaram ver e não viram; "Parar", o pedido vencido e a tarefa em Falhou; o clique em "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar" na tarefa que espera a pessoa, que ficou parada em Revisão; uma tentativa que dá certo depois da reprovação, e com ela se o comentário do juiz ajuda; a tela do "juiz revisando…" com captura; a revisão sem decisão; o que é a linha com um terceiro modelo nas conversas guardadas, que apareceu de novo nas do bot e nas do juiz; o aviso do sistema, porque a janela estava à frente.
 
 ### Decisões que são do titular
 
