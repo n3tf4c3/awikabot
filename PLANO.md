@@ -1183,6 +1183,25 @@ A 0.1.11 leva a quem já instalou o que entrou na `main` depois do pacote da 0.1
 
 Segue o roteiro: o merge do PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular. O pacote sem assinatura ainda não passou pelo Sandbox nesta versão. O Pi roda a `427b0d2`, sem o conserto do achado 77.
 
+### Release 0.1.11: resultado (2026-12-06)
+
+Em 06/12 saiu a versão 0.1.11, de `dadc284` (merge do PR 118). O roteiro de release rodou inteiro pela décima segunda vez. O gate de `93d93fb` valeu para `dadc284`: depois dele entraram o conserto do achado 77, que é do servidor e foi relido no adendo do gate, e os documentos da preparação, sem código do app.
+
+| Verificação | Resultado |
+|---|---|
+| Conferências do candidato, em `dadc284` | 14 de 14 passos, sem mudança pendente, na primeira rodada. A sessão do certificado só foi pedida depois delas. Rodadas pelo PowerShell, sem `sh` no PATH, o teste que roda `deploy/testes/testar.sh` se pula; os 72 casos dele passaram à parte, pelo Git Bash, na mesma árvore, e o job `suite` da CI os roda. |
+| Pacote assinado | A primeira tentativa parou na assinatura do executável: o `signtool` não achou o certificado, minutos depois de a sessão ser aberta. O executável já tinha compilado e passado nas conferências dele. Apagada a pasta do pacote, a segunda tentativa assinou executável e instalador, com o mesmo certificado da 0.1.10 e o Inno Setup 6.7.3, sem a sessão ser reaberta. |
+| Conferência dos artefatos | Aprovada, sobre o pacote da segunda tentativa. |
+| Sandbox, pacote assinado, partindo da 0.1.10 publicada, sem rede | 43 de 43 passos, com o Smart App Control ligado, de primeira. |
+| Sandbox, pacote assinado, partindo da 0.1.10 publicada, com rede e marca de download | 43 de 43 passos, com o Smart App Control ligado, de primeira, com a tela desbloqueada e prazo de 45 minutos. As duas capturas da janela foram olhadas: o rascunho de volta no campo e a tela de pareamento depois de desparear. |
+| Rascunho no GitHub | Ensaiado antes, sem enviar nada. Criado com os três arquivos, baixado de volta e comparado com os conferidos. As notas são as do modelo. |
+| Publicação | Feita pelo titular em 06/12, depois do ensaio da aprovação. Lido no GitHub depois: o release é público e o mais recente, a etiqueta `desktop-v0.1.11` aponta para `dadc284`, e o `publicado.json` foi gravado. |
+| Atualização vista num app instalado, com `-Clicar` | 6 de 6 passos, sem ninguém na frente, da 0.1.10 para a 0.1.11, em cerca de seis segundos do aviso ao app reaberto. As três capturas saíram e foram olhadas. O app novo apagou o pacote baixado. |
+
+Fora desta versão: o conserto do achado 77 está na `main`, mas o servidor do Pi segue na `427b0d2`, sem ele; chega no próximo deploy.
+
+Não coberto, desta versão: o campo da revisão, o selo, a decisão da revisão e a conta da tarefa num app instalado, pareado com o servidor de verdade; uma tarefa rodando com motor real pelo quadro, com ou sem revisão pelo juiz; o pacote sem assinatura no Sandbox. O QA no Sandbox não passa pelo quadro.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
