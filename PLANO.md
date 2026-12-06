@@ -1742,7 +1742,7 @@ Hoje um bot é uma conversa só, numa pasta só dele, e o acesso (assinatura ou 
    Feito em 02/12 no desktop: o quadro passou por teste que clica nos botões e pela prova visual no Windows, sem motor real e sem app instalado. Pendentes: o celular, que é a segunda parte do passo, com desenho próprio, e a prova visual no macOS, que só a CI roda. Ver "Etapa 8, passo 3: resultado do quadro no desktop".
 4. **Revisão**: o juiz e, depois, um bot com o template de revisor; as rodadas e a volta ao executor.
    Verificar: entrega aprovada e reprovada; a resposta do juiz fora do esquema sobe à pessoa; duas rodadas sem acordo param na pessoa.
-   Feito em 05/12, no servidor e no contrato, a primeira parte: o juiz. A tarefa de um template com revisão passa por ele antes de concluir: aprovada, conclui; reprovada, volta uma vez a quem a executou, com o comentário; duas reprovações seguidas e toda resposta que não é decisão param na pessoa. Só com juiz de mentira e com o motor simulado. Pendentes: o bot com o template de revisor, que é a segunda parte do passo, e a tela, que vem a seguir no desktop (o campo da revisão no template, e os botões e a nota na tarefa em Revisão). Ver "Etapa 8, passo 4: resultado da revisão pelo juiz".
+   Feito em 05/12, no servidor e no contrato, a primeira parte: o juiz. A tarefa de um template com revisão passa por ele antes de concluir: aprovada, conclui; reprovada, volta uma vez a quem a executou, com o comentário; duas reprovações seguidas e toda resposta que não é decisão param na pessoa. Só com juiz de mentira e com o motor simulado. Pendente: o bot com o template de revisor, que é a segunda parte do passo. A tela entrou no desktop no mesmo dia (o campo da revisão no template, e os botões e a nota na tarefa em Revisão), vista só no Windows e com o motor simulado. Ver "Etapa 8, passo 4: resultado da revisão pelo juiz" e "Etapa 8, passo 4: resultado da revisão no desktop".
 5. **Tentativas e custo por tarefa**: quantas vezes rodou e quanto gastou, onde o motor informar.
    Feito em 05/12, no servidor e no contrato: a tarefa leva o `gasto` dela, somado em todas as tentativas e nos turnos do juiz. A duração é medida pelo servidor, em todo motor; o custo e os tokens são o que o motor informa, e ficam nulos quando ele não informa. Só o Claude Code informa, e os nomes dos campos de tokens dele não foram vistos num evento real; o Codex e o Antigravity não informam nada. Quantas vezes a tarefa rodou já estava nela desde o passo 2 (`tentativas`). Só com motores de mentira e com o simulado. Pendente: a tela, no desktop e no celular. Ver "Etapa 8, passo 5: resultado das tentativas e do custo por tarefa".
 
@@ -2003,6 +2003,57 @@ Não feito nem visto:
 - o servidor do Pi continua na versão anterior: nada deste passo foi posto no ar.
 
 O que falta do passo 4 é o bot revisor; antes dele vem a tela da revisão no desktop.
+
+## Etapa 8, passo 4: resultado da revisão no desktop (2026-12-05)
+
+O desktop ganhou a tela da revisão: o campo no formulário de template, o selo no cartão, a decisão na tarefa aberta e a nota no histórico. Servidor, contrato e celular não mudaram.
+
+O que entrou:
+
+- **Template** (`formulario_tarefa.rs`, `janela/quadro/templates.rs`): lista "Revisão", com "Sem revisão" e "Pelo juiz", e uma frase que diz o que o juiz faz e que cada revisão gasta uso da conta do motor dele. A criação manda o campo; a edição, só quando ele mudou. A revisão que o app não conhece aparece como veio e não é trocada por uma edição de outro campo. A lista de templates diz "revisão pelo juiz" na linha de quem pede uma.
+- **Cartão em Revisão** (`quadro.rs`): o selo diz "juiz revisando…" ou "espera você", este na cor de aviso. Quem a tarefa espera sai do desfecho, numa função só (`espera_na_revisao`), com a mesma conta do servidor.
+- **Tarefa aberta** (`janela/quadro/tarefa.rs`): esperando o juiz, uma frase e nenhum botão; esperando a pessoa, o motivo, o comentário da última revisão e "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar".
+- **Histórico**: cada passagem da revisão leva a nota sob a linha dela, com o rótulo "Comentário do revisor" ou, quando a frase é do servidor, "Nota da revisão". A passagem que não troca de coluna sai como "Segue em Revisão", e a aprovação da pessoa, como "aprovada pela pessoa".
+- **Recusa**: `tarefa_em_revisao` ganhou frase própria.
+- **Corrida**: nenhuma regra descartava evento da revisão. Faltava buscar o histórico de novo quando a tarefa fica em Revisão e só o desfecho muda; `EfeitoNoQuadro::TarefaAndou` cobre a troca de coluna e esse caso.
+- **Prova visual do Windows**: clica em "Pelo juiz" no template que cria, e ganhou os passos da revisão (capturas `53` a `56`). O "Salvar" do formulário de template mudou de lugar, também no roteiro do macOS.
+
+Decisões que o titular pode rever (detalhe em `docs/desktop-quadro.md`):
+
+1. O cartão em Revisão não tem botão nenhum: o botão do cartão é a primeira ação da coluna, e aqui ela seria aprovar. Quem decide abre a tarefa.
+2. "Aprovar entrega" só é aceito com a tarefa aberta e sem nada por cima, conferido de novo em `agir_na_tarefa`.
+3. A tarefa que espera a pessoa não tem "Editar", embora o servidor aceite a edição: ficaram os quatro botões.
+4. Em Revisão com desfecho ausente ou desconhecido, a tela trata a tarefa como esperando a pessoa, porque o servidor não a trava.
+5. A nota aparece inteira e como texto puro; acima dos botões, rola dentro de quatro linhas.
+6. A tarefa que passa a esperar a pessoa não gera aviso do sistema: o aviso existente é preso ao id de um pedido de aprovação, e estendê-lo não era um caminho pronto.
+
+| Verificação | Resultado |
+|---|---|
+| Revisão no formulário de template | Passa por teste. Unidade, em `formulario_tarefa.rs` (a lista, a criação que sempre a manda, a edição que só a leva quando muda, o valor desconhecido, a frase de ajuda). Contrato, contra o servidor de verdade: `templates_criados_editados_e_apagados_pelo_cliente`. Janela, com cliques: `o_formulario_de_template_escolhe_a_revisao_manda_so_ela_quando_so_ela_muda_e_a_lista_diz_quem_pede_uma` e, com servidor de mentira, `a_revisao_que_o_app_nao_conhece_aparece_como_veio_e_a_edicao_de_outro_campo_nao_a_leva`. |
+| Entrega que o juiz aprova | Passa por teste, com o juiz do motor simulado. Contrato: `a_entrega_que_o_juiz_aprova_passa_pela_revisao_e_chega_a_concluida_com_a_nota`. Janela: `a_tarefa_que_o_juiz_aprova_passa_pela_revisao_e_chega_a_concluida_com_a_nota_no_historico`. |
+| Duas reprovações param na pessoa, que aprova | Passa por teste. Contrato: `a_entrega_que_o_juiz_reprova_duas_vezes_espera_a_pessoa_e_o_cliente_a_aprova`, com as passagens lidas com a nota. Janela: `a_tarefa_que_o_juiz_reprova_duas_vezes_espera_a_pessoa_que_aprova_a_entrega_ou_manda_rodar_de_novo`, que clica nos quatro botões. |
+| Revisão sem decisão | Passa por teste. Contrato: `a_revisao_sem_decisao_espera_a_pessoa_que_manda_rodar_de_novo_e_depois_volta_ao_backlog`, com a resposta fora do esquema do motor simulado e a frase do servidor como nota. |
+| Enquanto o juiz decide | Passa por teste. Contrato: `enquanto_o_juiz_decide_o_servidor_recusa_a_pessoa_e_o_cliente_nao_oferece_acao`, com o juiz simulado que não responde. Janela, com servidor de mentira: `em_revisao_o_cartao_diz_quem_a_tarefa_espera_e_so_a_tarefa_aberta_que_espera_a_pessoa_tem_botoes`, que também confere a frase da recusa e o "Aprovar entrega" recusado fora da tarefa aberta. |
+| A revisão que para na pessoa sem trocar de coluna | Passa por teste. Unidade, em `quadro.rs` (os três casos `r1_*` da revisão). Janela, com servidor de mentira: `a_revisao_que_para_na_pessoa_sem_a_tarefa_trocar_de_coluna_traz_os_botoes_e_busca_o_historico_com_a_nota`. |
+| Prova visual no Windows | Rodou até o fim em 05/12, contra um servidor local com o motor simulado: 56 capturas, com o estado conferido pelo servidor antes das da revisão. Olhadas nessa rodada: `46` (o formulário com "Pelo juiz" marcado e a frase em três linhas), `47` (a lista com "revisão pelo juiz"), `53` (a coluna Revisão, o selo "espera você" e o cartão sem botão), `54` e `54b` (a tarefa aberta com o motivo, o comentário e os quatro botões, e o histórico com o comentário sob cada revisão), `55` (depois do clique em "Aprovar entrega", com "aprovada pela pessoa" no histórico), `56` e `48` (o quadro de volta às cinco colunas, no tema escuro e no claro). Na rodada anterior, do mesmo build e sem a `54b`, também a `49` (o clique no cartão de Rodando ainda no lugar) e a `51` (a lista de templates no tema claro). As demais capturas não foram olhadas de novo. Antes dessas duas rodadas houve duas que pararam no meio, para medir as coordenadas novas. |
+
+Provas finais, em 05/12, no Windows, nesta árvore, de dentro de `apps/desktop`:
+
+- `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings`: limpos.
+- `cargo test --workspace`: 597 testes, todos passaram (315 de unidade do cliente, 17 de atualização, 23 de contrato, 13 do fluxo e 229 da janela).
+- Quebras de propósito: 2. Sem o efeito da revisão que só troca o desfecho, falharam três testes de unidade, dois de contrato e um da janela; sem a recusa do "Aprovar entrega" fora da tarefa aberta, falhou o teste da janela que a confere.
+
+Não feito nem visto:
+
+- nenhuma revisão com motor de verdade: o juiz é sempre o do motor simulado, cujo comentário é uma frase fixa e curta;
+- `pnpm lint`, `pnpm typecheck`, `pnpm test` e `pnpm verificar` não rodaram: nada mudou fora de `apps/desktop`, dos dois roteiros de prova visual e dos documentos;
+- o macOS: no roteiro dele só o lugar do "Salvar" do formulário de template foi acertado, com a medida do Windows, e ele não rodou depois disso;
+- na prova visual: o tema claro, fora a lista de templates; a tarefa que espera o juiz; "Rodar de novo", "Voltar ao Backlog" e "Arquivar" a partir de Revisão; a revisão sem decisão; um comentário longo, cuja rolagem acima dos botões nenhum teste move;
+- o aviso do sistema para a tarefa que passa a esperar a pessoa, que não existe, e a lateral, que não marca o ambiente dela;
+- o desktop novo contra um servidor anterior à revisão: pelo esquema daquele servidor, a criação passaria sem o campo e a edição só com a revisão voltaria como `dados_invalidos`; isso não rodou;
+- o app instalado e o celular, que não tem quadro.
+
+O que falta do passo 4 continua sendo o bot revisor.
 
 ## Etapa 8, passo 5: resultado das tentativas e do custo por tarefa (2026-12-05)
 

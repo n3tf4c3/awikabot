@@ -6,7 +6,8 @@ use awikabot_cliente::contrato::{AprovacaoEstado, Evento, ListaMensagens, ListaP
 use awikabot_cliente::conversa::Efeito;
 use awikabot_cliente::cor_do_bot::cor_automatica;
 use awikabot_cliente::quadro::{
-    Acao, EfeitoNoQuadro, dados_da_tarefa, linha_da_passagem, mensagem_da_recusa, rotulo_da_coluna, so_as_arquivadas,
+    Acao, EfeitoNoQuadro, JUIZ_REVISANDO, NotaDaPassagem, RevisaoNaTela, dados_da_tarefa, linha_da_passagem, mensagem_da_recusa,
+    revisao_na_tela, rotulo_da_coluna, so_as_arquivadas,
 };
 use awikabot_cliente::recarga::Carga;
 use gpui::{Context, div, prelude::*, px};
@@ -44,9 +45,55 @@ fn seletor_da_acao(acao: Acao) -> &'static str {
         Acao::TirarDaFila => "tarefa-tirar-da-fila",
         Acao::Parar => "tarefa-parar",
         Acao::MandarDeNovo => "tarefa-mandar-de-novo",
+        Acao::AprovarEntrega => "tarefa-aprovar-entrega",
+        Acao::RodarDeNovo => "tarefa-rodar-de-novo",
         Acao::VoltarAoBacklog => "tarefa-para-o-backlog",
         Acao::Editar => "tarefa-editar",
         Acao::Arquivar => "tarefa-arquivar",
+    }
+}
+
+/// Quantas linhas da nota da revisão cabem acima dos botões da tarefa aberta; o resto rola por
+/// dentro. A nota inteira também está no histórico.
+const LINHAS_DA_NOTA_NO_TOPO: f32 = 4.;
+
+/// A nota de uma revisão: o rótulo que diz de quem é o texto, e o texto inteiro, como veio. É
+/// texto de um modelo, ou uma frase do servidor: entra na tela como texto puro, e nada nele vira
+/// marcação, link ou botão. A nota vazia não é desenhada.
+fn desenhar_nota(nota: &NotaDaPassagem) -> Option<gpui::Div> {
+    (!nota.texto.trim().is_empty()).then(|| {
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .pl_2()
+            .border_l_2()
+            .border_color(tema::divisoria())
+            .child(texto_pequeno(nota.rotulo, tema::texto_secundario()))
+            .child(texto_pequeno(nota.texto.clone(), tema::texto()).w_full().min_w_0().whitespace_normal())
+    })
+}
+
+/// O que a tarefa aberta diz da revisão, entre os dados e os botões: que o juiz está revisando,
+/// ou por que ela espera a pessoa, com o que a revisão deixou escrito.
+fn desenhar_revisao(revisao: RevisaoNaTela) -> gpui::Div {
+    let bloco = div().w_full().min_w_0().flex().flex_col().gap_1().debug_selector(|| "revisao-da-tarefa".into());
+    match revisao {
+        RevisaoNaTela::JuizRevisando => bloco.child(texto_pequeno(JUIZ_REVISANDO, tema::texto_secundario()).whitespace_normal()),
+        RevisaoNaTela::EsperaVoce { motivo, nota } => {
+            let nota = nota.as_ref().and_then(desenhar_nota).map(|nota| {
+                div()
+                    .id("nota-da-revisao")
+                    .debug_selector(|| "nota-da-revisao".into())
+                    .w_full()
+                    .min_w_0()
+                    .max_h(px((LINHAS_DA_NOTA_NO_TOPO + 1.) * tema::ALTURA_DA_LINHA))
+                    .overflow_y_scroll()
+                    .child(nota)
+            });
+            bloco.child(texto_pequeno(motivo, tema::estado_de_aviso()).whitespace_normal()).children(nota)
+        }
     }
 }
 
@@ -293,8 +340,9 @@ impl Janela {
     }
 
     /// Um evento do fluxo, depois de aplicado ao quadro. A tarefa aberta segue os eventos dela: os
-    /// de turno entram na conversa, a troca de coluna pede o histórico de novo, e o aviso de que
-    /// o app perdeu eventos refaz as duas buscas, numa abertura nova.
+    /// de turno entram na conversa, a passagem nova (a troca de coluna, ou a revisão que para na
+    /// pessoa sem sair da coluna) pede o histórico de novo, e o aviso de que o app perdeu eventos
+    /// refaz as duas buscas, numa abertura nova.
     pub(in crate::janela) fn tarefa_aberta_do_fluxo(
         &mut self,
         credencial: &Credencial,
@@ -321,9 +369,9 @@ impl Janela {
             if tarefa_do_evento(evento) == Some(aberta.tarefa_id.as_str()) {
                 acompanhar_o_fim(&mut aberta.leitura, true);
             }
-            let mudou_de_coluna = matches!(no_quadro, EfeitoNoQuadro::TarefaMudouDeColuna(tarefa_id) if *tarefa_id == aberta.tarefa_id);
-            if recarregar || mudou_de_coluna {
-                buscas.push((aberta.abertura, aberta.tarefa_id.clone(), recarregar, mudou_de_coluna));
+            let andou = matches!(no_quadro, EfeitoNoQuadro::TarefaAndou(tarefa_id) if *tarefa_id == aberta.tarefa_id);
+            if recarregar || andou {
+                buscas.push((aberta.abertura, aberta.tarefa_id.clone(), recarregar, andou));
             }
         }
         cx.notify();
@@ -615,7 +663,8 @@ impl Janela {
             .map(|selo| texto_pequeno(selo.rotulo().to_owned(), cor_do_selo(&selo)).flex_none().debug_selector(|| "selo-da-tarefa".into()));
         let mut dados = vec![cartao.de_quem];
         dados.extend(dados_da_tarefa(tarefa));
-        // A arquivada e a tarefa em Revisão não têm ação nenhuma.
+        let revisao = revisao_na_tela(tarefa, &aberta.passagens).map(desenhar_revisao);
+        // A arquivada e a tarefa que espera o juiz em Revisão não têm ação nenhuma.
         let acoes = sessao.quadro.acoes(tarefa);
         let botoes = (!acoes.is_empty()).then(|| {
             div().flex().flex_wrap().gap_2().children(acoes.into_iter().map(|acao| Self::desenhar_acao_da_tarefa(sessao, tarefa, acao, cx)))
@@ -649,6 +698,7 @@ impl Janela {
                     .children(selo)
                     .child(texto_pequeno(dados.join(" · "), tema::texto_secundario()).flex_1().min_w_0().truncate()),
             )
+            .children(revisao)
             .children(botoes);
 
         // A descrição, até seis linhas, e depois rola por dentro.
@@ -673,7 +723,11 @@ impl Janela {
             .flex_col()
             .debug_selector(|| "historico-da-tarefa".into())
             .child(rotulo_do_campo("Histórico"))
-            .children(aberta.passagens.iter().map(|passagem| texto_pequeno(linha_da_passagem(passagem), tema::texto())))
+            .children(aberta.passagens.iter().map(|passagem| {
+                let da_passagem = linha_da_passagem(passagem);
+                let nota = da_passagem.nota.as_ref().and_then(desenhar_nota);
+                div().w_full().min_w_0().flex().flex_col().child(texto_pequeno(da_passagem.linha, tema::texto())).children(nota)
+            }))
             .children(sem_historico.map(|texto| texto_pequeno(texto, tema::texto_apagado())));
         let da_tarefa = sessao.aprovacoes.da_tarefa(&aberta.tarefa_id);
         let itens = intercalar(&aberta.conversa.mensagens, &da_tarefa);

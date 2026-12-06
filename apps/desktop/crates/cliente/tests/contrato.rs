@@ -17,20 +17,21 @@ use awikabot_cliente::contrato::{
     AcessoDoMotorAssinatura, Ambiente, AmbienteEdicao, AmbienteEntrada, Aprovacao, AprovacaoEstado, Bot, BotEdicao, BotEntrada,
     ColunaDaTarefa, DecisaoAprovacao, DecisaoAprovacaoDecisao, Esteira, Evento, ListaMensagens, MOTOR_PADRAO, Mensagem, MensagemEstado,
     MensagemPapel, ModoDeAcesso, MotorDoCatalogoFamilia, MotorDoCatalogoPapeis, MovimentoDaTarefa, MovimentoDaTarefaPara, PassagemDaTarefa,
-    PedidoPareamento, PedidoTurno, SaudeStatus, Tarefa, TarefaEdicao, TarefaEntrada, TemplateEdicao, TemplateEntrada, VERSAO_PROTOCOLO,
-    limites,
+    PedidoPareamento, PedidoTurno, RevisaoDeTemplate, SaudeStatus, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao,
+    TemplateEntrada, VERSAO_PROTOCOLO, limites,
 };
 use awikabot_cliente::conversa::{Conversa, Efeito};
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
 use awikabot_cliente::formulario_bot::{CamposBot, campos_do_bot, edicao_do_bot, validar_bot};
 use awikabot_cliente::formulario_tarefa::{
-    CamposTarefa, CamposTemplate, campos_da_tarefa, campos_do_template, edicao_da_tarefa, edicao_do_template, validar_tarefa,
-    validar_template,
+    CamposTarefa, CamposTemplate, campos_da_tarefa, campos_do_template, edicao_da_tarefa, edicao_do_template, revisao_na_lista,
+    validar_tarefa, validar_template,
 };
 use awikabot_cliente::lista_de_bots::ListaDeBots;
 use awikabot_cliente::motores::{Depois, Motores, Operacao};
 use awikabot_cliente::quadro::{
-    Acao, EfeitoNoQuadro, Foto, Quadro, ResumoDoAmbiente, Suporte, buscar_foto, mensagem_da_recusa, rotulo_da_causa,
+    Acao, COMENTARIO_DO_REVISOR, EfeitoNoQuadro, EsperaNaRevisao, Foto, NOTA_DA_REVISAO, NotaDaPassagem, Quadro, ResumoDoAmbiente,
+    RevisaoNaTela, Selo, Suporte, buscar_foto, espera_na_revisao, linha_da_passagem, mensagem_da_recusa, revisao_na_tela, rotulo_da_causa,
     rotulo_do_desfecho_da_tarefa,
 };
 use awikabot_cliente::servidor_de_teste::{RespostaFalsa, ServidorDeTeste, ServidorFalso, enviar_direto, obter_direto};
@@ -997,8 +998,9 @@ fn descricao_longa() -> String {
     "palavra ".repeat(600).trim_end().to_owned()
 }
 
+/// O efeito do evento que traz a tarefa com uma passagem nova: outra coluna, ou a revisão parando na pessoa.
 fn mudou_de_coluna(tarefa: &Tarefa) -> EfeitoNoQuadro {
-    EfeitoNoQuadro::TarefaMudouDeColuna(tarefa.id.clone())
+    EfeitoNoQuadro::TarefaAndou(tarefa.id.clone())
 }
 
 /// Das passagens de uma tarefa: a ordem, de onde, para onde, a causa e se há mensagem presa a ela.
@@ -1803,10 +1805,14 @@ fn templates_criados_editados_e_apagados_pelo_cliente() {
 
     // Criar pelo formulário: o nome vai aparado, as instruções como foram digitadas, e a resposta
     // entra com a revisão zero de quem ainda não existia.
-    let campos = CamposTemplate { nome: "  Revisor de texto  ".into(), instrucoes: " Leia com calma.\n".into() };
+    let campos =
+        CamposTemplate { nome: "  Revisor de texto  ".into(), instrucoes: " Leia com calma.\n".into(), ..CamposTemplate::default() };
     let entrada = validar_template(&campos).expect("válido");
+    // A revisão sempre vai na criação, e o formulário novo nasce sem ela.
+    assert_eq!(entrada.revisao, Some(RevisaoDeTemplate::Nenhuma));
     let revisor = api.criar_template(credencial, &entrada).expect("criar template");
     assert_eq!((revisor.nome.as_str(), revisor.instrucoes.as_str()), ("Revisor de texto", " Leia com calma.\n"));
+    assert_eq!((revisor.revisao.as_str(), revisao_na_lista(&revisor)), ("nenhuma", None));
     assert!(mesa.quadro.aplicar_resposta_do_template(revisor.clone(), mesa.quadro.revisao_do_template(&revisor.id)));
     assert_eq!(mesa.quadro.templates().last(), Some(&revisor));
     // O evento do mesmo pedido chega depois e diz o mesmo.
@@ -1849,6 +1855,30 @@ fn templates_criados_editados_e_apagados_pelo_cliente() {
     assert!(!mesa.quadro.aplicar_resposta_do_template(editado.clone(), no_pedido));
     assert_eq!(mesa.quadro.template(&revisor.id), Some(&editado));
     assert_eq!(edicao_do_template(&editado, &nova), None, "sem mudança, o formulário não faz pedido");
+
+    // A revisão é um campo como os outros: trocada no formulário, só ela vai, e o servidor guarda o resto.
+    let com_juiz = validar_template(&CamposTemplate { revisao: "juiz".into(), ..campos_do_template(&editado) }).expect("válido");
+    let so_a_revisao = edicao_do_template(&editado, &com_juiz).expect("a revisão mudou");
+    assert_eq!(so_a_revisao, TemplateEdicao { nome: None, instrucoes: None, revisao: Some(RevisaoDeTemplate::Juiz) });
+    let editado = api.editar_template(credencial, &revisor.id, &so_a_revisao).expect("pedir a revisão");
+    assert_eq!((editado.nome.as_str(), editado.instrucoes.as_str(), editado.revisao.as_str()), ("Revisor", " Leia com calma.\n", "juiz"));
+    assert_eq!(revisao_na_lista(&editado).as_deref(), Some("revisão pelo juiz"));
+    mesa.receber_ate(
+        &aparelho,
+        "template com revisão",
+        |evento| matches!(evento, Evento::TemplateSalvo { template } if template.id == revisor.id && template.revisao == "juiz"),
+    );
+    assert_eq!(mesa.quadro.template(&revisor.id), Some(&editado));
+    // O formulário aberto de novo traz a revisão do servidor, e sem mudança não há pedido.
+    assert_eq!(campos_do_template(&editado).revisao, "juiz");
+    assert_eq!(edicao_do_template(&editado, &validar_template(&campos_do_template(&editado)).expect("válido")), None);
+    // Outro campo editado não leva a revisão, e o servidor a mantém.
+    let outras =
+        validar_template(&CamposTemplate { instrucoes: "Leia duas vezes.".into(), ..campos_do_template(&editado) }).expect("válido");
+    let so_as_instrucoes = edicao_do_template(&editado, &outras).expect("as instruções mudaram");
+    assert_eq!(so_as_instrucoes, TemplateEdicao { nome: None, instrucoes: Some("Leia duas vezes.".into()), revisao: None });
+    let editado = api.editar_template(credencial, &revisor.id, &so_as_instrucoes).expect("editar as instruções");
+    assert_eq!((editado.instrucoes.as_str(), editado.revisao.as_str()), ("Leia duas vezes.", "juiz"));
 
     // As recusas.
     let outro_nome = TemplateEdicao { nome: Some("Outro".into()), instrucoes: None, revisao: None };
@@ -1912,4 +1942,305 @@ fn templates_criados_editados_e_apagados_pelo_cliente() {
     assert_eq!(mesa.quadro.templates(), antes);
     assert_eq!(antes.len(), de_fabrica.len() + 1, "os de fábrica e o sem instruções");
     assert!(antes.contains(&sem_instrucoes));
+}
+
+// --- Etapa 8, passo 4: a revisão da entrega pelo cliente ----------------------------------------
+
+/// O que o juiz simulado escreve como motivo em toda decisão: é a nota da passagem.
+const NOTA_DO_JUIZ_SIMULADO: &str = "resposta do motor simulado";
+
+/// Um template que pede a revisão do juiz, criado pelo formulário.
+fn template_com_revisao(aparelho: &Aparelho) -> Template {
+    let campos = CamposTemplate { nome: "Com revisão".into(), revisao: "juiz".into(), ..CamposTemplate::default() };
+    let entrada = validar_template(&campos).expect("válido");
+    assert_eq!(entrada.revisao, Some(RevisaoDeTemplate::Juiz));
+    let template = aparelho.api.criar_template(&aparelho.credencial, &entrada).expect("criar template com revisão");
+    assert_eq!((template.revisao.as_str(), revisao_na_lista(&template).as_deref()), ("juiz", Some("revisão pelo juiz")));
+    template
+}
+
+fn tarefa_com_o_template(template: &Template, bot: &Bot, titulo: &str, descricao: &str) -> TarefaEntrada {
+    TarefaEntrada { template_id: Some(template.id.clone()), ..tarefa_de(bot, titulo, descricao) }
+}
+
+/// Das passagens de uma tarefa: de onde, para onde, a causa e a nota.
+fn caminho_com_nota(passagens: &[PassagemDaTarefa]) -> Vec<(Option<ColunaDaTarefa>, ColunaDaTarefa, &str, Option<&str>)> {
+    passagens.iter().map(|passagem| (passagem.de, passagem.para, passagem.causa.as_str(), passagem.nota.as_deref())).collect()
+}
+
+/// O histórico como a tarefa aberta o escreve: a linha de cada passagem e, da que tem nota, o rótulo dela.
+fn historico_na_tela(passagens: &[PassagemDaTarefa]) -> Vec<(String, Option<&'static str>)> {
+    let da_passagem = |passagem| {
+        let linha = linha_da_passagem(passagem);
+        (linha.linha, linha.nota.map(|nota| nota.rotulo))
+    };
+    passagens.iter().map(da_passagem).collect()
+}
+
+/// Recebe até o `tarefa_salva` que traz a tarefa em Revisão com o desfecho.
+fn receber_ate_a_revisao_com(mesa: &mut Mesa, aparelho: &Aparelho, tarefa_id: &str, desfecho: &str) {
+    mesa.receber_ate(aparelho, &format!("a tarefa em Revisão com o desfecho {desfecho}"), |evento| {
+        matches!(evento, Evento::TarefaSalva { tarefa } if tarefa.id == tarefa_id
+            && tarefa.coluna == ColunaDaTarefa::Revisao
+            && tarefa.desfecho.as_deref() == Some(desfecho))
+    });
+}
+
+#[test]
+fn a_entrega_que_o_juiz_aprova_passa_pela_revisao_e_chega_a_concluida_com_a_nota() {
+    use ColunaDaTarefa::{Backlog, Concluida, Pronta, Revisao, Rodando};
+
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let template = template_com_revisao(&aparelho);
+    let entrada = tarefa_com_o_template(&template, &bot, "Resumir o texto", "");
+    let tarefa = api.criar_tarefa(credencial, &ambiente.id, &entrada).expect("criar tarefa");
+    let mut mesa = Mesa::aberta(&aparelho);
+    assert_eq!(mesa.quadro.template(&template.id), Some(&template), "a foto traz o template com a revisão");
+
+    // Na fila, a tarefa roda, a entrega vai para a Revisão e o juiz simulado a aprova. O fluxo
+    // conta cada passagem ao quadro, e nenhuma é descartada.
+    assert_eq!(api.mover_tarefa(credencial, &tarefa.id, PARA_A_FILA).expect("pôr na fila").coluna, Rodando);
+    mesa.receber_ate_a_coluna(&aparelho, &tarefa.id, Concluida);
+    let andou = mudou_de_coluna(&tarefa);
+    let criada = (Backlog, 0, EfeitoNoQuadro::Mudou);
+    let passos = [criada, (Pronta, 0, andou.clone()), (Rodando, 1, andou.clone()), (Revisao, 1, andou.clone()), (Concluida, 1, andou)];
+    assert_eq!(mesa.passos_da_tarefa(&tarefa.id), passos);
+    // Em Revisão ela esperava o juiz: o evento chegou com o desfecho `completa`.
+    let em_revisao = mesa.passos.iter().find_map(|(evento, _)| match evento {
+        Evento::TarefaSalva { tarefa: salva } if salva.id == tarefa.id && salva.coluna == Revisao => Some(salva.clone()),
+        _ => None,
+    });
+    let em_revisao = em_revisao.expect("a tarefa passou pela Revisão");
+    assert_eq!(espera_na_revisao(&em_revisao), Some(EsperaNaRevisao::OJuiz));
+    assert_eq!(mesa.quadro.cartao(&em_revisao, Some(&bot.nome), &mesa.aprovacoes).selo, Some(Selo::JuizRevisando));
+    assert_eq!(revisao_na_tela(&em_revisao, &[]), Some(RevisaoNaTela::JuizRevisando));
+    assert!(mesa.quadro.acoes(&em_revisao).is_empty() && mesa.quadro.acao_do_cartao(&em_revisao).is_none());
+
+    let concluida = api.obter_tarefa(credencial, &tarefa.id).expect("a tarefa concluída");
+    assert_eq!((concluida.coluna, concluida.desfecho.as_deref(), concluida.tentativas), (Concluida, Some("completa"), 1));
+    assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(&concluida));
+    assert_eq!((espera_na_revisao(&concluida), mesa.quadro.acoes(&concluida)), (None, vec![Acao::Arquivar]));
+
+    // As passagens lidas pelo cliente: a da aprovação leva a nota do juiz.
+    let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
+    let esperado = [
+        (None, Backlog, "criada", None),
+        (Some(Backlog), Pronta, "pessoa", None),
+        (Some(Pronta), Rodando, "fila", None),
+        (Some(Rodando), Revisao, "turno_completo", None),
+        (Some(Revisao), Concluida, "revisao_aprovada", Some(NOTA_DO_JUIZ_SIMULADO)),
+    ];
+    assert_eq!(caminho_com_nota(&passagens), esperado);
+    let na_tela = [
+        ("Backlog · criada".to_owned(), None),
+        ("Pronta · movida pela pessoa".to_owned(), None),
+        ("Rodando · chamada pela fila".to_owned(), None),
+        ("Revisão · o bot terminou".to_owned(), None),
+        ("Concluída · o juiz aprovou".to_owned(), Some(COMENTARIO_DO_REVISOR)),
+    ];
+    assert_eq!(historico_na_tela(&passagens), na_tela);
+    assert_eq!(revisao_na_tela(&concluida, &passagens), None);
+}
+
+#[test]
+fn a_entrega_que_o_juiz_reprova_duas_vezes_espera_a_pessoa_e_o_cliente_a_aprova() {
+    use ColunaDaTarefa::{Backlog, Concluida, Pronta, Revisao, Rodando};
+
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let template = template_com_revisao(&aparelho);
+    // A marca na descrição é o que faz o juiz simulado reprovar.
+    let entrada = tarefa_com_o_template(&template, &bot, "Resumir o texto", "Resuma. !juiz reprovada");
+    let tarefa = api.criar_tarefa(credencial, &ambiente.id, &entrada).expect("criar tarefa");
+    let mut mesa = Mesa::aberta(&aparelho);
+
+    // Reprovada, a tarefa volta à fila sozinha e roda de novo; na segunda reprovação seguida, fica
+    // em Revisão e passa a esperar a pessoa. O último evento não troca a coluna nem as tentativas,
+    // só o desfecho, e mesmo assim entra no quadro e manda buscar o histórico.
+    api.mover_tarefa(credencial, &tarefa.id, PARA_A_FILA).expect("pôr na fila");
+    receber_ate_a_revisao_com(&mut mesa, &aparelho, &tarefa.id, "revisao_sem_acordo");
+    let andou = mudou_de_coluna(&tarefa);
+    let passos = [
+        (Backlog, 0, EfeitoNoQuadro::Mudou),
+        (Pronta, 0, andou.clone()),
+        (Rodando, 1, andou.clone()),
+        (Revisao, 1, andou.clone()),
+        (Pronta, 1, andou.clone()),
+        (Rodando, 2, andou.clone()),
+        (Revisao, 2, andou.clone()),
+        (Revisao, 2, andou),
+    ];
+    assert_eq!(mesa.passos_da_tarefa(&tarefa.id), passos);
+
+    // No quadro, ela espera a pessoa: o selo do cartão diz isso, o cartão não tem botão, e a
+    // tarefa aberta tem os quatro, com "Aprovar entrega" primeiro.
+    let parada = mesa.quadro.tarefa(&tarefa.id).cloned().expect("a tarefa no quadro");
+    assert_eq!((parada.coluna, parada.desfecho.as_deref(), parada.tentativas), (Revisao, Some("revisao_sem_acordo"), 2));
+    assert_eq!(api.obter_tarefa(credencial, &tarefa.id), Ok(parada.clone()));
+    assert_eq!(espera_na_revisao(&parada), Some(EsperaNaRevisao::APessoa));
+    let cartao = mesa.quadro.cartao(&parada, Some(&bot.nome), &mesa.aprovacoes);
+    assert_eq!((cartao.selo, cartao.tentativa.as_deref()), (Some(Selo::EsperaVoce), Some("tentativa 2")));
+    assert_eq!(mesa.quadro.acao_do_cartao(&parada), None);
+    assert_eq!(mesa.quadro.acoes(&parada), [Acao::AprovarEntrega, Acao::RodarDeNovo, Acao::VoltarAoBacklog, Acao::Arquivar]);
+
+    // As passagens lidas pelo cliente, com a nota das duas reprovações.
+    let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
+    let nota = Some(NOTA_DO_JUIZ_SIMULADO);
+    let ate_a_pessoa = vec![
+        (None, Backlog, "criada", None),
+        (Some(Backlog), Pronta, "pessoa", None),
+        (Some(Pronta), Rodando, "fila", None),
+        (Some(Rodando), Revisao, "turno_completo", None),
+        (Some(Revisao), Pronta, "revisao_reprovada", nota),
+        (Some(Pronta), Rodando, "fila", None),
+        (Some(Rodando), Revisao, "turno_completo", None),
+        (Some(Revisao), Revisao, "revisao_sem_acordo", nota),
+    ];
+    assert_eq!(caminho_com_nota(&passagens), ate_a_pessoa);
+    let comentario = Some(COMENTARIO_DO_REVISOR);
+    let na_tela = [
+        ("Backlog · criada".to_owned(), None),
+        ("Pronta · movida pela pessoa".to_owned(), None),
+        ("Rodando · chamada pela fila".to_owned(), None),
+        ("Revisão · o bot terminou".to_owned(), None),
+        ("Pronta · o juiz reprovou".to_owned(), comentario),
+        ("Rodando · chamada pela fila".to_owned(), None),
+        ("Revisão · o bot terminou".to_owned(), None),
+        ("Segue em Revisão · o juiz reprovou de novo".to_owned(), comentario),
+    ];
+    assert_eq!(historico_na_tela(&passagens), na_tela);
+    // A tarefa aberta diz por que espera a pessoa e mostra o comentário da última revisão.
+    let do_revisor = NotaDaPassagem { rotulo: COMENTARIO_DO_REVISOR, texto: NOTA_DO_JUIZ_SIMULADO.into() };
+    let esperando = RevisaoNaTela::EsperaVoce { motivo: "Espera você: o juiz reprovou de novo.".into(), nota: Some(do_revisor) };
+    assert_eq!(revisao_na_tela(&parada, &passagens), Some(esperando));
+
+    // "Aprovar entrega" é o `mover` para Concluída: a resposta entra no quadro e o evento só confirma.
+    let aprovar = Acao::AprovarEntrega.movimento().expect("o movimento de aprovar");
+    assert_eq!(aprovar, MovimentoDaTarefaPara::Concluida);
+    let no_pedido = mesa.quadro.revisao_da_tarefa(&tarefa.id);
+    let aprovada = api.mover_tarefa(credencial, &tarefa.id, aprovar).expect("aprovar a entrega");
+    assert_eq!((aprovada.coluna, aprovada.desfecho.as_deref(), aprovada.tentativas), (Concluida, Some("completa"), 2));
+    assert!(mesa.quadro.aplicar_resposta_da_tarefa(aprovada.clone(), no_pedido));
+    mesa.receber_ate_a_coluna(&aparelho, &tarefa.id, Concluida);
+    assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(&aprovada));
+    assert_eq!((espera_na_revisao(&aprovada), mesa.quadro.acoes(&aprovada)), (None, vec![Acao::Arquivar]));
+
+    // A passagem da pessoa não tem nota, e o histórico diz que foi ela quem aprovou.
+    let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
+    assert_eq!(caminho_com_nota(&passagens).len(), ate_a_pessoa.len() + 1);
+    assert_eq!(caminho_com_nota(&passagens).last(), Some(&(Some(Revisao), Concluida, "pessoa", None)));
+    assert_eq!(historico_na_tela(&passagens).last(), Some(&("Concluída · aprovada pela pessoa".to_owned(), None)));
+    assert_eq!(revisao_na_tela(&aprovada, &passagens), None);
+}
+
+#[test]
+fn a_revisao_sem_decisao_espera_a_pessoa_que_manda_rodar_de_novo_e_depois_volta_ao_backlog() {
+    use ColunaDaTarefa::{Backlog, Pronta, Revisao, Rodando};
+
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let template = template_com_revisao(&aparelho);
+    // A marca faz o juiz simulado responder fora do esquema: a revisão fica sem decisão.
+    let entrada = tarefa_com_o_template(&template, &bot, "Resumir o texto", "Resuma. !juiz invalida");
+    let tarefa = api.criar_tarefa(credencial, &ambiente.id, &entrada).expect("criar tarefa");
+    let mut mesa = Mesa::aberta(&aparelho);
+
+    // Sem decisão, nada vira aprovação: já na primeira tentativa a tarefa espera a pessoa.
+    api.mover_tarefa(credencial, &tarefa.id, PARA_A_FILA).expect("pôr na fila");
+    receber_ate_a_revisao_com(&mut mesa, &aparelho, &tarefa.id, "revisao_sem_decisao");
+    let andou = mudou_de_coluna(&tarefa);
+    let criada = (Backlog, 0, EfeitoNoQuadro::Mudou);
+    let passos =
+        [criada, (Pronta, 0, andou.clone()), (Rodando, 1, andou.clone()), (Revisao, 1, andou.clone()), (Revisao, 1, andou.clone())];
+    assert_eq!(mesa.passos_da_tarefa(&tarefa.id), passos);
+    let parada = mesa.quadro.tarefa(&tarefa.id).cloned().expect("a tarefa no quadro");
+    assert_eq!(espera_na_revisao(&parada), Some(EsperaNaRevisao::APessoa));
+    assert_eq!(mesa.quadro.cartao(&parada, Some(&bot.nome), &mesa.aprovacoes).selo, Some(Selo::EsperaVoce));
+
+    // A nota desta passagem é uma frase do servidor, e não o que o motor escreveu: o rótulo diz isso.
+    let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
+    let ultima = passagens.last().expect("a passagem da revisão");
+    assert_eq!((ultima.de, ultima.para, ultima.causa.as_str()), (Some(Revisao), Revisao, "revisao_sem_decisao"));
+    let frase = ultima.nota.clone().expect("a frase do servidor");
+    assert!(!frase.is_empty() && frase != NOTA_DO_JUIZ_SIMULADO, "{frase:?}");
+    let do_servidor = NotaDaPassagem { rotulo: NOTA_DA_REVISAO, texto: frase };
+    let linha = linha_da_passagem(ultima);
+    assert_eq!((linha.linha.as_str(), linha.nota.as_ref()), ("Segue em Revisão · o juiz não decidiu", Some(&do_servidor)));
+    let esperando = RevisaoNaTela::EsperaVoce { motivo: "Espera você: o juiz não decidiu.".into(), nota: Some(do_servidor) };
+    assert_eq!(revisao_na_tela(&parada, &passagens), Some(esperando));
+
+    // "Rodar de novo" é o `mover` para Pronta: a tarefa roda outra tentativa e volta à Revisão.
+    let rodar = Acao::RodarDeNovo.movimento().expect("o movimento de rodar de novo");
+    assert_eq!(rodar, MovimentoDaTarefaPara::Pronta);
+    api.mover_tarefa(credencial, &tarefa.id, rodar).expect("rodar de novo");
+    mesa.receber_ate_a_coluna(&aparelho, &tarefa.id, Rodando);
+    receber_ate_a_revisao_com(&mut mesa, &aparelho, &tarefa.id, "revisao_sem_decisao");
+    let de_novo = mesa.quadro.tarefa(&tarefa.id).cloned().expect("a tarefa no quadro");
+    assert_eq!((de_novo.coluna, de_novo.tentativas, espera_na_revisao(&de_novo)), (Revisao, 2, Some(EsperaNaRevisao::APessoa)));
+    let depois_de_criada = mesa.passos_da_tarefa(&tarefa.id).split_off(1);
+    assert!(depois_de_criada.iter().all(|(_, _, efeito)| *efeito == andou), "nenhum evento da tarefa foi descartado");
+
+    // "Voltar ao Backlog" tira a tarefa da Revisão, e a passagem é da pessoa.
+    let voltar = Acao::VoltarAoBacklog.movimento().expect("o movimento de voltar");
+    let no_backlog = api.mover_tarefa(credencial, &tarefa.id, voltar).expect("voltar ao Backlog");
+    assert_eq!((no_backlog.coluna, no_backlog.tentativas), (Backlog, 2));
+    mesa.receber_ate_a_coluna(&aparelho, &tarefa.id, Backlog);
+    assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(&no_backlog));
+    let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
+    assert_eq!(caminho_com_nota(&passagens).last(), Some(&(Some(Revisao), Backlog, "pessoa", None)));
+    assert_eq!(historico_na_tela(&passagens).last(), Some(&("Backlog · movida pela pessoa".to_owned(), None)));
+}
+
+#[test]
+fn enquanto_o_juiz_decide_o_servidor_recusa_a_pessoa_e_o_cliente_nao_oferece_acao() {
+    use ColunaDaTarefa::Revisao;
+
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let template = template_com_revisao(&aparelho);
+    // A marca deixa o juiz simulado sem responder: a tarefa fica esperando por ele.
+    let entrada = tarefa_com_o_template(&template, &bot, "Resumir o texto", "Resuma. !juiz demora");
+    let tarefa = api.criar_tarefa(credencial, &ambiente.id, &entrada).expect("criar tarefa");
+    let mut mesa = Mesa::aberta(&aparelho);
+    api.mover_tarefa(credencial, &tarefa.id, PARA_A_FILA).expect("pôr na fila");
+    mesa.receber_ate_a_coluna(&aparelho, &tarefa.id, Revisao);
+
+    // O cliente não oferece ação nenhuma, no cartão nem na tarefa aberta.
+    let com_o_juiz = mesa.quadro.tarefa(&tarefa.id).cloned().expect("a tarefa no quadro");
+    assert_eq!((com_o_juiz.desfecho.as_deref(), espera_na_revisao(&com_o_juiz)), (Some("completa"), Some(EsperaNaRevisao::OJuiz)));
+    assert!(mesa.quadro.acoes(&com_o_juiz).is_empty() && mesa.quadro.acao_do_cartao(&com_o_juiz).is_none());
+    assert_eq!(mesa.quadro.cartao(&com_o_juiz, Some(&bot.nome), &mesa.aprovacoes).selo, Some(Selo::JuizRevisando));
+    let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
+    assert_eq!(revisao_na_tela(&com_o_juiz, &passagens), Some(RevisaoNaTela::JuizRevisando));
+
+    // E o servidor recusa o que um pedido de outro lugar tentaria: a recusa vira frase.
+    let titulo_novo = TarefaEdicao { titulo: Some("Outro".into()), ..EDICAO_VAZIA };
+    let recusadas = [
+        api.mover_tarefa(credencial, &tarefa.id, MovimentoDaTarefaPara::Concluida),
+        api.mover_tarefa(credencial, &tarefa.id, PARA_A_FILA),
+        api.mover_tarefa(credencial, &tarefa.id, PARA_O_BACKLOG),
+        api.editar_tarefa(credencial, &tarefa.id, &titulo_novo),
+        api.arquivar_tarefa(credencial, &tarefa.id),
+    ];
+    for recusada in recusadas {
+        let erro = recusada.expect_err("o juiz ainda decide");
+        assert_eq!(erro, recusa(409, "tarefa_em_revisao"));
+        assert_eq!(mensagem_da_recusa(&erro), "O juiz está revisando a entrega desta tarefa. Espere a decisão dele.");
+    }
+    // Nada mudou: a tarefa segue com o juiz, e não há turno dela para parar.
+    assert_eq!(api.obter_tarefa(credencial, &tarefa.id), Ok(com_o_juiz));
+    assert_eq!(api.parar_tarefa(credencial, &tarefa.id), Err(recusa(409, "sem_turno_ativo")));
 }

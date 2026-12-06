@@ -721,9 +721,14 @@ pub(super) fn campo_com_aviso(
         .children(erro.map(|erro| aviso_do_campo(erro).debug_selector(move || seletor.into())))
 }
 
-/// Um item de uma lista de escolha única do formulário de tarefa: o marcado tem a cor de destaque.
-/// O item não passa da largura do formulário, e o texto que não cabe é cortado.
-fn opcao_da_lista(id: impl Into<ElementId>, seletor: String, rotulo: impl Into<SharedString>, marcado: bool) -> gpui::Stateful<gpui::Div> {
+/// Um item de uma lista de escolha única de um formulário do quadro: o marcado tem a cor de
+/// destaque. O item não passa da largura do formulário, e o texto que não cabe é cortado.
+pub(super) fn opcao_da_lista(
+    id: impl Into<ElementId>,
+    seletor: String,
+    rotulo: impl Into<SharedString>,
+    marcado: bool,
+) -> gpui::Stateful<gpui::Div> {
     let base = div()
         .id(id)
         .debug_selector(move || seletor)

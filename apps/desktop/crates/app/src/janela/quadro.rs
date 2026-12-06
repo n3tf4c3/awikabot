@@ -222,6 +222,13 @@ impl SessaoAberta {
         self.formulario.is_some() || self.motores.is_some() || self.formulario_do_quadro.is_some() || self.tela_de_templates().is_some()
     }
 
+    /// A tarefa está aberta e à vista: é a que foi aberta pelo cartão, sem a lista de arquivadas
+    /// nem outra tela por cima. Só nela a pessoa aprova uma entrega.
+    fn com_a_tarefa_a_vista(&self, tarefa_id: &str) -> bool {
+        let Lugar::Quadro(aberto) = &self.lugar else { return false };
+        !self.com_algo_por_cima() && aberto.tarefa_com_botoes().is_some_and(|aberta| aberta.tarefa_id == tarefa_id)
+    }
+
     /// Para onde o teclado vai quando o que estava por cima fecha: o primeiro campo do formulário
     /// de template ou do quadro, se há um aberto; senão o campo de mensagem, na conversa, ou a
     /// própria janela, no quadro, que não tem campo.
@@ -241,7 +248,9 @@ impl SessaoAberta {
 fn cor_do_selo(selo: &Selo) -> gpui::Rgba {
     match selo {
         Selo::EsperaAprovacao => tema::estado_de_aviso(),
-        Selo::Rodando => tema::texto_secundario(),
+        Selo::Rodando | Selo::JuizRevisando => tema::texto_secundario(),
+        // A revisão que parou na pessoa chama por ela como o pedido de aprovação.
+        Selo::EsperaVoce => tema::estado_de_aviso(),
         // As mesmas cores da resposta que falhou e da que foi interrompida, na conversa.
         Selo::Desfecho(desfecho) if desfecho == "falhou" => tema::estado_de_erro(),
         Selo::Desfecho(_) => tema::estado_de_aviso(),
@@ -404,10 +413,16 @@ impl Janela {
     /// O que um botão de tarefa faz. O do cartão manda a primeira ação da coluna; as outras são
     /// dos botões da tarefa aberta. Um pedido por tarefa de cada vez: com um a caminho, ou com a
     /// tarefa já fora da coluna do botão, nada sai.
+    ///
+    /// Aprovar a entrega só sai da tarefa aberta que está na tela, sem nada por cima: é lá que a
+    /// entrega e a nota da revisão estão à vista, e ninguém aprova o que não vê.
     pub(super) fn agir_na_tarefa(&mut self, tarefa_id: &str, acao: Acao, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &self.tela else { return };
         let Some(tarefa) = sessao.quadro.tarefa(tarefa_id) else { return };
         if sessao.quadro.em_curso(tarefa_id) || !sessao.quadro.acoes(tarefa).contains(&acao) {
+            return;
+        }
+        if acao == Acao::AprovarEntrega && !sessao.com_a_tarefa_a_vista(tarefa_id) {
             return;
         }
         match acao {
@@ -421,7 +436,7 @@ impl Janela {
             Acao::Arquivar => {
                 self.pedir_na_tarefa(tarefa_id, |api, credencial, id| api.arquivar_tarefa(credencial, id), Self::ao_mudar_tarefa, cx);
             }
-            Acao::PorNaFila | Acao::TirarDaFila | Acao::MandarDeNovo | Acao::VoltarAoBacklog => {
+            Acao::PorNaFila | Acao::TirarDaFila | Acao::MandarDeNovo | Acao::AprovarEntrega | Acao::RodarDeNovo | Acao::VoltarAoBacklog => {
                 let Some(para) = acao.movimento() else { return };
                 self.pedir_na_tarefa(
                     tarefa_id,
@@ -801,6 +816,7 @@ impl Janela {
 
     /// O botão do cartão: a primeira ação da coluna da tarefa. Com um pedido a caminho sobre ela,
     /// fica apagado e não responde; depois do aceite de parar, diz "Parando…" até ela sair de Rodando.
+    /// O cartão em Revisão não tem botão: quem decide a revisão abre a tarefa.
     fn desenhar_acao_do_cartao(
         sessao: &SessaoAberta,
         tarefa: &Tarefa,
@@ -808,7 +824,7 @@ impl Janela {
         indice: usize,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
-        let acao = sessao.quadro.acoes(tarefa).first().copied()?;
+        let acao = sessao.quadro.acao_do_cartao(tarefa)?;
         let parando = acao == Acao::Parar && sessao.quadro.parando(&tarefa.id);
         let espera = parando || sessao.quadro.em_curso(&tarefa.id);
         let (do_botao, tarefa_id) = (format!("acao-{coluna}-{indice}"), tarefa.id.clone());

@@ -2,13 +2,16 @@
 
 use awikabot_cliente::api::{Credencial, ErroApi};
 use awikabot_cliente::contrato::{Template, limites};
-use awikabot_cliente::formulario_tarefa::{CamposTemplate, ErrosTemplate, campos_do_template, edicao_do_template, validar_template};
+use awikabot_cliente::formulario_tarefa::{
+    AJUDA_DA_REVISAO, CamposTemplate, ErrosTemplate, REVISOES, campos_do_template, edicao_do_template, revisao_do_valor, revisao_na_lista,
+    rotulo_da_revisao, validar_template, valor_da_revisao,
+};
 use awikabot_cliente::quadro::mensagem_da_recusa;
 use gpui::{App, Context, Entity, Focusable, SharedString, Subscription, div, prelude::*, px};
 
-use super::super::{Janela, SessaoAberta, Tela, botao, texto_pequeno};
+use super::super::{Janela, SessaoAberta, Tela, botao, rotulo_do_campo, texto_pequeno};
 use super::Lugar;
-use super::formularios::campo_com_aviso;
+use super::formularios::{campo_com_aviso, opcao_da_lista};
 use crate::campo::{CampoDeTexto, Confirmado};
 use crate::tema;
 
@@ -40,6 +43,9 @@ pub(super) struct FormularioDeTemplate {
     pub(super) template: Option<Template>,
     pub(super) nome: Entity<CampoDeTexto>,
     pub(super) instrucoes: Entity<CampoDeTexto>,
+    /// A revisão escolhida, no valor do contrato. Num template de um servidor mais novo, pode ser
+    /// uma que a lista não tem: fica como veio até a pessoa escolher outra.
+    pub(super) revisao: String,
     /// A pessoa já tentou salvar: daí em diante o aviso de cada campo acompanha o que está nele.
     pub(super) tentou: bool,
     pub(super) pedido: Option<PedidoDoTemplate>,
@@ -49,7 +55,11 @@ pub(super) struct FormularioDeTemplate {
 
 impl FormularioDeTemplate {
     pub(super) fn campos(&self, cx: &App) -> CamposTemplate {
-        CamposTemplate { nome: self.nome.read(cx).texto().to_owned(), instrucoes: self.instrucoes.read(cx).texto().to_owned() }
+        CamposTemplate {
+            nome: self.nome.read(cx).texto().to_owned(),
+            instrucoes: self.instrucoes.read(cx).texto().to_owned(),
+            revisao: self.revisao.clone(),
+        }
     }
 
     /// O aviso de cada campo, pela mesma regra do formulário de tarefa: nenhum antes da primeira
@@ -149,8 +159,25 @@ impl Janela {
         sessao.aviso_do_quadro = None;
         let Lugar::Quadro(aberto) = &mut sessao.lugar else { return };
         let Some(templates) = &mut aberto.templates else { return };
-        templates.formulario =
-            Some(FormularioDeTemplate { abertura, template, nome, instrucoes, tentou: false, pedido: None, _confirmado: confirmado });
+        templates.formulario = Some(FormularioDeTemplate {
+            abertura,
+            template,
+            nome,
+            instrucoes,
+            revisao: campos.revisao,
+            tentou: false,
+            pedido: None,
+            _confirmado: confirmado,
+        });
+        cx.notify();
+    }
+
+    /// O clique num item da lista de revisão do formulário de template.
+    fn escolher_revisao_do_template(&mut self, revisao: &str, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        let Lugar::Quadro(aberto) = &mut sessao.lugar else { return };
+        let Some(formulario) = aberto.templates.as_mut().and_then(|templates| templates.formulario.as_mut()) else { return };
+        formulario.revisao = revisao.to_owned();
         cx.notify();
     }
 
@@ -332,6 +359,14 @@ impl Janela {
                 let template_id = template.id.clone();
                 // A primeira linha das instruções diz do que o template trata.
                 let resumo = template.instrucoes.lines().next().unwrap_or_default().to_owned();
+                // Só o template que pede revisão diz isso na linha dele.
+                let revisao = revisao_na_lista(template).map(|revisao| {
+                    texto_pequeno(revisao, tema::texto_secundario())
+                        .flex_none()
+                        .max_w(px(180.))
+                        .truncate()
+                        .debug_selector(move || format!("revisao-do-template-{indice}"))
+                });
                 div()
                     .id(("template", indice))
                     .debug_selector(move || format!("template-{indice}"))
@@ -347,6 +382,7 @@ impl Janela {
                     .cursor_pointer()
                     .hover(|estilo| estilo.bg(tema::sob_o_mouse()))
                     .child(div().flex_1().min_w_0().truncate().text_color(tema::texto_forte()).child(template.nome.clone()))
+                    .children(revisao)
                     .child(texto_pequeno(resumo, tema::texto_secundario()).flex_none().max_w(px(260.)).truncate())
                     .on_click(cx.listener(move |janela, _, _, cx| janela.abrir_formulario_de_template(Some(&template_id), cx)))
             })
@@ -424,6 +460,29 @@ impl Janela {
                 .debug_selector(|| "apagar-template".into())
                 .on_click(cx.listener(|janela, _, _, cx| janela.apagar_template(cx)))
         });
+        // A revisão: as escolhas do contrato e, na frente delas, a que este app não conhece, se o
+        // template veio com uma. Ela aparece marcada e como veio, e o clique nela não muda nada:
+        // só sai de lá se a pessoa escolher uma das outras.
+        let desconhecida = revisao_do_valor(&formulario.revisao).is_none().then(|| {
+            opcao_da_lista(
+                "template-revisao-desconhecida",
+                "template-revisao-desconhecida".to_owned(),
+                rotulo_da_revisao(&formulario.revisao).to_owned(),
+                true,
+            )
+            .cursor_default()
+        });
+        let lista_de_revisoes = div().flex().flex_wrap().gap_2().children(desconhecida).children(REVISOES.iter().enumerate().map(
+            |(indice, (revisao, rotulo))| {
+                let valor = valor_da_revisao(*revisao);
+                opcao_da_lista(("template-revisao", indice), format!("template-revisao-{indice}"), *rotulo, valor == formulario.revisao)
+                    .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_revisao_do_template(&valor, cx)))
+            },
+        ));
+        let revisao =
+            div().flex().flex_col().gap_1().child(rotulo_do_campo("Revisão")).child(lista_de_revisoes).child(
+                texto_pequeno(AJUDA_DA_REVISAO, tema::texto_apagado()).whitespace_normal().debug_selector(|| "ajuda-da-revisao".into()),
+            );
         let corpo = div()
             .w_full()
             .max_w(px(560.))
@@ -444,6 +503,7 @@ impl Janela {
                 erros.instrucoes,
                 "aviso-das-instrucoes-do-template",
             ))
+            .child(revisao)
             .child(
                 div()
                     .flex()

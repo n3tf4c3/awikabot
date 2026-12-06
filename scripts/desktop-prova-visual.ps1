@@ -5,7 +5,8 @@
 # carregar as mensagens anteriores de uma conversa longa, ver o botão de descer avisar de mensagem
 # nova sem puxar a leitura para o fim, percorrer o quadro de tarefas (criar um ambiente e uma tarefa
 # pelos formulários, ver as tarefas mudarem de coluna, abrir uma tarefa pela conversa do bot e
-# aprovar o pedido dela pelo teclado, arquivar, ver as arquivadas e os templates), fechar e reabrir
+# aprovar o pedido dela pelo teclado, arquivar, ver as arquivadas e os templates, criar um template
+# que pede a revisão do juiz e aprovar a entrega de uma tarefa que parou em Revisão), fechar e reabrir
 # com a sessão que estava no cofre do sistema, no tema claro, recolher e abrir a barra dos bots,
 # rever o quadro no tema claro, e desparear com o servidor fora do ar, que deixa um aviso na tela de
 # pareamento até o "Tentar de novo" depois de o servidor voltar.
@@ -223,6 +224,15 @@ function EsperarColuna([string]$tarefaId, [string]$coluna, [string]$token) {
     }
     throw "a tarefa $tarefaId nao chegou a coluna $coluna"
 }
+# Espera a tarefa chegar a uma coluna com um desfecho: na Revisão, é o desfecho que diz quem ela espera.
+function EsperarDesfecho([string]$tarefaId, [string]$coluna, [string]$desfecho, [string]$token) {
+    for ($i = 0; $i -lt 120; $i++) {
+        $tarefa = Pedir 'GET' "/v1/tarefas/$tarefaId" $null $token
+        if ($tarefa.coluna -eq $coluna -and $tarefa.desfecho -eq $desfecho) { return }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "a tarefa $tarefaId nao chegou a coluna $coluna com o desfecho $desfecho"
+}
 # Os pedidos de aprovação pendentes de uma tarefa, e a espera por uma quantidade deles.
 function PedidosPendentesDaTarefa([string]$tarefaId, [string]$token) {
     @((Pedir 'GET' '/v1/aprovacoes' $null $token).aprovacoes | Where-Object { $_.tarefaId -eq $tarefaId })
@@ -274,7 +284,10 @@ $arquivarDoCartao = @(899, 182)  # o botão do primeiro cartão da coluna Conclu
 $primeiraArquivada = @(500, 127) # a primeira linha da lista de arquivadas
 $novoTemplate = @(831, 82)       # na tela de templates
 $fecharTemplates = @(932, 82)
-$salvarTemplate = @(286, 378)    # no formulário de template
+$templatePeloJuiz = @(396, 401)  # no formulário de template: a segunda opção da lista "Revisão",
+$salvarTemplate = @(286, 500)    # e o "Salvar", abaixo da frase que explica a revisão
+$cartaoRevisao = @(736, 125)     # o título do primeiro cartão da coluna Revisão, a quarta de seis
+$aprovarEntrega = @(300, 212)    # na tarefa aberta que espera a pessoa, o primeiro botão
 
 try {
     SubirServidor
@@ -506,14 +519,39 @@ try {
     Digitar "Escreva o que mudou, em portugu$([char]0xEA)s claro."
     Tecla 0x0D
     Digitar "N$($til)o mude nenhum arquivo de c$([char]0xF3)digo."
+    Clicar $templatePeloJuiz[0] $templatePeloJuiz[1]   # a revisão "Pelo juiz", na lista do formulário
     Capturar '46-formulario-de-template.png'
     Clicar $salvarTemplate[0] $salvarTemplate[1]
     Start-Sleep -Milliseconds 1200
     $templates = @((Pedir 'GET' '/v1/templates' $null $outro.token).templates)
-    Exigir ($templates.Count -eq 4 -and @($templates | Where-Object { $_.nome -eq 'Documentador' }).Count -eq 1) 'o template do formulario no servidor, ao lado dos tres de fabrica'
+    $documentador = @($templates | Where-Object { $_.nome -eq 'Documentador' })
+    Exigir ($templates.Count -eq 4 -and $documentador.Count -eq 1 -and $documentador[0].revisao -eq 'juiz') 'o template do formulario no servidor, ao lado dos tres de fabrica, pedindo a revisao do juiz'
     Capturar '47-template-criado.png'
     Clicar $fecharTemplates[0] $fecharTemplates[1]
     Start-Sleep -Milliseconds 800
+
+    # --- A revisão: o juiz reprova duas vezes, a tarefa espera a pessoa, e ela aprova a entrega ---
+    # A marca na descrição é o que faz o juiz simulado reprovar. Aprovada, a tarefa sai da coluna
+    # Revisão, que some: os passos seguintes encontram o quadro com as colunas de antes.
+    $t7 = Pedir 'POST' "/v1/ambientes/$($ambiente.id)/tarefas" @{ botId = $scout.id; templateId = $documentador[0].id; titulo = 'Escrever as notas da versao'; descricao = 'Liste o que mudou. !juiz reprovada' } $outro.token
+    MoverTarefa $t7.id 'pronta' $outro.token
+    EsperarDesfecho $t7.id 'revisao' 'revisao_sem_acordo' $outro.token
+    Start-Sleep -Milliseconds 1000
+    Capturar '53-quadro-com-a-coluna-revisao.png'
+    Clicar $cartaoRevisao[0] $cartaoRevisao[1]
+    Start-Sleep -Milliseconds 1500
+    Capturar '54-tarefa-em-revisao-esperando-a-pessoa.png'
+    # A tarefa abre no fim da conversa: o histórico, com o comentário de cada revisão, fica no alto.
+    Rolar $meioDaConversa[0] $meioDaConversa[1] 60
+    Capturar '54b-historico-com-o-comentario-do-revisor.png'
+    Clicar $aprovarEntrega[0] $aprovarEntrega[1]
+    EsperarColuna $t7.id 'concluida' $outro.token
+    Exigir ((Pedir 'GET' "/v1/tarefas/$($t7.id)" $null $outro.token).tentativas -eq 2) 'a entrega aprovada pela pessoa em Concluida, depois de duas tentativas'
+    Start-Sleep -Milliseconds 1200
+    Capturar '55-entrega-aprovada-pela-pessoa.png'
+    Clicar $voltarAoQuadro[0] $voltarAoQuadro[1]
+    Start-Sleep -Milliseconds 800
+    Capturar '56-quadro-sem-a-coluna-revisao.png'
     # Uma última tarefa pede aprovação e fica esperando, para a prova do tema claro ter um cartão.
     $t6 = NovaTarefa $ambiente.id $relator.id '!comando date' $outro.token
     MoverTarefa $t6.id 'pronta' $outro.token

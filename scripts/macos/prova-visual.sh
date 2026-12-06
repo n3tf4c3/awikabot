@@ -60,7 +60,7 @@ voltar_ao_quadro=(286 82)    # na tarefa aberta
 arquivar_do_cartao=(899 182) # o botão do primeiro cartão da coluna Concluída
 primeira_arquivada=(500 127) # a primeira linha da lista de arquivadas
 novo_template=(831 82)       # na tela de templates
-salvar_template=(286 378)    # no formulário de template
+salvar_template=(286 500)    # no formulário de template, abaixo da lista "Revisão" e da frase dela; medido no Windows em 05/12
 fechar_templates=(932 82)
 
 anota() { echo "$*" | tee -a "$relato"; }
