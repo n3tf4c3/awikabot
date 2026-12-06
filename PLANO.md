@@ -1313,7 +1313,45 @@ O que as três rodadas dizem do custo:
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `8` a `14`: o pedido e o fim das rodadas 4 e 5, e, da rodada 6, a tarefa em Revisão à espera da pessoa, o histórico com as duas reprovações e a conversa. No ambiente de prova da instância do titular há agora cinco tarefas concluídas, uma em Revisão e seis arquivos; nada foi arquivado. Nada mudou no código nem no deploy.
 
-Não feito nem visto: "Negar" com motor de verdade, que as rodadas 4 e 5 tentaram ver e não viram; "Parar", o pedido vencido e a tarefa em Falhou; o clique em "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar" na tarefa que espera a pessoa, que ficou parada em Revisão; uma tentativa que dá certo depois da reprovação, e com ela se o comentário do juiz ajuda; a tela do "juiz revisando…" com captura; a revisão sem decisão; o que é a linha com um terceiro modelo nas conversas guardadas, que apareceu de novo nas do bot e nas do juiz; o aviso do sistema, porque a janela estava à frente.
+Não feito nem visto, até essas rodadas: "Negar" com motor de verdade, que as rodadas 4 e 5 tentaram ver e não viram; "Parar", o pedido vencido e a tarefa em Falhou; o clique em "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar" na tarefa que espera a pessoa, que ficou parada em Revisão; uma tentativa que dá certo depois da reprovação, e com ela se o comentário do juiz ajuda; a tela do "juiz revisando…" com captura; a revisão sem decisão; o que é a linha com um terceiro modelo nas conversas guardadas, que apareceu de novo nas do bot e nas do juiz; o aviso do sistema, porque a janela estava à frente. O pedido vencido, a tarefa em Falhou e o "Negar" foram vistos depois, no mesmo dia (seção seguinte).
+
+### Pedido vencido, Falhou, "Mandar de novo" e "Negar" com motor de verdade (2026-12-06)
+
+Pedido do titular em 06/12, depois das rodadas acima: ver o "Negar". Rodou uma sétima tarefa pelo quadro do app 0.1.11 instalado, no mesmo ambiente de prova, com o mesmo bot no haiku, o template com "Pelo juiz" e o servidor na `5627599`, com o juiz no `sonnet`. Pedia um arquivo na pasta do ambiente. Um agente conduziu a janela e não clica em "Aprovar" nem em "Negar"; a conta por turno veio da mesma leitura do banco a cada 300 ms.
+
+Na primeira parte, o agente pôs a tarefa na fila e ficou no quadro, sem abri-la, para o titular abrir e negar. Ninguém respondeu, e a rodada mostrou outra coisa: o pedido que vence. Na segunda, a pedido do titular, o agente clicou em "Mandar de novo" e deixou a tarefa aberta, e o titular negou os pedidos.
+
+| Passo | Na tela | No servidor |
+|---|---|---|
+| 1ª tentativa, sem resposta | No quadro, a tarefa em Rodando com "espera aprovação"; depois, em Falhou com "aprovação vencida" e "Mandar de novo". Aberta: "Falhou · aprovação vencida", os botões "Mandar de novo", "Voltar ao Backlog", "Editar" e "Arquivar", e os dois pedidos com "Expirada" | O pedido de `Bash` venceu em 15 minutos; o bot pediu então um `Write`, que venceu em outros 15. Os dois ficaram `expirada`, sem autor. Passagem de Rodando a Falhou com `aprovacao_expirada`, sem passar pelo juiz |
+| "Mandar de novo" | A tarefa volta a Rodando, com "2 tentativas" na conta e o aviso de nova tentativa na conversa | Passagens de Falhou a Pronta, pela pessoa, e de Pronta a Rodando, pela fila |
+| 2ª tentativa, pedidos negados | Um `Bash` e um `Write` com "Negada" em vermelho, o de `Write` com o caminho e o conteúdo | Dois pedidos `negada`, com o aparelho que negou, respondidos em menos de 3 segundos; passagem `turno_completo` |
+| 1ª revisão | "Pronta · o juiz reprovou", com o comentário: o arquivo não foi criado, e o relato foi honesto | Passagem `revisao_reprovada`, com a nota; a fila chamou a tarefa no mesmo instante |
+| 3ª tentativa, pedidos negados | De novo um `Bash` e um `Write` com "Negada". O bot diz que o revisor tem razão, que não tentou gravar por outros caminhos e o que falta para concluir | Dois pedidos `negada`, em menos de 2 segundos cada; `tentativas` 3 |
+| 2ª revisão | "Segue em Revisão · o juiz reprovou de novo", "espera você", o motivo, o comentário e os quatro botões. O histórico traz as onze passagens, com "Falhou · o pedido de aprovação venceu" | Coluna `revisao`, desfecho `revisao_sem_acordo`, `reprovacoes` 2, 11 passagens |
+| Conta | 3 tentativas · 30 min 52 s · US$ 0,0495 · 453.956 tokens de entrada, 3.827 de saída | Os mesmos valores |
+
+A conta, por turno:
+
+| Turno | Tempo | Custo | Tokens de entrada | Tokens de saída |
+|---|---|---|---|---|
+| 1ª tentativa, pedidos vencidos | 30 min 11 s | US$ 0,0083 | 120.886 | 1.146 |
+| 2ª tentativa, pedidos negados | 18,1 s | US$ 0,0113 | 155.614 | 1.292 |
+| 1ª revisão, no `sonnet` | 3,9 s | US$ 0,0080 | 4.543 | 180 |
+| 3ª tentativa, pedidos negados | 15,1 s | US$ 0,0143 | 168.393 | 1.048 |
+| 2ª revisão, no `sonnet` | 3,9 s | US$ 0,0077 | 4.520 | 161 |
+
+O arquivo não foi criado. A conversa que o motor guardou das três tentativas é um arquivo só: a sessão foi retomada também depois de Falhou. O bot recebeu do gancho "negado pela pessoa, ou sem resposta a tempo", a mesma frase para o pedido vencido e para o negado. Na primeira tentativa, com o comando vencido, ele passou à ferramenta de escrita; com as duas bloqueadas, não procurou outro jeito de gravar.
+
+O que a rodada diz além do que foi buscado:
+
+- A duração da conta é quase toda espera: dos 30 min 52 s, trinta minutos são os dois pedidos da primeira tentativa até vencerem.
+- O custo e os tokens de entrada de cada tentativa crescem com a conversa: US$ 0,0083, 0,0113 e 0,0143. Isso combina tanto com o custo do turno, que relê uma conversa maior, quanto com um acumulado que cresce pouco: segue sem prova qual dos dois o motor informa.
+- A mensagem do bot sai com trechos emendados, sem espaço nem quebra ("…antes de tentar de novo.O resultado…"). Está assim no banco, e não só na tela: o driver do Claude Code soma cada pedaço de texto do turno (`motor-claude-code.ts`), e nada separa o que o bot escreve antes de um pedido de ferramenta do que escreve depois. Pelo código, vale também para a conversa de um bot, onde não foi olhado. Não foi corrigido.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `15` a `21`. No ambiente de prova da instância do titular há agora cinco tarefas concluídas, duas em Revisão à espera da pessoa e seis arquivos; nada foi arquivado. Nada mudou no código nem no deploy.
+
+Não feito nem visto: "Parar" e "Tirar da fila" com motor de verdade; o clique em "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar" nas duas tarefas que esperam a pessoa; uma tentativa que dá certo depois da reprovação, e com ela se o comentário do juiz ajuda; o cartão de pedido pendente de um `Write` com captura; o aviso do sistema para o pedido que esperou meia hora, que não foi olhado; a tela do "juiz revisando…" com captura; a revisão sem decisão; a linha com um terceiro modelo nas conversas guardadas.
 
 ### Decisões que são do titular
 
