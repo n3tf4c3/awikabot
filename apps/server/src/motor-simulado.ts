@@ -32,6 +32,9 @@ const RESPOSTA_INVALIDA = 'invalida';
 /** O valor da marca que faz o turno de decisão não responder: ele só termina se for parado. */
 const RESPOSTA_QUE_NAO_VEM = 'demora';
 
+/** O texto que faz o bot falar e não terminar: `!demora <fala>`. O turno só termina se for parado. */
+const FALA_QUE_NAO_TERMINA = /^!demora (.+)$/s;
+
 /**
  * A resposta do turno de decisão. Sem marca no texto, a primeira que o esquema admite: a primeira
  * opção, a menor nota, ou `false`. Com a marca, o valor dela, se o esquema o admite; `invalida` sai
@@ -58,7 +61,9 @@ function respostaSimulada(esquema: Record<string, unknown>, texto: string): unkn
  * Motor de teste: devolve o texto recebido, palavra por palavra. Não fala com modelo nenhum.
  * Três textos fazem o papel de um pedido de ferramenta, sem executar nada: `!comando <linha>`
  * pede para rodar um comando, `!ler <caminho>` pede para ler um arquivo e `!gravar <caminho>`
- * pede para gravar um. Num turno de decisão, responde a primeira coisa que o esquema admite, a não
+ * pede para gravar um. `!demora <fala>` diz a fala e não termina: o turno fica no ar até alguém o
+ * parar, como um bot no meio de uma resposta, e assim um teste não depende de quanto a resposta
+ * dura. Num turno de decisão, responde a primeira coisa que o esquema admite, a não
  * ser que o texto do turno traga a marca `!juiz <valor>`: aí responde esse valor, se o esquema o
  * admite, `!juiz invalida` faz a resposta sair fora do esquema, e `!juiz demora` deixa o turno sem
  * resposta até alguém o parar, como um juiz que não termina. A marca vale em qualquer ponto do
@@ -85,13 +90,14 @@ export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
       resolver({ estado, texto, sessao: pedido.sessao ?? 'sessao-simulada', ...(estado === 'completa' ? { uso: { ...USO_SIMULADO } } : {}) });
     };
 
-    const falar = (fala: string): void => {
+    const falar = (fala: string, termina = true): void => {
       const partes = fala.match(/\S+\s*/g) ?? [];
       const passo = (indice: number): void => {
         if (terminado) return;
         const parte = partes[indice];
         if (parte === undefined) {
-          terminar('completa');
+          // Sem terminar, o turno fica no ar até o `parar`, que o fecha como parado, com o que foi dito.
+          if (termina) terminar('completa');
           return;
         }
         texto += parte;
@@ -102,6 +108,7 @@ export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
     };
 
     const ferramenta = /^!(comando|ler|gravar) (.+)$/s.exec(pedido.texto);
+    const semFim = FALA_QUE_NAO_TERMINA.exec(pedido.texto);
     if (pedido.saida && MARCA_DO_JUIZ.exec(pedido.texto)?.[1] === RESPOSTA_QUE_NAO_VEM) {
       // Não responde: o turno fica no ar até o `parar`, que o fecha como parado.
     } else if (pedido.saida) {
@@ -142,6 +149,8 @@ export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
       void consulta.then((resposta) => {
         falar(resposta.decisao === 'allow' ? `${permitido}: ${alvo}` : `${negado}: ${resposta.motivo}`);
       });
+    } else if (semFim) {
+      falar(semFim[1] ?? '', false);
     } else {
       falar(`Você disse: ${pedido.texto}`);
     }

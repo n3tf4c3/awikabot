@@ -1347,11 +1347,39 @@ O que a rodada diz além do que foi buscado:
 
 - A duração da conta é quase toda espera: dos 30 min 52 s, trinta minutos são os dois pedidos da primeira tentativa até vencerem.
 - O custo e os tokens de entrada de cada tentativa crescem com a conversa: US$ 0,0083, 0,0113 e 0,0143. Isso combina tanto com o custo do turno, que relê uma conversa maior, quanto com um acumulado que cresce pouco: segue sem prova qual dos dois o motor informa.
-- A mensagem do bot sai com trechos emendados, sem espaço nem quebra ("…antes de tentar de novo.O resultado…"). Está assim no banco, e não só na tela: o driver do Claude Code soma cada pedaço de texto do turno (`motor-claude-code.ts`), e nada separa o que o bot escreve antes de um pedido de ferramenta do que escreve depois. Pelo código, vale também para a conversa de um bot, onde não foi olhado. Não foi corrigido.
+- A mensagem do bot sai com trechos emendados, sem espaço nem quebra ("…antes de tentar de novo.O resultado…"). Está assim no banco, e não só na tela: o driver do Claude Code soma cada pedaço de texto do turno (`motor-claude-code.ts`), e nada separa o que o bot escreve antes de um pedido de ferramenta do que escreve depois. Pelo código, vale também para a conversa de um bot, onde não foi olhado. Não foi corrigido nesta rodada: a correção e a prova dela estão em "Servidor no Pi na `01e6b74`", abaixo.
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `15` a `21`. No ambiente de prova da instância do titular há agora cinco tarefas concluídas, duas em Revisão à espera da pessoa e seis arquivos; nada foi arquivado. Nada mudou no código nem no deploy.
 
 Não feito nem visto: "Parar" e "Tirar da fila" com motor de verdade; o clique em "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar" nas duas tarefas que esperam a pessoa; uma tentativa que dá certo depois da reprovação, e com ela se o comentário do juiz ajuda; o cartão de pedido pendente de um `Write` com captura; o aviso do sistema para o pedido que esperou meia hora, que não foi olhado; a tela do "juiz revisando…" com captura; a revisão sem decisão; a linha com um terceiro modelo nas conversas guardadas.
+
+### Servidor no Pi na `01e6b74`, e os blocos de texto com motor de verdade (2026-12-06)
+
+A rodada acima mostrou a mensagem do bot com trechos emendados. O PR 126 corrigiu o driver do Claude Code: quando um bloco de texto abre depois de outro, o driver põe antes uma linha em branco (`separacaoDeBloco`, em `motor-claude-code.ts`), no texto gravado e no que sai ao vivo. A pedido do titular, na noite de 06/12 o deploy levou a `main` em `01e6b74` ao Pi, nas duas instâncias. Da `5627599` para cá, do que vai na imagem, só entrou essa mudança do driver; não há migração.
+
+| Verificação | Resultado |
+|---|---|
+| Imagem `awikabot-server:01e6b74` no Pi, num contêiner descartável, sem rede e com as travas do compose, sobre uma cópia do banco da instância do titular | `healthy`, `/healthz` 200, uma rota de `/v1` sem token com 401 e o comando `saude` com saída 0. Integridade sem erro e as mesmas contagens antes e depois. O pacote do servidor na imagem traz a `separacaoDeBloco`; o da imagem anterior, não. Contêiner, volume e cópia de prova removidos. |
+| Antes da troca | Nenhum turno em andamento, nenhum pedido pendente, nenhuma tarefa pronta ou rodando e nenhuma linha recente de log, nas duas instâncias. Cópia em `/data/backup/antes-01e6b74.db` nos dois volumes. |
+| Depois da troca | As duas `healthy` na imagem nova; esquema 12, integridade sem erro e os mesmos dados. `/healthz` 200 e uma rota de `/v1` sem token com 401, por loopback e pelos dois endereços do túnel. O script do agendamento do backup está no lugar e executável. |
+| Log do túnel | Na instância do titular, 14 linhas de erro nos cinco minutos depois do reinício: é o que se espera do fluxo de eventos de um desktop ligado, que reabre a cada minuto, somado ao corte do reinício. Não foi investigado além disso. |
+
+Voltar é trocar a pasta e a etiqueta para a `5627599`: a pasta e a imagem anteriores ficaram no Pi.
+
+Com o servidor novo, na instância do titular e com o Claude Code 2.1.330 da imagem:
+
+| O que rodou | Resultado |
+|---|---|
+| O roteiro de verificação no modo de motor de verdade (`scripts/verificar.mjs`) | 20 de 20 em 64 s. Não exercita a separação: nenhum turno dele escreve antes e depois de uma ferramenta. |
+| Um turno na conversa de um bot de prova: uma frase, a leitura de um arquivo da pasta do bot, outra frase | A mensagem saiu "Vou olhar o arquivo nota.txt.", uma linha em branco e "O arquivo nota.txt não existe na pasta de trabalho.". O texto dos eventos, somado, é igual ao gravado no banco, e a separação chegou no começo do primeiro trecho do segundo bloco. A leitura na pasta não pediu aprovação. |
+| O mesmo pedido numa tarefa, num ambiente de prova, sem template | A mesma mensagem, com a mesma linha em branco, igual ao vivo e no banco. A tarefa terminou `concluida`, com o desfecho `completa`. |
+| As mensagens antigas | Das 14 mensagens de bot gravadas antes da correção, 3 continuam emendadas: a correção não mexe no que já está no banco. |
+
+O que a prova não diz: os eventos do motor não foram lidos, só o que o servidor entrega. De fora não dá para distinguir a linha em branco posta pelo driver de uma que o modelo escrevesse; o que se sabe é que, antes da correção, a mesma situação saía emendada.
+
+Os dois aparelhos de teste, o do roteiro e o da prova, foram revogados. Ficaram no banco da instância do titular, à vista no app dele: os bots "Scout 2" e "Prova dos blocos", os ambientes "Runbook" e "Prova dos blocos" e duas tarefas concluídas. Um código de pareamento gerado e não usado ficou para vencer sozinho.
+
+Não feito nem visto: a mensagem separada na tela do desktop, na conversa e na tarefa; dois blocos de texto seguidos sem ferramenta no meio; mais de uma ferramenta no turno; o Codex e o Antigravity com motor de verdade.
 
 ### Decisões que são do titular
 
