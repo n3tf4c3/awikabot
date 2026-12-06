@@ -1202,6 +1202,22 @@ Fora desta versão: o conserto do achado 77 está na `main`, mas o servidor do P
 
 Não coberto, desta versão: o campo da revisão, o selo, a decisão da revisão e a conta da tarefa num app instalado, pareado com o servidor de verdade; uma tarefa rodando com motor real pelo quadro, com ou sem revisão pelo juiz; o pacote sem assinatura no Sandbox. O QA no Sandbox não passa pelo quadro.
 
+### Servidor no Pi na `5b71b45` (2026-12-06)
+
+Pedido do titular em 06/12, depois da 0.1.11 publicada e do merge do PR 119: o deploy da `main` no Pi. As duas instâncias saíram da `427b0d2` para a `5b71b45`, no mesmo esquema 12. Chega ao servidor o conserto do achado 77: a soma do gasto de uma tarefa para no teto. Da `427b0d2` para cá, do que vai na imagem, só mudaram `tarefas.ts` e o teste dele; as migrações, o `Dockerfile`, o compose e o `backup-diario.sh` são os mesmos.
+
+| Verificação | Resultado |
+|---|---|
+| Imagem `awikabot-server:5b71b45` no Pi, num contêiner descartável, sem rede e com as travas do compose, sobre uma cópia do banco da instância do titular, tirada pelo comando `backup` | `healthy`, `/healthz` 200 e uma rota de `/v1` sem token com 401. Antes e depois, esquema 12 com os mesmos 2 bots, 8 mensagens e 1 aparelho ativo, e a integridade e as chaves estrangeiras sem erro. Contêiner, volume e cópia de prova removidos. |
+| O conserto no pacote | Cada um dos dois tetos aparece uma vez a mais no `server.mjs` da imagem nova do que no da `427b0d2`, e a mesma contagem está no contêiner em execução depois da troca. É leitura do pacote, não do comportamento: nenhuma soma de gasto rodou no Pi. |
+| Antes da troca | A rodada automática do backup diário de 06/12 já tinha saído, com o batimento gravado. Nenhum turno em andamento, nenhum pedido pendente, nenhuma tarefa pronta ou rodando e nenhuma linha de log em meia hora, nas duas instâncias. Cópia em `/data/backup/antes-5b71b45.db` nos dois volumes. |
+| Depois da troca | As duas `healthy` na imagem nova; esquema 12, integridade e chaves estrangeiras sem erro; os mesmos dados, os três templates de fábrica, nenhum ambiente e nenhuma tarefa. `/healthz` 200 por loopback e pelos dois endereços do túnel. O script do agendamento ficou executável no caminho novo. |
+| Log do túnel | O da instância do titular trazia um pedido cancelado por minuto em `/v1/eventos`, desde antes da troca e também em dias anteriores: é a conexão de um minuto do fluxo de eventos de um desktop ligado, que `docs/limitacoes.md` descreve. O da outra instância, sem linha de erro. |
+
+Volta: o esquema é o mesmo, então voltar é devolver a etiqueta e a pasta da `427b0d2`, que ficaram no Pi com a imagem. A volta não foi ensaiada.
+
+Não feito nem visto: nenhuma tarefa rodou no Pi, com ou sem motor de verdade, então a soma no teto só foi vista nos testes do servidor e na sonda do gate; o desktop 0.1.11 instalado não foi aberto contra o servidor novo. As pastas e as imagens da `2b434e6` e da `de2b319` seguem no Pi, sem uso.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
