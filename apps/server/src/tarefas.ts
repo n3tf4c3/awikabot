@@ -482,9 +482,14 @@ export interface GastoDoTurno {
  * os tokens só mudam no que o turno informou: o que ele não informou fica como estava, nulo ou não,
  * e o primeiro que informa parte de zero. O que chega é conferido de novo aqui, venha de que driver
  * vier.
+ *
+ * A soma para no teto, em vez de passar dele. Cada valor é conferido sozinho, mas a soma de dois que
+ * passam pode não caber: o inteiro maior que `TETO_DE_INTEIRO` o servidor grava e depois não lê, e
+ * o custo que estoura vira infinito, que sai como nulo no JSON. Sem o teto, com um motor que
+ * informasse números absurdos, a releitura da soma lançaria e desfaria o fim da tentativa.
  */
 function somarGasto(banco: Banco, tarefaId: string, gasto: GastoDoTurno): void {
-  const duracaoMs = Number.isFinite(gasto.duracaoMs) ? Math.max(0, Math.round(gasto.duracaoMs)) : 0;
+  const duracaoMs = Number.isFinite(gasto.duracaoMs) ? Math.min(TETO_DE_INTEIRO, Math.max(0, Math.round(gasto.duracaoMs))) : 0;
   const uso = usoConferido(gasto.uso);
   const custo = uso?.custoUsd ?? null;
   const entrada = uso?.tokensEntrada ?? null;
@@ -492,14 +497,20 @@ function somarGasto(banco: Banco, tarefaId: string, gasto: GastoDoTurno): void {
   banco
     .prepare(
       `UPDATE tarefas SET
-         duracao_ms = duracao_ms + ?,
-         custo_usd = CASE WHEN ? IS NULL THEN custo_usd ELSE COALESCE(custo_usd, 0) + ? END,
-         tokens_entrada = CASE WHEN ? IS NULL THEN tokens_entrada ELSE COALESCE(tokens_entrada, 0) + ? END,
-         tokens_saida = CASE WHEN ? IS NULL THEN tokens_saida ELSE COALESCE(tokens_saida, 0) + ? END
+         duracao_ms = MIN(duracao_ms + ?, ?),
+         custo_usd = CASE WHEN ? IS NULL THEN custo_usd ELSE MIN(COALESCE(custo_usd, 0) + ?, ?) END,
+         tokens_entrada = CASE WHEN ? IS NULL THEN tokens_entrada ELSE MIN(COALESCE(tokens_entrada, 0) + ?, ?) END,
+         tokens_saida = CASE WHEN ? IS NULL THEN tokens_saida ELSE MIN(COALESCE(tokens_saida, 0) + ?, ?) END
        WHERE id = ?`,
     )
-    .run(duracaoMs, custo, custo, entrada, entrada, saida, saida, tarefaId);
+    .run(duracaoMs, TETO_DE_INTEIRO, custo, custo, TETO_DE_CUSTO, entrada, entrada, TETO_DE_INTEIRO, saida, saida, TETO_DE_INTEIRO, tarefaId);
 }
+
+/** O maior inteiro que a conta de uma tarefa guarda: o maior que o servidor lê de volta do banco sem erro. */
+const TETO_DE_INTEIRO = Number.MAX_SAFE_INTEGER;
+
+/** O maior custo que a conta de uma tarefa guarda: o maior número finito. */
+const TETO_DE_CUSTO = Number.MAX_VALUE;
 
 /**
  * Fecha a tentativa em curso: a tarefa sai de Rodando, com o desfecho, a sessão, a passagem e o

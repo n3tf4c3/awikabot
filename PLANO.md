@@ -1153,6 +1153,36 @@ Volta: o esquema é o mesmo, então voltar é devolver a etiqueta e a pasta da `
 
 Não feito nem visto: o desktop 0.1.10 instalado não foi aberto contra o servidor novo; o teto de ambientes e de templates não foi levado ao limite em produção, só nos testes do servidor.
 
+### Servidor no Pi na `427b0d2` (2026-12-06)
+
+Pedido do titular em 06/12, depois do merge do PR 117: o deploy da `main` no Pi. As duas instâncias saíram da `de2b319`, no esquema 10, para a `427b0d2`, no esquema 12. Chega ao servidor a revisão da entrega pelo juiz (migração 11) e o gasto de cada tarefa (migração 12), os passos 4 e 5 da etapa 8. Da `de2b319` para cá o `Dockerfile` e o `backup-diario.sh` não mudaram, e no compose só mudou um comentário. O `env.ts` ganhou as três variáveis do juiz, todas opcionais; nenhuma foi posta, e vale o padrão.
+
+| Verificação | Resultado |
+|---|---|
+| Imagem `awikabot-server:427b0d2` no Pi, num contêiner descartável, sem rede e com as travas do compose, sobre uma cópia do banco da instância do titular, tirada pelo comando `backup` | Antes de subir, a cópia estava no esquema 10, sem nenhuma das colunas novas. Com a imagem nova: `healthy`, `/healthz` 200 e uma rota de `/v1` sem token com 401. Depois, o `conferir-banco` leu esquema 12 com os mesmos 2 bots, 8 mensagens e 1 aparelho ativo, as colunas da revisão e do gasto existem, e a integridade e as chaves estrangeiras estão sem erro. Contêiner, volume e cópia de prova removidos. |
+| Antes da troca | Nenhum turno em andamento, nenhum pedido pendente, nenhuma tarefa pronta ou rodando e nenhuma linha de log em meia hora, nas duas instâncias. Cópia em `/data/backup/antes-427b0d2.db` nos dois volumes. |
+| Depois da troca | As duas `healthy` na imagem nova; esquema 12, integridade e chaves estrangeiras sem erro; os mesmos dados, os três templates de fábrica com a revisão em `nenhuma`, nenhum ambiente e nenhuma tarefa. `/healthz` 200 por loopback e pelos dois endereços do túnel, sem linha de erro no log do túnel logo depois da troca. O script do agendamento ficou executável no caminho novo. |
+
+Volta: as imagens `de2b319` e `2b434e6` recusam o banco de esquema 12. Voltar é restaurar `antes-427b0d2.db` com a imagem `de2b319`, ou seguir em frente. As duas imagens e as pastas delas ficaram no Pi. A volta não foi ensaiada.
+
+Não feito nem visto: nenhum template pede revisão em produção, e nenhuma revisão nem tarefa rodou com motor de verdade; o desktop 0.1.10 instalado não foi aberto contra o servidor novo; a rodada automática do backup diário de 06/12 ainda não tinha acontecido na hora da troca.
+
+### Release 0.1.11: preparação (2026-12-06)
+
+A 0.1.11 leva a quem já instalou o que entrou na `main` depois do pacote da 0.1.10. Do PR 114: o aviso do sistema sem o nome da ferramenta e o tipo da chave de API sem saída de depuração. Do PR 117: o campo da revisão no formulário de template, o selo e a decisão da revisão no quadro, e a conta de cada tarefa na tarefa aberta. O servidor que atende a revisão e o gasto roda no Pi desde 06/12, na `427b0d2`.
+
+- **Versão 0.1.11** declarada, para o QA partir da 0.1.10 publicada.
+- **Achado 77**, do gate desta versão, consertado antes do merge: a soma do gasto de uma tarefa para no teto. É mudança do servidor, que chega a quem usa no próximo deploy; o pacote do desktop não muda com ela.
+
+| Verificação | Resultado |
+|---|---|
+| Suíte e `pnpm verificar`, na árvore da versão e de novo com o conserto do achado 77 | `pnpm lint`, `pnpm server:build` e `pnpm typecheck` limpos; `pnpm test` com 212 (core), 1166 (celular) e 922 (servidor) testes, todos passaram; `pnpm verificar` com 49 de 49, com o motor simulado. Depois dessa rodada mudaram um comentário e uma frase de documento, e o lint e o typecheck do servidor rodaram de novo. O workspace do Cargo não rodou localmente: fica com a CI do PR e com as conferências do candidato. |
+| Prova visual do macOS na CI, na `main` em `427b0d2`, pelo disparo manual do `macos-prova.yml` | Passou inteira, com 58 capturas e todas as conferências do roteiro. O formulário de template, com o campo da revisão e o "Salvar" no lugar novo, criou o template, conferido pelo servidor. As capturas não foram olhadas nesta rodada, e o roteiro do Mac não tem os passos da revisão nem da conta. |
+| Gate de segurança sobre `93d93fb`, com o código de `427b0d2` (`relatorios/seguranca-2026-12-06-010601.md`), por um subagente | Aprovado com observações: 30 PASS, 0 PARCIAL, 0 FALHA e 22 N-A. Leu o que nenhum gate tinha visto, de `2b434e6` a `427b0d2`. Os consertos dos achados 70, 71, 72, 74, 75 e 76 estão no código, cada um com teste. O veredito do juiz nunca vira aprovação de ação: o turno dele só deixa passar a resposta estruturada, e resposta fora do esquema, ilegível, atrasada ou de juiz que falhou não aprova nada. O texto que vai ao juiz e o comentário que volta têm limite e entram como texto puro. Nenhuma rota nova; as 36 de `/v1` seguem abaixo da autenticação. As variáveis do juiz são validadas em `env.ts` e não chegam ao ambiente do motor. O laço de reprovação para na pessoa na segunda seguida. Um achado, de severidade baixa: a soma do gasto sem teto, registrada como achado 77. Duas observações informativas: a 30, o juiz é um modelo que lê a entrega do bot e pode ser convencido por ela, com efeito máximo de uma tarefa concluída sem a pessoa olhar, o que `docs/limitacoes.md` já diz; a 31, a limpeza do cofre na prova visual do Windows, sem injeção possível. As observações 17 e 18 seguem abertas, sem mudança. O gate não rodou a suíte, a auditoria de dependências nem motor real. |
+| Adendo do gate, sobre o conserto do achado 77 | O conserto fecha o achado e não abre nada novo; o gate fica sem achado aberto. Conferido por leitura e por uma sonda em memória do banco: a soma para no teto, a leitura não lança e o custo no teto vai e volta igual pelo JSON. Uma linha gravada pelo código anterior acima do teto continuaria ilegível até a soma seguinte; o servidor que rodou esse código não tinha tarefa nenhuma. |
+
+Segue o roteiro: o merge do PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular. O pacote sem assinatura ainda não passou pelo Sandbox nesta versão. O Pi roda a `427b0d2`, sem o conserto do achado 77.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").

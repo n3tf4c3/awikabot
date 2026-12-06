@@ -651,6 +651,33 @@ describe('a tentativa de uma tarefa', () => {
     expect(obterTarefa(banco, tarefa.id)).toMatchObject({ coluna: 'rodando', gasto: doContrato.gasto });
   });
 
+  it('a conta para no maior número que o servidor sabe ler, em vez de quebrar o fim da tentativa', () => {
+    const tarefa = pronta();
+    const falha = fimDaTentativa('falhou', { servidorSaindo: false, aprovacaoVencida: false, pedeRevisao: false });
+    const teto = Number.MAX_SAFE_INTEGER;
+    // Cada valor passa sozinho na conferência do que o motor informa; é a soma de dois que não cabe.
+    const enorme = { custoUsd: Number.MAX_VALUE, tokensEntrada: teto, tokensSaida: teto };
+    let agora = 3000;
+    const tentar = (gasto: NonNullable<Parameters<typeof fecharTentativa>[1]['gasto']>) => {
+      const mensagemId = resposta(tarefa.id);
+      marcarRodando(banco, tarefa.id, mensagemId, (agora += 10));
+      const fechada = fecharTentativa(banco, { tarefaId: tarefa.id, fim: falha, sessao: null, mensagemId, gasto }, (agora += 10));
+      aceita(moverTarefa(banco, tarefa.id, 'pronta', (agora += 10)));
+      return fechada?.gasto;
+    };
+    for (const vez of [1, 2, 3]) {
+      expect(tentar({ duracaoMs: 1000, uso: enorme }), `tentativa ${vez}`).toEqual({ duracaoMs: vez * 1000, ...enorme });
+    }
+    // A duração vem do relógio do servidor, mas passa pelo mesmo teto, antes de entrar e na soma.
+    const noTeto = { duracaoMs: teto, ...enorme };
+    expect(tentar({ duracaoMs: 1e300, uso: null })).toEqual(noTeto);
+    expect(tentar({ duracaoMs: teto, uso: null })).toEqual(noTeto);
+    // A tarefa continua legível, dentro do contrato, e o custo não vira nulo no JSON que vai ao app.
+    const doContrato = tarefaParaContrato(obterTarefa(banco, tarefa.id)!);
+    expect(EsquemaTarefa.parse(doContrato)).toEqual(doContrato);
+    expect(JSON.parse(JSON.stringify(doContrato)).gasto).toEqual(noTeto);
+  });
+
   it('na partida, a tarefa que rodava vira falha da tentativa, com a sessão de antes, e as outras ficam como estavam', () => {
     const outroAmbiente = criarAmbiente(banco, { nome: 'API' }).id;
     const outroBot = criarBot(banco, { nome: 'Outro', instrucoes: '', modelo: null }).id;
