@@ -247,6 +247,102 @@ describe('servidor saindo', () => {
   });
 });
 
+describe('vaga reservada para um turno que não é de bot', () => {
+  it('conta no limite como um turno, e devolver abre a vaga e avisa quem espera, uma vez só', async () => {
+    const banco = novoBanco();
+    const { motor, turnos: emCurso } = criarMotorDirigido();
+    let liberacoes = 0;
+    const turnos = new GestorDeTurnos({
+      banco,
+      barramento: new Barramento(),
+      motor,
+      limite: 2,
+      pastaDosBots: pasta,
+      aoLiberar: () => {
+        liberacoes += 1;
+      },
+    });
+    const um = criarBot(banco, { nome: 'Um', instrucoes: '', modelo: null });
+    const dois = criarBot(banco, { nome: 'Dois', instrucoes: '', modelo: null });
+    const ambiente = criarAmbiente(banco, { nome: 'Site' }).id;
+    const criada = criarTarefa(banco, ambiente, { botId: dois.id, templateId: null, titulo: 'T', descricao: '', prioridade: 1 });
+    if (!criada.ok) throw new Error('a tarefa do teste não foi criada');
+    moverTarefa(banco, criada.tarefa.id, 'pronta');
+    const tarefa = obterTarefa(banco, criada.tarefa.id)!;
+    const comecarTarefa = () => turnos.iniciarDaTarefa({ bot: dois, tarefa, pasta: path.join(pasta, 'amb-vaga'), instrucoes: '', texto: 'T' });
+
+    const primeira = turnos.reservarVaga(() => {});
+    const segunda = turnos.reservarVaga(() => {});
+    expect(primeira).not.toBeNull();
+    expect(segunda).not.toBeNull();
+    // As duas vagas do limite estão reservadas: nem outra reserva, nem conversa, nem tarefa.
+    expect(turnos.reservarVaga(() => {})).toBeNull();
+    expect(turnos.iniciar(um, 'oi')).toEqual({ ok: false, motivo: 'limite_de_turnos' });
+    expect(comecarTarefa()).toEqual({ ok: false, motivo: 'limite_de_turnos' });
+    expect(emCurso).toHaveLength(0);
+    expect(liberacoes).toBe(0);
+
+    primeira!();
+    expect(liberacoes).toBe(1);
+    // Devolver de novo não abre uma vaga que não existe.
+    primeira!();
+    expect(liberacoes).toBe(1);
+    expect(turnos.iniciar(um, 'oi').ok).toBe(true);
+    // O turno do bot e a reserva que sobrou enchem o limite.
+    expect(turnos.reservarVaga(() => {})).toBeNull();
+    expect(comecarTarefa()).toEqual({ ok: false, motivo: 'limite_de_turnos' });
+    segunda!();
+    expect(liberacoes).toBe(2);
+    expect(comecarTarefa().ok).toBe(true);
+    expect(turnos.reservarVaga(() => {})).toBeNull();
+
+    for (const turno of emCurso) turno.terminar('fim');
+    await esperar(() => !turnos.ativo(um.id) && !turnos.ativo(dois.id));
+  });
+
+  it('com o servidor saindo, o turno da vaga é mandado parar e esperado, nenhuma vaga nova é dada e a devolução não chama ninguém', async () => {
+    const banco = novoBanco();
+    let liberacoes = 0;
+    const turnos = new GestorDeTurnos({
+      banco,
+      barramento: new Barramento(),
+      motor: criarMotorDirigido().motor,
+      limite: 2,
+      pastaDosBots: pasta,
+      aoLiberar: () => {
+        liberacoes += 1;
+      },
+    });
+    let mandadoParar = 0;
+    const vaga = turnos.reservarVaga(() => {
+      mandadoParar += 1;
+    })!;
+    expect(turnos.saindo()).toBe(false);
+
+    let parou = false;
+    const parada = turnos.pararTodos().then(() => {
+      parou = true;
+    });
+    expect(turnos.saindo()).toBe(true);
+    expect(mandadoParar).toBe(1);
+    expect(turnos.reservarVaga(() => {})).toBeNull();
+    // A parada espera a vaga voltar, como espera o fecho de um turno.
+    await pausa(30);
+    expect(parou).toBe(false);
+    vaga();
+    await parada;
+    expect(parou).toBe(true);
+    expect(liberacoes).toBe(0);
+  });
+
+  it('a vaga que não volta no prazo não segura a saída do servidor', async () => {
+    const turnos = new GestorDeTurnos({ banco: novoBanco(), barramento: new Barramento(), motor: criarMotorDirigido().motor, limite: 1, pastaDosBots: pasta });
+    expect(turnos.reservarVaga(() => {})).not.toBeNull();
+    await turnos.pararTodos(5);
+    expect(turnos.saindo()).toBe(true);
+  });
+});
+
 describe('começo de turno que falha', () => {
   function comAprovacoes(banco: Banco, motor: Motor) {
     const barramento = new Barramento();

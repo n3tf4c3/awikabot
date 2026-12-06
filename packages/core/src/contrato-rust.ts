@@ -32,6 +32,7 @@ const RESPOSTAS: Record<string, ZodType> = {
   Ambiente: core.EsquemaAmbiente,
   ListaAmbientes: core.EsquemaListaAmbientes,
   ColunaDaTarefa: core.EsquemaColunaDaTarefa,
+  GastoDaTarefa: core.EsquemaGastoDaTarefa,
   Tarefa: core.EsquemaTarefa,
   ListaTarefas: core.EsquemaListaTarefas,
   PassagemDaTarefa: core.EsquemaPassagemDaTarefa,
@@ -46,6 +47,7 @@ const PEDIDOS: Record<string, ZodType> = {
   CorDeBot: core.EsquemaCorDeBot,
   BotEntrada: core.EsquemaBotEntrada,
   BotEdicao: core.EsquemaBotEdicao,
+  RevisaoDeTemplate: core.EsquemaRevisaoDeTemplate,
   TemplateEntrada: core.EsquemaTemplateEntrada,
   TemplateEdicao: core.EsquemaTemplateEdicao,
   AmbienteEntrada: core.EsquemaAmbienteEntrada,
@@ -107,6 +109,8 @@ class Gerador {
   private readonly enumsDeclarados = new Set<string>();
   /** Os tipos com segredo que já saíram com o texto de depuração sem valor. */
   private readonly semValorNaDepuracao = new Set<string>();
+  /** As estruturas que são o valor padrão de um campo: saem com `Default`, que é de onde o campo ausente tira o valor. */
+  private readonly comPadrao = new Set<string>();
 
   private enumDeTexto(nome: string, valores: string[]): void {
     const linhas = valores.map((valor) => `    #[serde(rename = "${valor}")]\n    ${emPascal(valor)},`);
@@ -138,6 +142,8 @@ class Gerador {
         return 'bool';
       case 'integer':
         return [esquema.minimum, esquema.exclusiveMinimum].some((piso) => typeof piso === 'number' && piso >= 0) ? 'u64' : 'i64';
+      case 'number':
+        return 'f64';
       case 'array':
         if (ehObjeto(esquema.items)) return `Vec<${this.tipo(esquema.items, dono, campo)}>`;
         break;
@@ -165,6 +171,13 @@ class Gerador {
           const funcao = `padrao${emSnake(dono)}_${emSnake(nome)}`;
           this.blocos.push(`fn ${funcao}() -> String {\n    ${JSON.stringify(bruto.default)}.to_owned()\n}`);
           atributos.push(`default = "${funcao}"`);
+        } else if (ehObjeto(bruto.default) && this.comPadrao.has(tipo)) {
+          // O padrão é um objeto inteiro: o cliente usa o `Default` da estrutura, que só dá zero,
+          // vazio, falso e nulo. Um padrão com outro valor não sairia igual dos dois lados.
+          if (!Object.values(bruto.default).every((valor) => valor === 0 || valor === null || valor === '' || valor === false)) {
+            throw new Error(`contrato-rust: o padrão de ${dono}.${nome} não é o que a estrutura dá sozinha: ${JSON.stringify(bruto.default)}`);
+          }
+          atributos.push('default');
         } else {
           throw new Error(`contrato-rust: não sei o valor padrão de ${dono}.${nome}: ${JSON.stringify(bruto.default)}`);
         }
@@ -189,7 +202,8 @@ class Gerador {
   private estrutura(nome: string, esquema: Json): void {
     const campos = this.campos(esquema, nome, '    ', true);
     const comSegredo = SEM_VALOR_NA_DEPURACAO.has(nome);
-    const derivados = comSegredo ? 'Clone, PartialEq, Serialize, Deserialize' : 'Debug, Clone, PartialEq, Serialize, Deserialize';
+    const base = comSegredo ? 'Clone, PartialEq, Serialize, Deserialize' : 'Debug, Clone, PartialEq, Serialize, Deserialize';
+    const derivados = this.comPadrao.has(nome) ? base.replace('Clone,', 'Clone, Default,') : base;
     this.blocos.push(`#[derive(${derivados})]\n#[serde(rename_all = "camelCase")]\npub struct ${nome} {\n${campos.join('\n')}\n}`);
     if (!comSegredo) return;
     this.semValorNaDepuracao.add(nome);
@@ -240,7 +254,17 @@ class Gerador {
     );
   }
 
+  /** Anota as estruturas que um campo de `esquema` usa como valor padrão, antes de qualquer uma sair. */
+  private anotarPadroes(esquema: Json): void {
+    for (const bruto of Object.values(ehObjeto(esquema.properties) ? esquema.properties : {})) {
+      if (!ehObjeto(bruto) || !ehObjeto(bruto.default)) continue;
+      const interno = Array.isArray(bruto.allOf) && bruto.allOf.length === 1 && ehObjeto(bruto.allOf[0]) ? bruto.allOf[0] : bruto;
+      if (typeof interno.$ref === 'string') this.comPadrao.add(interno.$ref);
+    }
+  }
+
   declarar(esquemas: Record<string, Json>): void {
+    for (const esquema of Object.values(esquemas)) this.anotarPadroes(esquema);
     for (const [nome, esquema] of Object.entries(esquemas)) {
       const valores = valoresDeTexto(esquema);
       if (valores) {

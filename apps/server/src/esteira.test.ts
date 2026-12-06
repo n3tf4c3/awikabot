@@ -16,21 +16,27 @@ import {
   EsquemaListaPassagens,
   EsquemaRespostaPareamento,
   EsquemaTarefa,
+  EsquemaTemplate,
+  GASTO_ZERADO,
   type Bot,
   type Evento,
   type Tarefa,
+  type Template,
 } from '@awikabot/core';
 import { pastaDoAmbiente } from './ambientes';
 import { criarApp } from './app';
 import { GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco, type Banco } from './banco';
 import { gravarSessaoMotor, obterBot } from './bots';
+import { LIMITES_DA_DECISAO, type Decisor, type Pergunta } from './decisao';
 import { criarCodigo, LimitadorDeTentativas } from './dispositivos';
 import { Esteira } from './esteira';
 import { Barramento } from './eventos';
 import { criarAppDoGancho, Ganchos, type RespostaDoGancho } from './gancho';
+import { criarJuiz } from './juiz';
 import { criarMotorDirigido, type TurnoDirigido } from './motor-dirigido';
-import { AVISO_DE_NOVA_TENTATIVA, moverTarefa, obterTarefa } from './tarefas';
+import { NOTAS_SEM_DECISAO } from './revisao';
+import { AVISO_DE_NOVA_TENTATIVA, AVISO_DE_REVISAO, marcarRevisoesInterrompidas, moverTarefa, obterTarefa } from './tarefas';
 import { obterTemplate } from './templates';
 import { GestorDeTurnos } from './turnos';
 
@@ -51,12 +57,26 @@ const esperar = async (condicao: () => boolean, limiteMs = 3000): Promise<void> 
   while (!condicao() && Date.now() < fim) await new Promise((ok) => setTimeout(ok, 2));
   expect(condicao()).toBe(true);
 };
+const pausa = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, ms));
 
 /**
  * O servidor por dentro, como o `main.ts` o monta: o gestor de turnos chama a esteira quando um
- * turno termina. `banco` serve à partida seguinte de um mesmo banco.
+ * turno termina. `banco` serve à partida seguinte de um mesmo banco, e `juiz` é quem revisa as
+ * entregas; sem ele, o servidor não tem juiz. Com `juizDoMotor`, o juiz é o de verdade (`criarJuiz`)
+ * rodando no motor dirigido: o turno dele aparece entre os do motor, e o teste o termina com a
+ * resposta e o gasto. `relogio` é o relógio com que o servidor mede a duração dos turnos.
  */
-async function montar(opcoes: { limite?: number; esperaMs?: number; banco?: Banco; sessaoAoParar?: string } = {}) {
+async function montar(
+  opcoes: {
+    limite?: number;
+    esperaMs?: number;
+    banco?: Banco;
+    sessaoAoParar?: string;
+    juiz?: Decisor;
+    juizDoMotor?: boolean;
+    relogio?: () => number;
+  } = {},
+) {
   const banco = opcoes.banco ?? abrirBanco(':memory:');
   if (!bancos.includes(banco)) bancos.push(banco);
   const barramento = new Barramento();
@@ -73,8 +93,21 @@ async function montar(opcoes: { limite?: number; esperaMs?: number; banco?: Banc
     pastaDosBots: raiz,
     aprovacoes: { ganchos, aprovacoes, comando: 'o motor dirigido não executa o gancho', porta: 0 },
     aoLiberar: () => esteira?.despachar(),
+    relogio: opcoes.relogio,
   });
-  esteira = new Esteira({ banco, turnos, barramento, raiz });
+  const juiz = opcoes.juizDoMotor
+    ? criarJuiz({
+        motor: dirigido.motor,
+        motorId: 'claude-code',
+        modelo: null,
+        esforco: null,
+        pasta: path.join(raiz, 'decisor'),
+        gancho: null,
+        // Como o `main.ts` liga: o juiz diz o que o turno gastou, e a esteira sabe de que tarefa é.
+        aoUso: (pergunta, uso) => esteira?.anotarUsoDoJuiz(pergunta, uso),
+      })
+    : opcoes.juiz;
+  esteira = new Esteira({ banco, turnos, barramento, raiz, juiz, relogio: opcoes.relogio });
   const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, aprovacoes, limitador: new LimitadorDeTentativas() });
 
   // Os eventos como saem do barramento, sem passar pelo esquema: um campo a mais apareceria aqui.
@@ -116,7 +149,12 @@ async function montar(opcoes: { limite?: number; esperaMs?: number; banco?: Banc
     const tarefa = await criarTarefa(ambienteId, { botId: bot.id, titulo: 'Tarefa', ...corpo });
     return { bot, ambienteId, tarefa };
   };
-  const mover = async (id: string, para: 'pronta' | 'backlog' = 'pronta'): Promise<Tarefa> => {
+  const criarTemplate = async (corpo: Record<string, unknown>): Promise<Template> => {
+    const resposta = await pedir('/v1/templates', { corpo });
+    expect(resposta.status).toBe(201);
+    return EsquemaTemplate.parse(await resposta.json());
+  };
+  const mover = async (id: string, para: 'pronta' | 'backlog' | 'concluida' = 'pronta'): Promise<Tarefa> => {
     const resposta = await pedir(`/v1/tarefas/${id}/mover`, { corpo: { para } });
     expect(resposta.status).toBe(200);
     return EsquemaTarefa.parse(await resposta.json());
@@ -129,6 +167,14 @@ async function montar(opcoes: { limite?: number; esperaMs?: number; banco?: Banc
       passagem.de,
       passagem.para,
       passagem.causa,
+    ]);
+  /** As passagens com o que a revisão disse em cada uma. */
+  const passagensComNota = async (id: string) =>
+    EsquemaListaPassagens.parse(await (await pedir(`/v1/tarefas/${id}/passagens`)).json()).passagens.map((passagem) => [
+      passagem.de,
+      passagem.para,
+      passagem.causa,
+      passagem.nota,
     ]);
   const bots = async (): Promise<Bot[]> => EsquemaListaBots.parse(await (await pedir('/v1/bots')).json()).bots;
   /** Cada bot pelo nome, com o que diz se ele está ocupado. A ordem da lista não entra: dois bots podem nascer no mesmo milissegundo. */
@@ -171,12 +217,14 @@ async function montar(opcoes: { limite?: number; esperaMs?: number; banco?: Banc
     criarBot,
     criarAmbiente,
     criarTarefa,
+    criarTemplate,
     prepararTarefa,
     mover,
     tarefaAgora,
     mensagensDaTarefa,
     conversaDoBot,
     passagens,
+    passagensComNota,
     bots,
     ocupacao,
     conversar,
@@ -831,5 +879,642 @@ describe('a esteira parada', () => {
     expect(await s.mover(noBacklog.id)).toMatchObject({ coluna: 'pronta', tentativas: 0 });
     expect(s.motor).toHaveLength(1);
     expect(await s.erroDe(await s.conversar(bot.id))).toEqual([503, 'servidor_encerrando']);
+  });
+});
+
+describe('o gasto de uma tarefa', () => {
+  it('a duração e o uso de cada tentativa somam na tarefa, termine ela como terminar, e o motor que não informa não zera o que havia', async () => {
+    let agora = 1000;
+    const s = await montar({ relogio: () => agora });
+    const { tarefa } = await s.prepararTarefa();
+    expect(tarefa.gasto).toEqual(GASTO_ZERADO);
+
+    // A primeira tentativa falha, e o motor não informa nada: só a duração entra.
+    expect(await s.mover(tarefa.id)).toMatchObject({ coluna: 'rodando', gasto: GASTO_ZERADO });
+    agora += 1500;
+    await s.terminar(s.motor[0], { estado: 'falhou' });
+    expect((await s.tarefaAgora(tarefa.id)).gasto).toEqual({ duracaoMs: 1500, custoUsd: null, tokensEntrada: null, tokensSaida: null });
+
+    // A segunda falha também, e informa o gasto: o turno que falhou gastou do mesmo jeito.
+    await s.mover(tarefa.id);
+    agora += 700;
+    await s.terminar(s.motor[1], { estado: 'falhou', uso: { custoUsd: 0.25, tokensEntrada: 100, tokensSaida: 40 } });
+    expect((await s.tarefaAgora(tarefa.id)).gasto).toEqual({ duracaoMs: 2200, custoUsd: 0.25, tokensEntrada: 100, tokensSaida: 40 });
+
+    // A terceira é parada pela pessoa: o motor não faz a conta, e o que havia fica.
+    await s.mover(tarefa.id);
+    agora += 300;
+    await s.ateFechar(() => s.pedir(`/v1/tarefas/${tarefa.id}/parar`, { metodo: 'POST' }));
+    expect((await s.tarefaAgora(tarefa.id)).gasto).toEqual({ duracaoMs: 2500, custoUsd: 0.25, tokensEntrada: 100, tokensSaida: 40 });
+
+    // A quarta completa, e a conta fecha com a soma das quatro.
+    await s.mover(tarefa.id);
+    agora += 500;
+    const desde = s.eventos.length;
+    await s.terminar(s.motor[3], { uso: { custoUsd: 0.5, tokensEntrada: 1, tokensSaida: 2 } });
+    const concluida = await s.tarefaAgora(tarefa.id);
+    expect(concluida).toMatchObject({
+      coluna: 'concluida',
+      tentativas: 4,
+      gasto: { duracaoMs: 3000, custoUsd: 0.75, tokensEntrada: 101, tokensSaida: 42 },
+    });
+    // O `tarefa_salva` do fim da tentativa leva a conta, e a lista do ambiente também.
+    expect(s.eventos.slice(desde).filter((evento) => evento.tipo === 'tarefa_salva')).toEqual([{ tipo: 'tarefa_salva', tarefa: concluida }]);
+    const lista = (await (await s.pedir(`/v1/ambientes/${tarefa.ambienteId}/tarefas`)).json()) as { tarefas: Tarefa[] };
+    expect(lista.tarefas.map((item) => item.gasto)).toEqual([concluida.gasto]);
+  });
+
+  it('o que o driver entrega fora do que é número não entra na conta, e o turno de conversa do bot não mexe em tarefa nenhuma', async () => {
+    let agora = 0;
+    const s = await montar({ relogio: () => agora });
+    const { bot, tarefa } = await s.prepararTarefa();
+    await s.mover(tarefa.id);
+    agora += 250;
+    await s.terminar(s.motor[0], { uso: { custoUsd: Number.NaN, tokensEntrada: -5, tokensSaida: 1.5 } });
+    const concluida = await s.tarefaAgora(tarefa.id);
+    expect(concluida.gasto).toEqual({ ...GASTO_ZERADO, duracaoMs: 250 });
+
+    expect((await s.conversar(bot.id)).status).toBe(201);
+    agora += 9000;
+    await s.terminar(s.motor[1], { uso: { custoUsd: 3, tokensEntrada: 3, tokensSaida: 3 } });
+    expect(await s.tarefaAgora(tarefa.id)).toEqual(concluida);
+  });
+});
+
+/** Uma pergunta que chegou ao juiz dirigido: o teste responde, faz o turno falhar ou o deixa sem resposta. */
+interface PerguntaAoJuiz {
+  pergunta: Pergunta;
+  /** Abortado quando o prazo do juiz vence ou quando o servidor sai. */
+  sinal: AbortSignal;
+  /** O turno do juiz termina com esta resposta crua. */
+  responder: (bruto: unknown) => void;
+  /** O turno do juiz termina sem resposta. */
+  falhar: () => void;
+}
+
+/**
+ * Juiz só de teste, que o teste dirige. Por padrão o turno dele termina, sem resposta, quando o
+ * servidor o manda parar, como o do juiz de verdade; com `paraAoSerMandado: false` ele segue até o
+ * teste terminá-lo, como um processo que demora a sair.
+ */
+function criarJuizDirigido(opcoes: { prazoMs?: number; paraAoSerMandado?: boolean } = {}) {
+  const perguntas: PerguntaAoJuiz[] = [];
+  const juiz: Decisor = {
+    id: 'juiz:dirigido',
+    prazoMs: opcoes.prazoMs ?? 5000,
+    decidir: (pergunta, sinal) =>
+      new Promise<unknown>((ok, erro) => {
+        const falhar = (): void => erro(new Error('o turno do juiz não terminou completo'));
+        perguntas.push({ pergunta, sinal, responder: ok, falhar });
+        if (opcoes.paraAoSerMandado ?? true) sinal.addEventListener('abort', falhar, { once: true });
+      }),
+  };
+  /** A pergunta de número `indice`, esperada até chegar: a esteira pergunta logo depois do fim do turno, não dentro dele. */
+  const pergunta = async (indice: number): Promise<PerguntaAoJuiz> => {
+    await esperar(() => perguntas.length > indice);
+    return perguntas[indice]!;
+  };
+  return { juiz, perguntas, pergunta };
+}
+
+describe('a revisão da entrega', () => {
+  type Servidor = Awaited<ReturnType<typeof montar>>;
+  const interna = (s: Servidor, id: string) => obterTarefa(s.banco, id)!;
+
+  /** Um bot, um ambiente e uma tarefa cujo template pede a revisão do juiz, já rodando. */
+  const rodarComRevisao = async (s: Servidor, corpo: Record<string, unknown> = {}, nome = 'Scout') => {
+    const template = await s.criarTemplate({ nome: `Revisado ${nome}`, instrucoes: 'Escreva o teste antes.', revisao: 'juiz' });
+    const bot = await s.criarBot(nome);
+    const ambienteId = await s.criarAmbiente(nome);
+    const tarefa = await s.criarTarefa(ambienteId, { botId: bot.id, templateId: template.id, titulo: 'Trocar o rodapé', ...corpo });
+    const indice = s.motor.length;
+    expect((await s.mover(tarefa.id)).coluna).toBe('rodando');
+    return { bot, ambienteId, tarefa, template, turno: s.motor[indice]! };
+  };
+
+  it('a entrega de uma tarefa cujo template pede revisão vai ao juiz, que não segura bot nem ambiente, e a aprovada termina em Concluída', async () => {
+    const j = criarJuizDirigido();
+    const s = await montar({ juiz: j.juiz });
+    const { bot, ambienteId, tarefa, turno } = await rodarComRevisao(s, { descricao: 'No fim da página.' });
+    expect(j.perguntas).toHaveLength(0);
+    await s.terminar(turno, { texto: 'Troquei o rodapé.', sessao: 'conversa-1' });
+
+    const emRevisao = await s.tarefaAgora(tarefa.id);
+    expect(emRevisao).toMatchObject({ coluna: 'revisao', desfecho: 'completa', tentativas: 1 });
+    expect(await s.ocupacao()).toEqual({ Scout: [false, null] });
+    expect(s.turnos.ambienteOcupado(ambienteId)).toBe(false);
+    const { pergunta } = await j.pergunta(0);
+    expect(pergunta).toMatchObject({ tipo: 'escolha', enunciado: 'A entrega atende ao que a tarefa pede?' });
+    for (const trecho of ['Trocar o rodapé', 'No fim da página.', 'Revisado Scout', 'Escreva o teste antes.', 'Troquei o rodapé.']) {
+      expect(pergunta.contexto, trecho).toContain(trecho);
+    }
+
+    // Enquanto o juiz decide, a pessoa não mexe na tarefa, e não há turno dela para parar.
+    for (const para of ['concluida', 'pronta', 'backlog']) {
+      expect(await s.erroDe(await s.pedir(`/v1/tarefas/${tarefa.id}/mover`, { corpo: { para } }))).toEqual([409, 'tarefa_em_revisao']);
+    }
+    expect(await s.erroDe(await s.pedir(`/v1/tarefas/${tarefa.id}`, { metodo: 'PATCH', corpo: { titulo: 'Outro' } }))).toEqual([409, 'tarefa_em_revisao']);
+    expect(await s.erroDe(await s.pedir(`/v1/tarefas/${tarefa.id}/arquivar`, { metodo: 'POST' }))).toEqual([409, 'tarefa_em_revisao']);
+    expect(await s.erroDe(await s.pedir(`/v1/tarefas/${tarefa.id}/parar`, { metodo: 'POST' }))).toEqual([409, 'sem_turno_ativo']);
+    expect(await s.tarefaAgora(tarefa.id)).toEqual(emRevisao);
+    // O bot está livre para outro trabalho, e outra rodada da esteira não pergunta de novo.
+    expect((await s.conversar(bot.id)).status).toBe(201);
+    await s.terminar(s.motor[1]);
+    s.esteira.despachar();
+    await pausa(0);
+    expect(j.perguntas).toHaveLength(1);
+
+    const desde = s.eventos.length;
+    j.perguntas[0]!.responder({ resposta: 'aprovada', motivo: 'O rodapé foi trocado.' });
+    await esperar(() => interna(s, tarefa.id).coluna === 'concluida');
+    const concluida = await s.tarefaAgora(tarefa.id);
+    expect(concluida).toMatchObject({ coluna: 'concluida', desfecho: 'completa', tentativas: 1 });
+    expect(interna(s, tarefa.id)).toMatchObject({ sessaoMotor: 'conversa-1', reprovacoes: 0, notaDaRevisao: null });
+    expect(await s.passagensComNota(tarefa.id)).toEqual([
+      [null, 'backlog', 'criada', null],
+      ['backlog', 'pronta', 'pessoa', null],
+      ['pronta', 'rodando', 'fila', null],
+      ['rodando', 'revisao', 'turno_completo', null],
+      ['revisao', 'concluida', 'revisao_aprovada', 'O rodapé foi trocado.'],
+    ]);
+    expect(s.eventos.slice(desde)).toEqual([{ tipo: 'tarefa_salva', tarefa: concluida }]);
+    // A revisão não rodou turno de bot nenhum.
+    expect(s.motor).toHaveLength(2);
+  });
+
+  it('a reprovada volta pela fila e roda de novo na mesma conversa, com o comentário do revisor na frente do pedido; aprovada depois, conclui', async () => {
+    const j = criarJuizDirigido();
+    const s = await montar({ juiz: j.juiz });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    const prontaEm = interna(s, tarefa.id).prontaEm;
+    await s.terminar(turno, { texto: 'Troquei o rodapé.', sessao: 'conversa-1' });
+
+    (await j.pergunta(0)).responder({ resposta: 'reprovada', motivo: 'Falta o teste do rodapé.' });
+    await esperar(() => s.motor.length === 2);
+    const segunda = s.motor[1]!.pedido;
+    expect(segunda.sessao).toBe('conversa-1');
+    expect(segunda.texto).toBe(
+      `${AVISO_DE_NOVA_TENTATIVA}\n\n${AVISO_DE_REVISAO}\n\nComentário do revisor:\nFalta o teste do rodapé.\n\nPedido da tarefa:\nTrocar o rodapé`,
+    );
+    // Começar a tentativa apaga o que a revisão apontou, que o texto já levou. A conta de reprovações e o lugar na fila ficam.
+    expect(interna(s, tarefa.id)).toMatchObject({ coluna: 'rodando', tentativas: 2, reprovacoes: 1, notaDaRevisao: null, prontaEm });
+    expect((await s.mensagensDaTarefa(tarefa.id)).mensagens.at(-2)).toMatchObject({ papel: 'usuario', texto: segunda.texto });
+
+    await s.terminar(s.motor[1], { texto: 'Agora com o teste.', sessao: 'conversa-2' });
+    // O juiz julga a entrega da tentativa que acabou, não a anterior.
+    const { pergunta } = await j.pergunta(1);
+    expect(pergunta.contexto).toContain('Agora com o teste.');
+    expect(pergunta.contexto).not.toContain('Troquei o rodapé.');
+    j.perguntas[1]!.responder({ resposta: 'aprovada', motivo: 'Agora está completo.' });
+    await esperar(() => interna(s, tarefa.id).coluna === 'concluida');
+    expect(interna(s, tarefa.id)).toMatchObject({ desfecho: 'completa', tentativas: 2, reprovacoes: 0, sessaoMotor: 'conversa-2' });
+    expect((await s.passagensComNota(tarefa.id)).slice(3)).toEqual([
+      ['rodando', 'revisao', 'turno_completo', null],
+      ['revisao', 'pronta', 'revisao_reprovada', 'Falta o teste do rodapé.'],
+      ['pronta', 'rodando', 'fila', null],
+      ['rodando', 'revisao', 'turno_completo', null],
+      ['revisao', 'concluida', 'revisao_aprovada', 'Agora está completo.'],
+    ]);
+  });
+
+  it('duas reprovações seguidas param na pessoa, que manda rodar de novo com o comentário ou aprova', async () => {
+    const j = criarJuizDirigido();
+    const s = await montar({ juiz: j.juiz });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno);
+    (await j.pergunta(0)).responder({ resposta: 'reprovada', motivo: 'Falta o teste.' });
+    await esperar(() => s.motor.length === 2);
+    await s.terminar(s.motor[1]);
+    const desde = s.eventos.length;
+    (await j.pergunta(1)).responder({ resposta: 'reprovada', motivo: 'Ainda falta o teste.' });
+    await esperar(() => interna(s, tarefa.id).desfecho === 'revisao_sem_acordo');
+
+    const parada = await s.tarefaAgora(tarefa.id);
+    expect(parada).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_acordo', tentativas: 2 });
+    expect((await s.passagensComNota(tarefa.id)).at(-1)).toEqual(['revisao', 'revisao', 'revisao_sem_acordo', 'Ainda falta o teste.']);
+    expect(s.eventos.slice(desde)).toEqual([{ tipo: 'tarefa_salva', tarefa: parada }]);
+    // Nada roda de novo sozinho, e o juiz não é perguntado outra vez.
+    s.esteira.despachar();
+    await pausa(0);
+    expect([s.motor.length, j.perguntas.length]).toEqual([2, 2]);
+
+    // A pessoa manda rodar de novo: a tentativa leva o comentário da última reprovação, e a conta recomeça.
+    expect((await s.mover(tarefa.id, 'pronta')).coluna).toBe('rodando');
+    expect(s.motor[2]!.pedido.texto).toContain('Comentário do revisor:\nAinda falta o teste.');
+    expect(interna(s, tarefa.id)).toMatchObject({ tentativas: 3, reprovacoes: 0, notaDaRevisao: null });
+    await s.terminar(s.motor[2]);
+    // Com a conta zerada, uma reprovação volta pela fila em vez de parar na pessoa.
+    (await j.pergunta(2)).responder({ resposta: 'reprovada', motivo: 'Falta pouco.' });
+    await esperar(() => s.motor.length === 4);
+    await s.terminar(s.motor[3]);
+    (await j.pergunta(3)).responder({ resposta: 'reprovada', motivo: 'Quase.' });
+    await esperar(() => interna(s, tarefa.id).desfecho === 'revisao_sem_acordo');
+
+    // E a pessoa aprova: a entrega vai para Concluída por decisão dela.
+    const aprovada = await s.mover(tarefa.id, 'concluida');
+    expect(aprovada).toMatchObject({ coluna: 'concluida', desfecho: 'completa', tentativas: 4 });
+    expect((await s.passagensComNota(tarefa.id)).at(-1)).toEqual(['revisao', 'concluida', 'pessoa', null]);
+    expect(interna(s, tarefa.id)).toMatchObject({ reprovacoes: 0, notaDaRevisao: null });
+    expect(s.eventos.at(-1)).toEqual({ tipo: 'tarefa_salva', tarefa: aprovada });
+    // De Concluída não há saída, e Concluída não é destino de quem não está em Revisão.
+    expect(await s.erroDe(await s.pedir(`/v1/tarefas/${tarefa.id}/mover`, { corpo: { para: 'pronta' } }))).toEqual([409, 'movimento_invalido']);
+    const outra = await s.criarTarefa(tarefa.ambienteId, { botId: tarefa.botId, titulo: 'No Backlog' });
+    expect(await s.erroDe(await s.pedir(`/v1/tarefas/${outra.id}/mover`, { corpo: { para: 'concluida' } }))).toEqual([409, 'movimento_invalido']);
+  });
+
+  it.each<[string, (feita: PerguntaAoJuiz) => void, string]>([
+    ['responde fora do esquema', (feita) => feita.responder({ resposta: 'talvez', motivo: 'texto cru do motor' }), NOTAS_SEM_DECISAO.fora_do_esquema],
+    [
+      'aprova com um campo a mais',
+      (feita) => feita.responder({ resposta: 'aprovada', motivo: 'texto cru do motor', extra: true }),
+      NOTAS_SEM_DECISAO.fora_do_esquema,
+    ],
+    ['aprova sem dizer o motivo', (feita) => feita.responder({ resposta: 'aprovada', motivo: '  ' }), NOTAS_SEM_DECISAO.fora_do_esquema],
+    ['responde algo ilegível', (feita) => feita.responder('texto cru do motor, que não é JSON'), NOTAS_SEM_DECISAO.ilegivel],
+    ['termina sem resposta', (feita) => feita.responder(undefined), NOTAS_SEM_DECISAO.ilegivel],
+    ['falha', (feita) => feita.falhar(), NOTAS_SEM_DECISAO.falha],
+  ])('o juiz que %s deixa a revisão sem decisão: a tarefa espera a pessoa, e nada vira aprovação', async (_caso, agir, nota) => {
+    const j = criarJuizDirigido();
+    const s = await montar({ juiz: j.juiz });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno);
+    agir(await j.pergunta(0));
+    await esperar(() => interna(s, tarefa.id).desfecho === 'revisao_sem_decisao');
+
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao', tentativas: 1 });
+    expect((await s.passagensComNota(tarefa.id)).slice(3)).toEqual([
+      ['rodando', 'revisao', 'turno_completo', null],
+      ['revisao', 'revisao', 'revisao_sem_decisao', nota],
+    ]);
+    // O que o motor escreveu não vai para a nota.
+    expect(await (await s.pedir(`/v1/tarefas/${tarefa.id}/passagens`)).text()).not.toContain('texto cru');
+    s.esteira.despachar();
+    await pausa(0);
+    expect([s.motor.length, j.perguntas.length]).toEqual([1, 1]);
+  });
+
+  it('o juiz que não responde no prazo é mandado parar, e a revisão fica sem decisão', async () => {
+    const j = criarJuizDirigido({ prazoMs: 30 });
+    const s = await montar({ juiz: j.juiz });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno);
+    const feita = await j.pergunta(0);
+    expect(feita.sinal.aborted).toBe(false);
+    await esperar(() => interna(s, tarefa.id).desfecho === 'revisao_sem_decisao');
+    expect(feita.sinal.aborted).toBe(true);
+    expect((await s.passagensComNota(tarefa.id)).at(-1)).toEqual(['revisao', 'revisao', 'revisao_sem_decisao', NOTAS_SEM_DECISAO.atrasada]);
+  });
+
+  it('da revisão sem decisão, a pessoa manda rodar de novo, manda ao Backlog, edita ou arquiva', async () => {
+    const j = criarJuizDirigido();
+    const s = await montar({ juiz: j.juiz });
+    const semDecisao = async (nome: string): Promise<Tarefa> => {
+      const { tarefa, turno } = await rodarComRevisao(s, {}, nome);
+      const indice = j.perguntas.length;
+      await s.terminar(turno, { sessao: `conversa-${nome}` });
+      (await j.pergunta(indice)).falhar();
+      await esperar(() => interna(s, tarefa.id).desfecho === 'revisao_sem_decisao');
+      return tarefa;
+    };
+
+    const deNovo = await semDecisao('Um');
+    const indice = s.motor.length;
+    expect(await s.mover(deNovo.id, 'pronta')).toMatchObject({ coluna: 'rodando', tentativas: 2, desfecho: null });
+    // Sem reprovação, não há comentário: é uma tentativa nova como outra qualquer, na mesma conversa.
+    expect(s.motor[indice]!.pedido).toMatchObject({ texto: `${AVISO_DE_NOVA_TENTATIVA}\n\nTrocar o rodapé`, sessao: 'conversa-Um' });
+    expect((await s.passagens(deNovo.id)).slice(-2)).toEqual([
+      ['revisao', 'pronta', 'pessoa'],
+      ['pronta', 'rodando', 'fila'],
+    ]);
+
+    const aoBacklog = await semDecisao('Dois');
+    expect(await s.mover(aoBacklog.id, 'backlog')).toMatchObject({ coluna: 'backlog', desfecho: 'revisao_sem_decisao', tentativas: 1 });
+    expect((await s.passagens(aoBacklog.id)).at(-1)).toEqual(['revisao', 'backlog', 'pessoa']);
+
+    const arquivada = await semDecisao('Tres');
+    const editada = await s.pedir(`/v1/tarefas/${arquivada.id}`, { metodo: 'PATCH', corpo: { descricao: 'Com o teste.' } });
+    expect(editada.status).toBe(200);
+    expect(EsquemaTarefa.parse(await editada.json())).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao', descricao: 'Com o teste.' });
+    const resposta = await s.pedir(`/v1/tarefas/${arquivada.id}/arquivar`, { metodo: 'POST' });
+    expect(resposta.status).toBe(200);
+    expect(EsquemaTarefa.parse(await resposta.json())).toMatchObject({
+      coluna: 'revisao',
+      desfecho: 'revisao_sem_decisao',
+      arquivadaEm: expect.any(Number) as number,
+    });
+    // Editar a tarefa em Revisão não a manda de volta ao juiz.
+    await pausa(0);
+    expect(j.perguntas).toHaveLength(3);
+  });
+
+  it('a entrega que não cabe na pergunta vai à pessoa sem o juiz ser perguntado', async () => {
+    const j = criarJuizDirigido();
+    const s = await montar({ juiz: j.juiz });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno, { texto: 'e'.repeat(LIMITES_DA_DECISAO.contexto) });
+
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao', tentativas: 1 });
+    expect((await s.passagensComNota(tarefa.id)).slice(3)).toEqual([
+      ['rodando', 'revisao', 'turno_completo', null],
+      ['revisao', 'revisao', 'revisao_sem_decisao', NOTAS_SEM_DECISAO.naoCoube],
+    ]);
+    await pausa(0);
+    expect(j.perguntas).toHaveLength(0);
+    // A entrega ficou inteira na tarefa: é a pessoa quem a lê.
+    expect((await s.mensagensDaTarefa(tarefa.id)).mensagens.at(-1)?.texto).toHaveLength(LIMITES_DA_DECISAO.contexto);
+    // Nenhuma vaga ficou presa.
+    expect((await s.mover(tarefa.id, 'pronta')).coluna).toBe('rodando');
+  });
+
+  it('num servidor sem juiz, a revisão vai direto à pessoa', async () => {
+    const s = await montar();
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno);
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao' });
+    expect((await s.passagensComNota(tarefa.id)).at(-1)).toEqual(['revisao', 'revisao', 'revisao_sem_decisao', NOTAS_SEM_DECISAO.semJuiz]);
+    expect((await s.mover(tarefa.id, 'concluida')).coluna).toBe('concluida');
+  });
+
+  it('sem template, ou com um template que não pede revisão, a tarefa completa vai direto para Concluída, e vale o que o template diz no fim do turno', async () => {
+    const j = criarJuizDirigido();
+    const s = await montar({ juiz: j.juiz });
+    const bot = await s.criarBot();
+    const ambienteId = await s.criarAmbiente();
+    const rodar = async (templateId: string | null): Promise<Tarefa> => {
+      const tarefa = await s.criarTarefa(ambienteId, { botId: bot.id, templateId, titulo: 'Tarefa' });
+      expect((await s.mover(tarefa.id)).coluna).toBe('rodando');
+      return tarefa;
+    };
+    for (const templateId of [null, 'tplprogramador01']) {
+      const tarefa = await rodar(templateId);
+      await s.terminar(s.motor.at(-1));
+      expect(await s.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'concluida', desfecho: 'completa' });
+      expect((await s.passagens(tarefa.id)).at(-1)).toEqual(['rodando', 'concluida', 'turno_completo']);
+    }
+
+    // O template que deixa de pedir revisão com a tarefa rodando: a entrega não vai ao juiz.
+    const template = await s.criarTemplate({ nome: 'Muda no meio', instrucoes: '', revisao: 'juiz' });
+    const deixaDePedir = await rodar(template.id);
+    expect((await s.pedir(`/v1/templates/${template.id}`, { metodo: 'PATCH', corpo: { revisao: 'nenhuma' } })).status).toBe(200);
+    await s.terminar(s.motor.at(-1));
+    expect((await s.tarefaAgora(deixaDePedir.id)).coluna).toBe('concluida');
+    await pausa(0);
+    expect(j.perguntas).toHaveLength(0);
+
+    // E o que passa a pedir: vai.
+    const passaAPedir = await rodar(template.id);
+    expect((await s.pedir(`/v1/templates/${template.id}`, { metodo: 'PATCH', corpo: { revisao: 'juiz' } })).status).toBe(200);
+    await s.terminar(s.motor.at(-1));
+    expect(await s.tarefaAgora(passaAPedir.id)).toMatchObject({ coluna: 'revisao', desfecho: 'completa' });
+    await j.pergunta(0);
+  });
+
+  it('o turno do juiz ocupa uma vaga do limite: com ela tomada, nem tarefa nem conversa começam, e a fila anda quando ele termina', async () => {
+    const j = criarJuizDirigido();
+    const s = await montar({ limite: 1, juiz: j.juiz });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    const outroBot = await s.criarBot('Outro');
+    const outra = await s.criarTarefa(await s.criarAmbiente('Outro'), { botId: outroBot.id, titulo: 'Outra' });
+    // A única vaga é da tarefa que roda.
+    expect((await s.mover(outra.id)).coluna).toBe('pronta');
+
+    await s.terminar(turno);
+    await j.pergunta(0);
+    // A vaga que o turno soltou ficou com o juiz: a revisão vem antes da fila.
+    expect(await s.tarefaAgora(outra.id)).toMatchObject({ coluna: 'pronta', tentativas: 0 });
+    expect(s.motor).toHaveLength(1);
+    expect(await s.erroDe(await s.conversar(outroBot.id))).toEqual([429, 'limite_de_turnos']);
+
+    j.perguntas[0]!.responder({ resposta: 'aprovada', motivo: 'Feito.' });
+    await esperar(() => s.motor.length === 2);
+    expect((await s.tarefaAgora(tarefa.id)).coluna).toBe('concluida');
+    expect(await s.tarefaAgora(outra.id)).toMatchObject({ coluna: 'rodando', tentativas: 1 });
+  });
+
+  it('a reprovada, com a única vaga ainda no juiz, espera em Pronta e roda quando a vaga volta', async () => {
+    const j = criarJuizDirigido();
+    const s = await montar({ limite: 1, juiz: j.juiz });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno);
+    (await j.pergunta(0)).responder({ resposta: 'reprovada', motivo: 'Falta o teste.' });
+    await esperar(() => s.motor.length === 2);
+    expect(interna(s, tarefa.id)).toMatchObject({ coluna: 'rodando', tentativas: 2, reprovacoes: 1 });
+    expect((await s.passagens(tarefa.id)).slice(-2)).toEqual([
+      ['revisao', 'pronta', 'revisao_reprovada'],
+      ['pronta', 'rodando', 'fila'],
+    ]);
+  });
+
+  it('a vaga do juiz só volta quando o turno dele termina de fato, mesmo depois de o prazo vencer', async () => {
+    const j = criarJuizDirigido({ prazoMs: 30, paraAoSerMandado: false });
+    const s = await montar({ limite: 1, juiz: j.juiz });
+    const { bot, tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno);
+    const feita = await j.pergunta(0);
+    await esperar(() => interna(s, tarefa.id).desfecho === 'revisao_sem_decisao');
+    expect(feita.sinal.aborted).toBe(true);
+    // O veredito já saiu, mas o processo do juiz ainda roda: a vaga é dele, e nada começa.
+    expect(await s.erroDe(await s.conversar(bot.id))).toEqual([429, 'limite_de_turnos']);
+    expect(await s.mover(tarefa.id, 'pronta')).toMatchObject({ coluna: 'pronta', tentativas: 1 });
+
+    // Quando o turno do juiz acaba, a vaga volta e a fila anda.
+    feita.falhar();
+    await esperar(() => s.motor.length === 2);
+    expect(interna(s, tarefa.id)).toMatchObject({ coluna: 'rodando', tentativas: 2 });
+  });
+
+  it('sem vaga, a revisão espera, e o juiz só é perguntado quando um turno termina', async () => {
+    const j = criarJuizDirigido();
+    const s = await montar({ limite: 1, juiz: j.juiz });
+    const { tarefa } = await s.prepararTarefa();
+    const outroBot = await s.criarBot('Outro');
+    expect((await s.conversar(outroBot.id)).status).toBe(201);
+    // Estado posto à mão: o fim de um turno sempre solta a vaga que a revisão dele usa, então só um
+    // banco que já chega com a tarefa à espera do juiz mostra a revisão esperando por vaga.
+    s.banco.prepare("UPDATE tarefas SET coluna = 'revisao', desfecho = 'completa', tentativas = 1 WHERE id = ?").run(tarefa.id);
+    s.esteira.despachar();
+    await pausa(0);
+    expect(j.perguntas).toHaveLength(0);
+    expect(interna(s, tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'completa' });
+
+    await s.terminar(s.motor[0]);
+    (await j.pergunta(0)).responder({ resposta: 'aprovada', motivo: 'Feito.' });
+    await esperar(() => interna(s, tarefa.id).coluna === 'concluida');
+  });
+
+  it('com o servidor saindo, o turno do juiz é parado e esperado, e nada do que ele devolver é gravado; a partida seguinte leva a tarefa à pessoa', async () => {
+    const j = criarJuizDirigido();
+    const s = await montar({ juiz: j.juiz });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno);
+    const feita = await j.pergunta(0);
+    const passagensAntes = await s.passagensComNota(tarefa.id);
+
+    await s.turnos.pararTodos();
+    expect(feita.sinal.aborted).toBe(true);
+    await pausa(0);
+    // Nenhum veredito foi gravado: a tarefa continua como o fim do turno a deixou.
+    expect(interna(s, tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'completa' });
+    expect(await s.passagensComNota(tarefa.id)).toEqual(passagensAntes);
+
+    // A partida seguinte, no mesmo banco, como o `main.ts` a faz.
+    expect(marcarRevisoesInterrompidas(s.banco)).toBe(1);
+    const outroJuiz = criarJuizDirigido();
+    const depois = await montar({ banco: s.banco, juiz: outroJuiz.juiz });
+    expect(await depois.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao', tentativas: 1 });
+    expect((await depois.passagensComNota(tarefa.id)).at(-1)).toEqual(['revisao', 'revisao', 'partida', NOTAS_SEM_DECISAO.partida]);
+    // A revisão não recomeça sozinha, e a esteira não começa parada por causa dela.
+    depois.esteira.despachar();
+    await pausa(0);
+    expect(outroJuiz.perguntas).toHaveLength(0);
+    expect(EsquemaEsteira.parse(await (await depois.pedir('/v1/esteira')).json())).toEqual({ andando: true });
+    expect((await depois.mover(tarefa.id, 'concluida')).coluna).toBe('concluida');
+  });
+
+  it('o veredito que chega depois de o servidor começar a sair não é gravado', async () => {
+    const j = criarJuizDirigido({ paraAoSerMandado: false });
+    const s = await montar({ juiz: j.juiz });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno);
+    const feita = await j.pergunta(0);
+    // O juiz não para a tempo: a saída não espera por ele além do prazo.
+    await s.turnos.pararTodos(5);
+    feita.responder({ resposta: 'aprovada', motivo: 'Chegou tarde.' });
+    await pausa(10);
+    expect(interna(s, tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'completa' });
+    expect(await (await s.pedir(`/v1/tarefas/${tarefa.id}/passagens`)).text()).not.toContain('Chegou tarde');
+  });
+
+  it('o turno do juiz soma na conta da tarefa que ele revisou: quanto a revisão durou e o que o motor informou', async () => {
+    let agora = 0;
+    const s = await montar({ juizDoMotor: true, relogio: () => agora });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    agora += 1000;
+    await s.terminar(turno, { texto: 'Troquei o rodapé.', uso: { custoUsd: 0.25, tokensEntrada: 100, tokensSaida: 40 } });
+
+    // O turno do juiz é um turno do motor, sem ferramentas e preso ao esquema. Enquanto ele roda, a conta é só a da tentativa.
+    await esperar(() => s.motor.length === 2);
+    const primeiroDoJuiz = s.motor[1]!;
+    expect(primeiroDoJuiz.pedido.saida).toBeDefined();
+    expect(primeiroDoJuiz.pedido.texto).toContain('Troquei o rodapé.');
+    expect((await s.tarefaAgora(tarefa.id)).gasto).toEqual({ duracaoMs: 1000, custoUsd: 0.25, tokensEntrada: 100, tokensSaida: 40 });
+
+    agora += 200;
+    const desde = s.eventos.length;
+    primeiroDoJuiz.terminar({
+      texto: '',
+      estruturada: { resposta: 'reprovada', motivo: 'Falta o teste.' },
+      uso: { custoUsd: 0.125, tokensEntrada: 30, tokensSaida: 5 },
+    });
+    // A reprovada volta a rodar, já com a conta do juiz: ela entrou junto com o veredito.
+    await esperar(() => s.motor.length === 3);
+    const reprovada = s.eventos.slice(desde).find((evento) => evento.tipo === 'tarefa_salva');
+    expect(reprovada).toMatchObject({ tarefa: { coluna: 'pronta', gasto: { duracaoMs: 1200, custoUsd: 0.375, tokensEntrada: 130, tokensSaida: 45 } } });
+
+    // A segunda tentativa e o segundo turno do juiz não informam gasto: só a duração anda.
+    agora += 400;
+    await s.terminar(s.motor[2], { texto: 'Agora com o teste.' });
+    await esperar(() => s.motor.length === 4);
+    agora += 100;
+    s.motor[3]!.terminar({ texto: '', estruturada: { resposta: 'aprovada', motivo: 'Agora está completo.' } });
+    await esperar(() => interna(s, tarefa.id).coluna === 'concluida');
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({
+      coluna: 'concluida',
+      tentativas: 2,
+      gasto: { duracaoMs: 1700, custoUsd: 0.375, tokensEntrada: 130, tokensSaida: 45 },
+    });
+  });
+
+  it('o turno do juiz que falha gasta do mesmo jeito, e a conta entra com a revisão sem decisão', async () => {
+    let agora = 0;
+    const s = await montar({ juizDoMotor: true, relogio: () => agora });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno);
+    await esperar(() => s.motor.length === 2);
+    agora += 350;
+    s.motor[1]!.terminar({ estado: 'falhou', texto: 'limite de uso', uso: { custoUsd: 0.5, tokensEntrada: 20, tokensSaida: 0 } });
+    await esperar(() => interna(s, tarefa.id).desfecho === 'revisao_sem_decisao');
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({
+      coluna: 'revisao',
+      gasto: { duracaoMs: 350, custoUsd: 0.5, tokensEntrada: 20, tokensSaida: 0 },
+    });
+    expect((await s.passagensComNota(tarefa.id)).at(-1)).toEqual(['revisao', 'revisao', 'revisao_sem_decisao', NOTAS_SEM_DECISAO.falha]);
+  });
+
+  it('do juiz que estoura o prazo, a espera entra na conta, e o uso que ele informa depois de a revisão estar gravada não entra', async () => {
+    let agora = 0;
+    const j = criarJuizDirigido({ prazoMs: 30, paraAoSerMandado: false });
+    const s = await montar({ juiz: j.juiz, relogio: () => agora });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno);
+    const feita = await j.pergunta(0);
+    agora += 120_000;
+    await esperar(() => interna(s, tarefa.id).desfecho === 'revisao_sem_decisao');
+    const semDecisao = await s.tarefaAgora(tarefa.id);
+    expect(semDecisao.gasto).toEqual({ ...GASTO_ZERADO, duracaoMs: 120_000 });
+
+    // O processo do juiz termina depois, e só então diz o que gastou.
+    agora += 3000;
+    s.esteira.anotarUsoDoJuiz(feita.pergunta, { custoUsd: 0.5, tokensEntrada: 30, tokensSaida: 10 });
+    feita.falhar();
+    await pausa(10);
+    expect(await s.tarefaAgora(tarefa.id)).toEqual(semDecisao);
+  });
+
+  it('o gasto do turno do juiz se perde com o veredito descartado e com o servidor saindo', async () => {
+    const uso = { custoUsd: 0.5, tokensEntrada: 30, tokensSaida: 10 };
+    // A queda: a partida seguinte levou a tarefa à pessoa, e o juiz do processo antigo responde depois.
+    let agora = 0;
+    const j = criarJuizDirigido({ paraAoSerMandado: false });
+    const antes = await montar({ juiz: j.juiz, relogio: () => agora });
+    const { tarefa, turno } = await rodarComRevisao(antes);
+    agora += 800;
+    await antes.terminar(turno);
+    const feita = await j.pergunta(0);
+    expect(marcarRevisoesInterrompidas(antes.banco)).toBe(1);
+    const daPartida = interna(antes, tarefa.id);
+    expect(daPartida.gasto).toEqual({ ...GASTO_ZERADO, duracaoMs: 800 });
+    agora += 500;
+    antes.esteira.anotarUsoDoJuiz(feita.pergunta, uso);
+    feita.responder({ resposta: 'aprovada', motivo: 'Chegou tarde.' });
+    await pausa(10);
+    expect(interna(antes, tarefa.id)).toEqual(daPartida);
+
+    // A saída: o veredito que chega com o servidor saindo não é gravado, e a conta do turno vai com ele.
+    const outro = criarJuizDirigido({ paraAoSerMandado: false });
+    const s = await montar({ juiz: outro.juiz, relogio: () => agora });
+    const segunda = await rodarComRevisao(s);
+    await s.terminar(segunda.turno);
+    const outraFeita = await outro.pergunta(0);
+    const antesDeSair = interna(s, segunda.tarefa.id);
+    await s.turnos.pararTodos(5);
+    agora += 500;
+    s.esteira.anotarUsoDoJuiz(outraFeita.pergunta, uso);
+    outraFeita.responder({ resposta: 'aprovada', motivo: 'Chegou tarde.' });
+    await pausa(10);
+    expect(interna(s, segunda.tarefa.id)).toEqual(antesDeSair);
+  });
+
+  it('na queda no meio de uma revisão, a partida seguinte leva a tarefa à pessoa, e o veredito do processo antigo é descartado', async () => {
+    const j = criarJuizDirigido({ paraAoSerMandado: false });
+    const antes = await montar({ juiz: j.juiz });
+    const { tarefa, turno } = await rodarComRevisao(antes);
+    await antes.terminar(turno);
+    const feita = await j.pergunta(0);
+
+    // O servidor cai sem pedido de parada: o que sobra é o banco.
+    expect(marcarRevisoesInterrompidas(antes.banco)).toBe(1);
+    const s = await montar({ banco: antes.banco, juiz: criarJuizDirigido().juiz });
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao', tentativas: 1 });
+    expect((await s.passagensComNota(tarefa.id)).slice(-2)).toEqual([
+      ['rodando', 'revisao', 'turno_completo', null],
+      ['revisao', 'revisao', 'partida', NOTAS_SEM_DECISAO.partida],
+    ]);
+
+    // O veredito para uma tarefa que não espera mais o juiz não muda nada.
+    feita.responder({ resposta: 'aprovada', motivo: 'Chegou tarde.' });
+    await pausa(10);
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao' });
+    expect(await s.passagensComNota(tarefa.id)).toHaveLength(5);
   });
 });

@@ -9,15 +9,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { GestorDeAprovacoes } from './aprovacoes';
 import { EsquemaPergunta, esquemaDaResposta, subirEscada, type Decisor, type PerguntaEntrada } from './decisao';
 import { criarAppDoGancho, Ganchos } from './gancho';
 import { criarJuiz, INSTRUCOES_DO_JUIZ, textoDaPergunta } from './juiz';
-import type { Motor, PedidoMotor } from './motor';
+import type { Motor, PedidoMotor, UsoDoMotor } from './motor';
 import { criarMotorClaudeCode } from './motor-claude-code';
 import { criarMotorCodex, ORIENTACAO_DO_AMBIENTE } from './motor-codex';
-import { criarMotorSimulado } from './motor-simulado';
+import { criarMotorSimulado, USO_SIMULADO } from './motor-simulado';
+import { perguntaDaRevisao } from './revisao';
 
 const CLAUDE = fileURLToPath(new URL('./claude-de-mentira.ts', import.meta.url));
 const CODEX = fileURLToPath(new URL('./codex-de-mentira.ts', import.meta.url));
@@ -66,7 +67,10 @@ const ambiente = (extras: Record<string, string>): Record<string, string> => ({ 
 const lerJson = (arquivo: string): Record<string, unknown>[] =>
   readFileSync(arquivo, 'utf8').trim().split('\n').map((linha) => JSON.parse(linha) as Record<string, unknown>);
 
-function juizNoClaude(extras: Record<string, string> = {}, opcoes: { semGancho?: boolean; prazoMs?: number } = {}) {
+function juizNoClaude(
+  extras: Record<string, string> = {},
+  opcoes: { semGancho?: boolean; prazoMs?: number; aoUso?: (pergunta: unknown, uso: UsoDoMotor) => void } = {},
+) {
   rodada += 1;
   const registro = path.join(raiz, `claude-${rodada}.json`);
   const motor = criarMotorClaudeCode({
@@ -83,6 +87,7 @@ function juizNoClaude(extras: Record<string, string> = {}, opcoes: { semGancho?:
     pasta,
     gancho: opcoes.semGancho ? null : { ganchos, comando: 'o motor de mentira não executa o gancho', porta },
     prazoMs: opcoes.prazoMs,
+    aoUso: opcoes.aoUso,
   });
   return { juiz, registro: () => JSON.parse(readFileSync(registro, 'utf8')) as { argv: string[]; entrada: string } };
 }
@@ -173,6 +178,16 @@ describe('o juiz no Claude Code', () => {
     const inicio = Date.now();
     expect(await subirEscada([juiz], AFIRMACAO)).toEqual({ quem: 'pessoa', tentativas: [{ decisor: 'juiz:claude-code/haiku', razao: 'atrasada' }] });
     expect(Date.now() - inicio).toBeLessThan(5000);
+  });
+
+  it('o gasto que o Claude Code informa no fim do turno do juiz chega a quem perguntou, antes da decisão', async () => {
+    const usos: UsoDoMotor[] = [];
+    const { juiz } = juizNoClaude(
+      { CLAUDE_DE_MENTIRA_RESULTADO: JSON.stringify({ total_cost_usd: 0.0031, usage: { input_tokens: 4, cache_read_input_tokens: 900, output_tokens: 21 } }) },
+      { aoUso: (_pergunta, uso) => usos.push(uso) },
+    );
+    expect(await subirEscada([juiz], AFIRMACAO)).toMatchObject({ quem: 'decisor', decisao: { resposta: false } });
+    expect(usos).toEqual([{ custoUsd: 0.0031, tokensEntrada: 904, tokensSaida: 21 }]);
   });
 
   it('sem o gancho, a resposta não passa: o turno termina sem ela, e a pergunta sobe', async () => {
@@ -269,6 +284,65 @@ describe('o juiz e o motor', () => {
     expect(await subirEscada([juiz], AFIRMACAO)).toMatchObject({ quem: 'pessoa', tentativas: [{ razao: 'falha' }] });
   });
 
+  it('o juiz diz o que o turno gastou, com a pergunta a que respondia, decida o turno ou não; sem gasto informado, não diz nada', async () => {
+    const usos: [unknown, UsoDoMotor][] = [];
+    const juizCom = (resultado: Awaited<ReturnType<Motor>['fim']>) =>
+      criarJuiz({
+        motor: motorQue(resultado),
+        motorId: 'claude-code',
+        modelo: null,
+        esforco: null,
+        pasta,
+        gancho: null,
+        aoUso: (pergunta, uso) => usos.push([pergunta, uso]),
+      });
+    const sinal = new AbortController().signal;
+    const pergunta = EsquemaPergunta.parse(AFIRMACAO);
+    const uso = { custoUsd: 0.125, tokensEntrada: 30, tokensSaida: 5 };
+    const resposta = { resposta: true, motivo: 'x' };
+
+    expect(await juizCom({ estado: 'completa', texto: '', sessao: null, estruturada: resposta, uso }).decidir(pergunta, sinal)).toEqual(resposta);
+    expect(usos).toEqual([[pergunta, uso]]);
+    // A pergunta é o mesmo objeto que quem perguntou entregou: é por ele que a conta acha a tarefa.
+    expect(usos[0]![0]).toBe(pergunta);
+
+    // O turno que falha e o que é parado não decidem, e gastaram do mesmo jeito.
+    await expect(juizCom({ estado: 'falhou', texto: 'limite de uso', sessao: null, uso }).decidir(pergunta, sinal)).rejects.toThrow(/terminou como falhou/);
+    await expect(juizCom({ estado: 'parada', texto: '', sessao: null, uso }).decidir(pergunta, sinal)).rejects.toThrow(/terminou como parada/);
+    expect(usos).toHaveLength(3);
+
+    // Sem gasto, ou com um que não tem número que sirva, ninguém é avisado; do que serve em parte, só a parte.
+    await juizCom({ estado: 'completa', texto: '', sessao: null, estruturada: resposta }).decidir(pergunta, sinal);
+    await juizCom({ estado: 'completa', texto: '', sessao: null, estruturada: resposta, uso: { custoUsd: -1, tokensEntrada: Number.NaN, tokensSaida: 1.5 } }).decidir(pergunta, sinal);
+    expect(usos).toHaveLength(3);
+    await juizCom({ estado: 'completa', texto: '', sessao: null, estruturada: resposta, uso: { custoUsd: -1, tokensEntrada: 7, tokensSaida: null } }).decidir(pergunta, sinal);
+    expect(usos[3]).toEqual([pergunta, { custoUsd: null, tokensEntrada: 7, tokensSaida: null }]);
+  });
+
+  it('o motor simulado informa o mesmo gasto em todo turno que termina completo, o de decisão também, e nenhum no turno parado', async () => {
+    const simulado = criarMotorSimulado({ atrasoMs: 1 });
+    const base = { motor: 'claude-code', pasta, instrucoes: '', modelo: null, esforco: null, sessao: null, gancho: null, aoTexto: () => {} };
+    expect(await simulado({ ...base, texto: 'oi' }).fim).toEqual({ estado: 'completa', texto: 'Você disse: oi', sessao: 'sessao-simulada', uso: USO_SIMULADO });
+    const parado = simulado({ ...base, texto: 'uma frase com várias palavras para dar tempo' });
+    parado.parar();
+    expect(await parado.fim).toEqual({ estado: 'parada', texto: '', sessao: 'sessao-simulada' });
+
+    const usos: UsoDoMotor[] = [];
+    const juiz = criarJuiz({
+      motor: simulado,
+      motorId: 'claude-code',
+      modelo: null,
+      esforco: null,
+      pasta,
+      gancho: { ganchos, comando: 'x', porta },
+      aoUso: (_pergunta, uso) => usos.push(uso),
+    });
+    expect(await subirEscada([juiz], ESCOLHA)).toMatchObject({ quem: 'decisor' });
+    expect(usos).toEqual([USO_SIMULADO]);
+    // A soma de vários turnos não ganha erro de arredondamento.
+    expect(USO_SIMULADO.custoUsd! * 3).toBe(USO_SIMULADO.custoUsd! + USO_SIMULADO.custoUsd! + USO_SIMULADO.custoUsd!);
+  });
+
   it('o token do juiz deixa de valer quando o turno acaba', async () => {
     let tokenDoTurno = '';
     const motor: Motor = (pedido) => {
@@ -287,5 +361,45 @@ describe('o juiz e o motor', () => {
     expect(await subirEscada([juiz], { tipo: 'nota', enunciado: 'Nota?', minimo: 2, maximo: 4 })).toMatchObject({ quem: 'decisor', decisao: { resposta: 2 } });
     const semGancho = criarJuiz({ motor: criarMotorSimulado({ atrasoMs: 1 }), motorId: 'claude-code', modelo: null, esforco: null, pasta, gancho: null });
     expect(await subirEscada([semGancho], ESCOLHA)).toMatchObject({ quem: 'pessoa', tentativas: [{ razao: 'ilegivel' }] });
+  });
+
+  it('com o motor simulado, a marca "!juiz" no que o juiz lê escolhe a resposta da revisão, e a que o esquema não tem sobe à pessoa', async () => {
+    const juiz = criarJuiz({ motor: criarMotorSimulado({ atrasoMs: 1 }), motorId: 'claude-code', modelo: null, esforco: null, pasta, gancho: { ganchos, comando: 'x', porta } });
+    const revisao = (descricao: string): PerguntaEntrada => {
+      const pergunta = perguntaDaRevisao({ titulo: 'Resumo', descricao, template: null, entrega: 'feito' });
+      if (pergunta === null) throw new Error('a pergunta devia caber');
+      return pergunta;
+    };
+    expect(await subirEscada([juiz], revisao('Resuma o texto.'))).toMatchObject({ quem: 'decisor', decisao: { resposta: 'aprovada' } });
+    expect(await subirEscada([juiz], revisao('Resuma o texto. !juiz reprovada'))).toMatchObject({
+      quem: 'decisor',
+      decisao: { resposta: 'reprovada', motivo: 'resposta do motor simulado' },
+    });
+    expect(await subirEscada([juiz], revisao('Resuma o texto. !juiz aprovada'))).toMatchObject({ quem: 'decisor', decisao: { resposta: 'aprovada' } });
+    expect(await subirEscada([juiz], revisao('Resuma o texto. !juiz invalida'))).toMatchObject({ quem: 'pessoa', tentativas: [{ razao: 'fora_do_esquema' }] });
+    // Uma marca que não é resposta da pergunta nem o pedido de resposta inválida não muda nada.
+    expect(await subirEscada([juiz], revisao('Resuma o texto. !juiz talvez'))).toMatchObject({ quem: 'decisor', decisao: { resposta: 'aprovada' } });
+    expect(await subirEscada([juiz], { tipo: 'nota', enunciado: 'Nota?', contexto: '!juiz 3', minimo: 2, maximo: 4 })).toMatchObject({ quem: 'decisor', decisao: { resposta: 3 } });
+    expect(await subirEscada([juiz], { tipo: 'nota', enunciado: 'Nota?', contexto: '!juiz invalida', minimo: 2, maximo: 4 })).toMatchObject({
+      quem: 'pessoa',
+      tentativas: [{ razao: 'fora_do_esquema' }],
+    });
+  });
+
+  it('com o motor simulado, "!juiz demora" deixa o turno sem resposta: a pergunta vence o prazo e sobe à pessoa, e o turno parado não deixa token', async () => {
+    let tokenDoTurno = '';
+    const simulado = criarMotorSimulado({ atrasoMs: 1 });
+    const motor: Motor = (pedido) => {
+      tokenDoTurno = pedido.gancho?.token ?? '';
+      return simulado(pedido);
+    };
+    const juiz = criarJuiz({ motor, motorId: 'claude-code', modelo: null, esforco: null, pasta, gancho: { ganchos, comando: 'x', porta }, prazoMs: 80 });
+    const inicio = Date.now();
+    const pergunta = perguntaDaRevisao({ titulo: 'Resumo', descricao: 'Resuma o texto. !juiz demora', template: null, entrega: 'feito' });
+    expect(await subirEscada([juiz], pergunta!)).toMatchObject({ quem: 'pessoa', tentativas: [{ razao: 'atrasada' }] });
+    expect(Date.now() - inicio).toBeGreaterThanOrEqual(70);
+    // O prazo vencido manda o turno parar, e o turno que para devolve o token do gancho.
+    await vi.waitFor(() => expect(ganchos.obter(tokenDoTurno)).toBeUndefined());
+    expect(tokenDoTurno).not.toBe('');
   });
 });

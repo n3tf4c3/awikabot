@@ -5,6 +5,8 @@
 //
 // CLAUDE_DE_MENTIRA_RESPOSTA  o JSON que vai em `structured_output` (padrão: uma resposta de afirmação)
 // CLAUDE_DE_MENTIRA_ATRASO_MS espera antes de responder
+// CLAUDE_DE_MENTIRA_RESULTADO campos a mais do evento `result`, em JSON: é por onde um teste põe o
+//                             gasto do turno (`total_cost_usd`, `usage`)
 // CLAUDE_DE_MENTIRA_REGISTRO  arquivo onde grava as opções recebidas e a entrada padrão
 // CLAUDE_DE_MENTIRA_TEIMOSO   ignora o pedido de parada: abre um processo que herda a saída dele,
 //                             manda um trecho de texto e não sai mais. O registro leva os dois pids.
@@ -41,6 +43,7 @@ const argv = process.argv.slice(2);
 if (process.env.CLAUDE_DE_MENTIRA_REGISTRO) writeFileSync(process.env.CLAUDE_DE_MENTIRA_REGISTRO, JSON.stringify({ argv, entrada }));
 
 const sessao = 'sessao-de-mentira';
+const aMais = JSON.parse(process.env.CLAUDE_DE_MENTIRA_RESULTADO ?? '{}') as Record<string, unknown>;
 const comEsquema = argv.some((opcao) => opcao.startsWith('--json-schema='));
 escrever({ type: 'system', subtype: 'init', session_id: sessao, tools: comEsquema ? ['StructuredOutput'] : ['Bash', 'Read'] });
 await new Promise((ok) => setTimeout(ok, Number(process.env.CLAUDE_DE_MENTIRA_ATRASO_MS ?? 0)));
@@ -55,9 +58,9 @@ if (process.env.CLAUDE_DE_MENTIRA_TEIMOSO) {
   escrever({ type: 'stream_event', session_id: sessao, event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'até aqui' } } });
   setInterval(() => {}, 1000);
 } else if (!comEsquema) {
-  escrever({ type: 'result', subtype: 'success', is_error: false, result: 'sem esquema', session_id: sessao });
+  escrever({ type: 'result', subtype: 'success', is_error: false, result: 'sem esquema', session_id: sessao, ...aMais });
 } else {
   const resposta: unknown = JSON.parse(process.env.CLAUDE_DE_MENTIRA_RESPOSTA ?? '{"resposta":false,"motivo":"2 + 2 = 4"}');
   const passou = await passaPeloGancho('StructuredOutput', resposta);
-  escrever({ type: 'result', subtype: 'success', is_error: false, result: '', session_id: sessao, ...(passou ? { structured_output: resposta } : {}) });
+  escrever({ type: 'result', subtype: 'success', is_error: false, result: '', session_id: sessao, ...(passou ? { structured_output: resposta } : {}), ...aMais });
 }

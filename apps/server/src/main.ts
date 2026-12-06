@@ -29,7 +29,7 @@ import { criarMotorClaudeCode } from './motor-claude-code';
 import { criarMotorCodex } from './motor-codex';
 import { criarMotorSimulado } from './motor-simulado';
 import { conferirSaude, registrarProcesso } from './saude';
-import { marcarTarefasInterrompidas } from './tarefas';
+import { marcarRevisoesInterrompidas, marcarTarefasInterrompidas } from './tarefas';
 import { GestorDeTurnos } from './turnos';
 
 function lerEnvOuSair(): Env {
@@ -110,6 +110,8 @@ function servir(env: Env, banco: Banco): void {
   expirarPendentesNaPartida(banco);
   // A tarefa que rodava vira falha da tentativa. Nada volta a rodar sozinho, nem ela, nem as da fila.
   const tarefasInterrompidas = marcarTarefasInterrompidas(banco);
+  // A que esperava o juiz passa a esperar a pessoa: a revisão também não recomeça sozinha.
+  const revisoesInterrompidas = marcarRevisoesInterrompidas(banco);
 
   const barramento = new Barramento();
   const aprovacoes = new GestorDeAprovacoes({ banco, barramento });
@@ -133,7 +135,7 @@ function servir(env: Env, banco: Banco): void {
     barramento,
     limite: env.AWIKA_TURNOS_SIMULTANEOS,
     pastaDosBots: trabalho,
-    // Todo turno que termina, de conversa ou de tarefa, solta um bot e uma vaga: a fila é olhada de novo.
+    // Todo turno que termina, de conversa, de tarefa ou do juiz, solta uma vaga: a fila é olhada de novo.
     aoLiberar: () => esteira?.despachar(),
     aprovacoes: {
       ganchos,
@@ -142,8 +144,20 @@ function servir(env: Env, banco: Banco): void {
       porta: env.AWIKA_PORTA_GANCHO,
     },
   });
+  // O juiz que revisa a entrega das tarefas. O turno dele roda numa pasta do servidor, fora das dos
+  // bots e dos ambientes, e o gancho só deixa passar a entrega da resposta.
+  const juiz = criarJuiz({
+    motor,
+    motorId: env.AWIKA_JUIZ_MOTOR,
+    modelo: env.AWIKA_JUIZ_MODELO,
+    esforco: env.AWIKA_JUIZ_ESFORCO,
+    pasta: path.join(env.AWIKA_DADOS, 'decisor'),
+    gancho: { ganchos, comando: comandoDoGancho(), porta: env.AWIKA_PORTA_GANCHO },
+    // O que o turno do juiz gastou entra na conta da tarefa que ele revisou: quem sabe qual é, é a esteira.
+    aoUso: (pergunta, uso) => esteira?.anotarUsoDoJuiz(pergunta, uso),
+  });
   // Criada depois de as tarefas interrompidas virarem falha: com tarefa em Pronta, começa parada.
-  esteira = new Esteira({ banco, turnos, barramento, raiz: trabalho });
+  esteira = new Esteira({ banco, turnos, barramento, raiz: trabalho, juiz });
   const esteiraParada = !esteira.estado().andando;
   const app = criarApp({
     versao: pacote.version,
@@ -169,6 +183,9 @@ function servir(env: Env, banco: Banco): void {
     if (env.AWIKA_MOTORES_EM_PROVA.length > 0) console.log(`Motores em prova, que aceitam bot novo: ${env.AWIKA_MOTORES_EM_PROVA.join(', ')}`);
     if (interrompidas > 0) console.log(`${interrompidas} turno(s) interrompido(s) na última parada foram marcados como falha.`);
     if (tarefasInterrompidas > 0) console.log(`${tarefasInterrompidas} tarefa(s) que rodavam na última parada foram para "Falhou".`);
+    if (revisoesInterrompidas > 0) {
+      console.log(`${revisoesInterrompidas} tarefa(s) que esperavam o juiz na última parada ficaram em "Revisão", à espera da pessoa.`);
+    }
     if (esteiraParada) console.log('Há tarefa em "Pronta": a esteira espera ser retomada pelo app.');
   }) as Server;
   // A vigia da saúde precisa saber qual processo derrubar se o servidor travar.
@@ -178,7 +195,8 @@ function servir(env: Env, banco: Banco): void {
   const encerrar = (): void => {
     if (encerrando) return;
     encerrando = true;
-    // Primeiro os turnos: cada resposta é gravada como parada, com o que já tinha chegado.
+    // Primeiro os turnos: cada resposta é gravada como parada, com o que já tinha chegado. O turno
+    // do juiz para junto, e o que ele devolver daqui em diante não é gravado.
     void turnos.pararTodos().then(() => {
       servidorDoGancho.close();
       servidorDoGancho.closeAllConnections();

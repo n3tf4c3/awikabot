@@ -32,6 +32,7 @@ pub mod limites {
     pub const FERRAMENTA: usize = 100;
     pub const RESUMO_APROVACAO: usize = 4000;
     pub const CHAVE_DE_API: usize = 512;
+    pub const NOTA_DA_PASSAGEM: usize = 2000;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -192,12 +193,18 @@ pub struct ListaBots {
     pub bots: Vec<Bot>,
 }
 
+fn padrao_template_revisao() -> String {
+    "nenhuma".to_owned()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Template {
     pub id: String,
     pub nome: String,
     pub instrucoes: String,
+    #[serde(default = "padrao_template_revisao")]
+    pub revisao: String,
     pub criado_em: u64,
     pub atualizado_em: u64,
 }
@@ -322,6 +329,15 @@ pub enum ColunaDaTarefa {
     Concluida,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GastoDaTarefa {
+    pub duracao_ms: u64,
+    pub custo_usd: Option<f64>,
+    pub tokens_entrada: Option<u64>,
+    pub tokens_saida: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tarefa {
@@ -335,6 +351,8 @@ pub struct Tarefa {
     pub coluna: ColunaDaTarefa,
     pub desfecho: Option<String>,
     pub tentativas: u64,
+    #[serde(default)]
+    pub gasto: GastoDaTarefa,
     pub pronta_em: Option<u64>,
     pub arquivada_em: Option<u64>,
     pub criada_em: u64,
@@ -357,6 +375,8 @@ pub struct PassagemDaTarefa {
     pub para: ColunaDaTarefa,
     pub causa: String,
     pub mensagem_id: Option<String>,
+    #[serde(default)]
+    pub nota: Option<String>,
     pub criada_em: u64,
 }
 
@@ -508,12 +528,22 @@ pub struct BotEdicao {
     pub acesso: Option<Option<ModoDeAcesso>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RevisaoDeTemplate {
+    #[serde(rename = "nenhuma")]
+    Nenhuma,
+    #[serde(rename = "juiz")]
+    Juiz,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TemplateEntrada {
     pub nome: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrucoes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revisao: Option<RevisaoDeTemplate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -523,6 +553,8 @@ pub struct TemplateEdicao {
     pub nome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrucoes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revisao: Option<RevisaoDeTemplate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -571,6 +603,8 @@ pub enum MovimentoDaTarefaPara {
     Backlog,
     #[serde(rename = "pronta")]
     Pronta,
+    #[serde(rename = "concluida")]
+    Concluida,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

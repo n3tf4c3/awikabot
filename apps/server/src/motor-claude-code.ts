@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { configuracaoPorOpcao } from './configuracao-motor';
-import { ajustarAmbiente, type Motor, type PedidoMotor, type ResultadoMotor } from './motor';
+import { ajustarAmbiente, custoInformado, tokensInformados, usoConferido, type Motor, type PedidoMotor, type ResultadoMotor, type UsoDoMotor } from './motor';
 
 /** Reduz a saída do motor a uma classe conhecida de falha, que é o que cabe num log. */
 export function classificarFalha(saida: string): string {
@@ -44,6 +44,26 @@ export function prepararChamada(
     ambiente.AWIKA_TURNO_TOKEN = pedido.gancho.token;
   }
   return { args, ambiente };
+}
+
+/**
+ * O que o evento `result` do Claude Code diz do gasto do turno, ou `null` se não diz nada que se
+ * aproveite. O custo vem em `total_cost_usd`. Os tokens vêm em `usage`: os de saída em
+ * `output_tokens`, e os de entrada em três campos, que aqui viram um número só: `input_tokens`, os
+ * gravados em cache (`cache_creation_input_tokens`) e os lidos dele (`cache_read_input_tokens`). Um
+ * campo de cache ausente conta zero; um que veio e não é um inteiro não negativo deixa a entrada sem
+ * número, porque a soma sem ele diria menos do que o turno mandou. Cada campo é lido sozinho: o que
+ * falta num não tira o outro.
+ */
+export function usoDoResultado(evento: Record<string, unknown>): UsoDoMotor | null {
+  const uso = typeof evento.usage === 'object' && evento.usage !== null ? (evento.usage as Record<string, unknown>) : {};
+  let tokensEntrada = tokensInformados(uso.input_tokens);
+  for (const emCache of [uso.cache_creation_input_tokens, uso.cache_read_input_tokens]) {
+    if (emCache === undefined || emCache === null || tokensEntrada === null) continue;
+    const lidos = tokensInformados(emCache);
+    tokensEntrada = lidos === null ? null : tokensEntrada + lidos;
+  }
+  return usoConferido({ custoUsd: custoInformado(evento.total_cost_usd), tokensEntrada, tokensSaida: tokensInformados(uso.output_tokens) });
 }
 
 /** Quanto o driver espera o Claude Code sair depois do pedido de parada, antes de matar o que ele abriu. */
@@ -106,6 +126,7 @@ export function criarMotorClaudeCode(opcoes: {
     let resultadoComErro: boolean | null = null;
     let textoDoResultado: string | null = null;
     let estruturada: unknown;
+    let uso: UsoDoMotor | null = null;
     let resto = '';
     let stderr = '';
 
@@ -131,6 +152,8 @@ export function criarMotorClaudeCode(opcoes: {
         if (typeof evento.result === 'string') textoDoResultado = evento.result;
         // Com `--json-schema`, a resposta presa ao esquema vem aqui, fora do texto.
         if ('structured_output' in evento) estruturada = evento.structured_output;
+        // O gasto é do turno, complete ele ou falhe: o motor fez a conta do que já tinha rodado.
+        uso = usoDoResultado(evento);
       }
     };
 
@@ -166,7 +189,7 @@ export function criarMotorClaudeCode(opcoes: {
         clearTimeout(relogioDoFechamento);
         tratarLinha(resto);
         if (parado) {
-          ok({ estado: 'parada', texto, sessao });
+          ok({ estado: 'parada', texto, sessao, ...(uso ? { uso } : {}) });
           return;
         }
         const falhou = codigo !== 0 || resultadoComErro !== false;
@@ -177,7 +200,7 @@ export function criarMotorClaudeCode(opcoes: {
         }
         // O texto da saída de erro não vai para o log: pode trazer trecho de conversa ou a conta.
         if (falhou) console.error(`motor: saiu com código ${codigo}; motivo: ${classificarFalha(stderr + (textoDoResultado ?? ''))}`);
-        ok({ estado: falhou ? 'falhou' : 'completa', texto, sessao, ...(pedido.saida ? { estruturada } : {}) });
+        ok({ estado: falhou ? 'falhou' : 'completa', texto, sessao, ...(pedido.saida ? { estruturada } : {}), ...(uso ? { uso } : {}) });
       });
     });
 

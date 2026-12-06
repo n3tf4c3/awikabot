@@ -1,5 +1,5 @@
 import type { RespostaDoGancho } from './gancho';
-import type { Gancho, Motor, ResultadoMotor } from './motor';
+import type { Gancho, Motor, ResultadoMotor, UsoDoMotor } from './motor';
 
 /** Pergunta ao servidor pelo mesmo caminho que o gancho do motor real usa. */
 async function consultarGancho(gancho: Gancho, ferramenta: string, entrada: Record<string, unknown>): Promise<RespostaDoGancho> {
@@ -15,19 +15,56 @@ async function consultarGancho(gancho: Gancho, ferramenta: string, entrada: Reco
   }
 }
 
-/** A primeira resposta que o esquema admite: a primeira opção, a menor nota, ou `false`. */
-function respostaSimulada(esquema: Record<string, unknown>): unknown {
-  const valor = (esquema.properties as { resposta?: { type?: unknown; enum?: unknown[]; minimum?: unknown } } | undefined)?.resposta;
-  if (Array.isArray(valor?.enum)) return valor.enum[0];
-  if (valor?.type === 'integer') return valor.minimum;
-  return false;
+/**
+ * O gasto que todo turno do motor simulado informa ao terminar completo, o de decisão também: é o
+ * que deixa um teste ver a conta de uma tarefa andar de uma tentativa para a outra. O turno parado
+ * não informa nada, como o de um motor que foi morto antes de fazer a conta. O custo é uma fração
+ * exata em binário: a soma de vários turnos não ganha erro de arredondamento.
+ */
+export const USO_SIMULADO: UsoDoMotor = { custoUsd: 0.015625, tokensEntrada: 12, tokensSaida: 8 };
+
+/** A marca com que um teste escolhe a resposta do turno de decisão: `!juiz <valor>`, em qualquer ponto do texto. */
+const MARCA_DO_JUIZ = /!juiz ([a-z0-9_-]+)/;
+
+/** O valor da marca que não cabe em esquema nenhum: é como um teste pede uma resposta fora do esquema. */
+const RESPOSTA_INVALIDA = 'invalida';
+
+/** O valor da marca que faz o turno de decisão não responder: ele só termina se for parado. */
+const RESPOSTA_QUE_NAO_VEM = 'demora';
+
+/**
+ * A resposta do turno de decisão. Sem marca no texto, a primeira que o esquema admite: a primeira
+ * opção, a menor nota, ou `false`. Com a marca, o valor dela, se o esquema o admite; `invalida` sai
+ * como está, fora do esquema; outro valor que o esquema não admite não muda nada.
+ */
+function respostaSimulada(esquema: Record<string, unknown>, texto: string): unknown {
+  const valor = (esquema.properties as { resposta?: { type?: unknown; enum?: unknown[]; minimum?: unknown; maximum?: unknown } } | undefined)
+    ?.resposta;
+  const marca = MARCA_DO_JUIZ.exec(texto)?.[1];
+  if (Array.isArray(valor?.enum)) {
+    if (marca !== undefined && valor.enum.includes(marca)) return marca;
+    return marca === RESPOSTA_INVALIDA ? RESPOSTA_INVALIDA : valor.enum[0];
+  }
+  if (marca === RESPOSTA_INVALIDA) return RESPOSTA_INVALIDA;
+  if (valor?.type === 'integer') {
+    const nota = Number(marca);
+    const cabe = marca !== undefined && Number.isInteger(nota) && nota >= Number(valor.minimum) && nota <= Number(valor.maximum);
+    return cabe ? nota : valor.minimum;
+  }
+  return marca === 'true';
 }
 
 /**
  * Motor de teste: devolve o texto recebido, palavra por palavra. Não fala com modelo nenhum.
  * Três textos fazem o papel de um pedido de ferramenta, sem executar nada: `!comando <linha>`
  * pede para rodar um comando, `!ler <caminho>` pede para ler um arquivo e `!gravar <caminho>`
- * pede para gravar um. Num turno de decisão, responde a primeira coisa que o esquema admite.
+ * pede para gravar um. Num turno de decisão, responde a primeira coisa que o esquema admite, a não
+ * ser que o texto do turno traga a marca `!juiz <valor>`: aí responde esse valor, se o esquema o
+ * admite, `!juiz invalida` faz a resposta sair fora do esquema, e `!juiz demora` deixa o turno sem
+ * resposta até alguém o parar, como um juiz que não termina. A marca vale em qualquer ponto do
+ * texto, e a primeira é a que conta: na revisão de uma tarefa, o texto do juiz leva a descrição
+ * dela, então é na descrição que o teste a escreve. Todo turno que termina completo informa o mesmo
+ * gasto, `USO_SIMULADO`.
  */
 export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
   const atrasoMs = opcoes.atrasoMs ?? 15;
@@ -45,7 +82,7 @@ export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
       if (terminado) return;
       terminado = true;
       clearTimeout(relogio);
-      resolver({ estado, texto, sessao: pedido.sessao ?? 'sessao-simulada' });
+      resolver({ estado, texto, sessao: pedido.sessao ?? 'sessao-simulada', ...(estado === 'completa' ? { uso: { ...USO_SIMULADO } } : {}) });
     };
 
     const falar = (fala: string): void => {
@@ -65,10 +102,12 @@ export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
     };
 
     const ferramenta = /^!(comando|ler|gravar) (.+)$/s.exec(pedido.texto);
-    if (pedido.saida) {
+    if (pedido.saida && MARCA_DO_JUIZ.exec(pedido.texto)?.[1] === RESPOSTA_QUE_NAO_VEM) {
+      // Não responde: o turno fica no ar até o `parar`, que o fecha como parado.
+    } else if (pedido.saida) {
       // Turno de decisão: como o Claude Code, entrega a resposta pela `StructuredOutput`, que passa
       // pelo gancho. Sem a passagem, o turno termina sem resposta.
-      const resposta = { resposta: respostaSimulada(pedido.saida.esquema), motivo: 'resposta do motor simulado' };
+      const resposta = { resposta: respostaSimulada(pedido.saida.esquema, pedido.texto), motivo: 'resposta do motor simulado' };
       const consulta =
         pedido.gancho === null
           ? Promise.resolve<RespostaDoGancho>({ decisao: 'deny', motivo: 'sem gancho' })
@@ -76,7 +115,13 @@ export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
       void consulta.then((veredito) => {
         if (terminado) return;
         terminado = true;
-        resolver({ estado: 'completa', texto: '', sessao: 'sessao-simulada', ...(veredito.decisao === 'allow' ? { estruturada: resposta } : {}) });
+        resolver({
+          estado: 'completa',
+          texto: '',
+          sessao: 'sessao-simulada',
+          ...(veredito.decisao === 'allow' ? { estruturada: resposta } : {}),
+          uso: { ...USO_SIMULADO },
+        });
       });
     } else if (ferramenta) {
       const [, tipo = '', alvo = ''] = ferramenta;

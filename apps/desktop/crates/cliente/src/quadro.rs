@@ -21,6 +21,12 @@
 //! - **R6.** Ambiente e template seguem R2 e R3 (`lista_viva.rs`).
 //!
 //! Com `tentativas` igual, vale a ordem do fluxo. A resposta descartada nunca é reaplicada.
+//!
+//! A revisão da entrega não pede regra nova. A tarefa reprovada volta de Revisão para Pronta com as
+//! mesmas `tentativas` e roda de novo com uma a mais; a que passa a esperar a pessoa troca só o
+//! desfecho, na mesma coluna e com as mesmas `tentativas`. Nenhum desses `tarefa_salva` traz
+//! `tentativas` menor, e R1 aceita todos. O que muda é o efeito: a tarefa que fica em Revisão com
+//! outro desfecho também ganhou uma passagem, a que leva a nota da revisão (`TarefaAndou`).
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -102,8 +108,10 @@ pub enum EfeitoNoQuadro {
     /// O evento não é do quadro, ou era mais velho que o que o app tem.
     Nada,
     Mudou,
-    /// A tarefa, que o app já tinha, trocou de coluna: quem a tem aberta busca o histórico de novo.
-    TarefaMudouDeColuna(String),
+    /// A tarefa, que o app já tinha, ganhou uma passagem: trocou de coluna, ou ficou em Revisão
+    /// com outro desfecho, que é a revisão parando na pessoa. Quem a tem aberta busca o histórico
+    /// de novo.
+    TarefaAndou(String),
     /// O ambiente foi apagado: quem o tem aberto sai dele.
     AmbienteApagado(String),
 }
@@ -115,6 +123,10 @@ pub enum Acao {
     TirarDaFila,
     Parar,
     MandarDeNovo,
+    /// A pessoa aprova a entrega de uma tarefa que a revisão deixou com ela.
+    AprovarEntrega,
+    /// A pessoa manda a tarefa que espera por ela em Revisão para mais uma tentativa.
+    RodarDeNovo,
     VoltarAoBacklog,
     Editar,
     Arquivar,
@@ -128,6 +140,8 @@ impl Acao {
             Self::TirarDaFila => "Tirar da fila",
             Self::Parar => "Parar",
             Self::MandarDeNovo => "Mandar de novo",
+            Self::AprovarEntrega => "Aprovar entrega",
+            Self::RodarDeNovo => "Rodar de novo",
             Self::VoltarAoBacklog => "Voltar ao Backlog",
             Self::Editar => "Editar",
             Self::Arquivar => "Arquivar",
@@ -137,11 +151,35 @@ impl Acao {
     /// Para onde a ação move a tarefa; `None` para a que não é um movimento.
     pub fn movimento(self) -> Option<MovimentoDaTarefaPara> {
         match self {
-            Self::PorNaFila | Self::MandarDeNovo => Some(MovimentoDaTarefaPara::Pronta),
+            Self::PorNaFila | Self::MandarDeNovo | Self::RodarDeNovo => Some(MovimentoDaTarefaPara::Pronta),
             Self::TirarDaFila | Self::VoltarAoBacklog => Some(MovimentoDaTarefaPara::Backlog),
+            Self::AprovarEntrega => Some(MovimentoDaTarefaPara::Concluida),
             Self::Parar | Self::Editar | Self::Arquivar => None,
         }
     }
+}
+
+/// O desfecho da tarefa cuja tentativa terminou bem. Em Revisão, é o da que espera o juiz.
+const DESFECHO_COMPLETA: &str = "completa";
+
+/// Quem a tarefa em Revisão espera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EsperaNaRevisao {
+    /// O juiz vai decidir ou está decidindo: até lá o servidor recusa mover, editar e arquivar.
+    OJuiz,
+    /// A revisão parou na pessoa: o juiz não decidiu, ou reprovou vezes demais.
+    APessoa,
+}
+
+/// Quem a tarefa espera em Revisão; `None` para a que não está lá, e para a arquivada. A regra é a
+/// de `esperaOJuiz`, no servidor: espera o juiz a que tem o desfecho `completa`. Qualquer outro
+/// desfecho, também um que o app não conhece, deixa a tarefa com a pessoa: o servidor não trava
+/// essa, e o app não esconde dela os botões.
+pub fn espera_na_revisao(tarefa: &Tarefa) -> Option<EsperaNaRevisao> {
+    if tarefa.coluna != ColunaDaTarefa::Revisao || tarefa.arquivada_em.is_some() {
+        return None;
+    }
+    Some(if tarefa.desfecho.as_deref() == Some(DESFECHO_COMPLETA) { EsperaNaRevisao::OJuiz } else { EsperaNaRevisao::APessoa })
 }
 
 /// O que a linha de um ambiente diz dele na lateral.
@@ -284,15 +322,18 @@ impl Quadro {
             self.tirar_tarefa(&tarefa.id);
             return EfeitoNoQuadro::Mudou;
         }
-        let guardada = self.tarefas.obter(&tarefa.id).map(|guardada| (guardada.coluna, guardada.tentativas));
+        let guardada = self.tarefas.obter(&tarefa.id).map(|guardada| (guardada.coluna, guardada.tentativas, guardada.desfecho.clone()));
         // R1: a cópia com menos tentativas é de antes da que o app tem.
-        if guardada.is_some_and(|(_, tentativas)| tarefa.tentativas < tentativas) {
+        if guardada.as_ref().is_some_and(|(_, tentativas, _)| tarefa.tentativas < *tentativas) {
             return EfeitoNoQuadro::Nada;
         }
         self.tarefas.guardar(tarefa.clone());
         self.ao_guardar(&tarefa.id, tarefa.coluna);
         match guardada {
-            Some((coluna, _)) if coluna != tarefa.coluna => EfeitoNoQuadro::TarefaMudouDeColuna(tarefa.id.clone()),
+            Some((coluna, _, _)) if coluna != tarefa.coluna => EfeitoNoQuadro::TarefaAndou(tarefa.id.clone()),
+            // A revisão que para na pessoa grava uma passagem de Revisão para Revisão, com a nota:
+            // a coluna é a mesma, e o que muda na tarefa é o desfecho.
+            Some((ColunaDaTarefa::Revisao, _, desfecho)) if desfecho != tarefa.desfecho => EfeitoNoQuadro::TarefaAndou(tarefa.id.clone()),
             _ => EfeitoNoQuadro::Mudou,
         }
     }
@@ -411,8 +452,8 @@ impl Quadro {
 
     // --- O que a tela mostra ----------------------------------------------------------------
 
-    /// As colunas do ambiente, na ordem da tela. A Revisão só aparece com tarefa nela: nada no
-    /// servidor de hoje põe tarefa ali, e quando puser ela não fica invisível.
+    /// As colunas do ambiente, na ordem da tela. A Revisão só aparece com tarefa nela: só a tarefa
+    /// de um template que pede revisão passa por lá.
     pub fn colunas_na_tela(&self, ambiente_id: &str) -> Vec<ColunaDaTarefa> {
         let tem_revisao =
             self.tarefas.itens().iter().any(|tarefa| tarefa.ambiente_id == ambiente_id && tarefa.coluna == ColunaDaTarefa::Revisao);
@@ -447,8 +488,9 @@ impl Quadro {
         da_coluna
     }
 
-    /// O que a pessoa pode fazer com a tarefa, pela coluna dela. A primeira ação é a do botão do
-    /// cartão; todas aparecem na tarefa aberta. A tarefa em Revisão e a arquivada não têm nenhuma.
+    /// O que a pessoa pode fazer com a tarefa, pela coluna dela; todas as ações aparecem na tarefa
+    /// aberta. A arquivada não tem nenhuma. Em Revisão, só a que espera a pessoa tem ações: a que
+    /// espera o juiz o servidor não deixa mover, editar nem arquivar.
     pub fn acoes(&self, tarefa: &Tarefa) -> Vec<Acao> {
         if tarefa.arquivada_em.is_some() {
             return Vec::new();
@@ -457,10 +499,23 @@ impl Quadro {
             ColunaDaTarefa::Backlog => vec![Acao::PorNaFila, Acao::Editar, Acao::Arquivar],
             ColunaDaTarefa::Pronta => vec![Acao::TirarDaFila, Acao::Editar],
             ColunaDaTarefa::Rodando => vec![Acao::Parar],
+            ColunaDaTarefa::Revisao if espera_na_revisao(tarefa) == Some(EsperaNaRevisao::APessoa) => {
+                vec![Acao::AprovarEntrega, Acao::RodarDeNovo, Acao::VoltarAoBacklog, Acao::Arquivar]
+            }
             ColunaDaTarefa::Revisao => Vec::new(),
             ColunaDaTarefa::Falhou => vec![Acao::MandarDeNovo, Acao::VoltarAoBacklog, Acao::Editar, Acao::Arquivar],
             ColunaDaTarefa::Concluida => vec![Acao::Arquivar],
         }
+    }
+
+    /// A ação do botão do cartão: a primeira da lista da coluna. O cartão em Revisão não tem
+    /// botão: aprovar a entrega é decisão que se toma com a entrega e a nota da revisão à vista,
+    /// na tarefa aberta, e as outras saídas da Revisão ficam ao lado dela.
+    pub fn acao_do_cartao(&self, tarefa: &Tarefa) -> Option<Acao> {
+        if tarefa.coluna == ColunaDaTarefa::Revisao {
+            return None;
+        }
+        self.acoes(tarefa).first().copied()
     }
 
     /// O que a linha do ambiente diz na lateral.
@@ -491,7 +546,13 @@ impl Quadro {
             ColunaDaTarefa::Rodando if aprovacoes.tarefa_tem_pendente(&tarefa.id) => Some(Selo::EsperaAprovacao),
             ColunaDaTarefa::Rodando => Some(Selo::Rodando),
             ColunaDaTarefa::Falhou => tarefa.desfecho.clone().map(Selo::Desfecho),
-            ColunaDaTarefa::Backlog | ColunaDaTarefa::Pronta | ColunaDaTarefa::Revisao | ColunaDaTarefa::Concluida => None,
+            ColunaDaTarefa::Revisao => match espera_na_revisao(tarefa) {
+                Some(EsperaNaRevisao::OJuiz) => Some(Selo::JuizRevisando),
+                Some(EsperaNaRevisao::APessoa) => Some(Selo::EsperaVoce),
+                // A arquivada não espera ninguém: a lista dela diz como a revisão acabou.
+                None => tarefa.desfecho.clone().map(Selo::Desfecho),
+            },
+            ColunaDaTarefa::Backlog | ColunaDaTarefa::Pronta | ColunaDaTarefa::Concluida => None,
         };
         Cartao {
             titulo: tarefa.titulo.clone(),
@@ -513,7 +574,12 @@ pub enum Selo {
     /// A tarefa roda e parou num pedido de aprovação: é a pessoa que ela espera.
     EsperaAprovacao,
     Rodando,
-    /// Como a última tentativa acabou, no valor do contrato. Só a tarefa em Falhou o mostra.
+    /// A tarefa está em Revisão e o juiz ainda não decidiu.
+    JuizRevisando,
+    /// A revisão parou na pessoa: a tarefa fica em Revisão até ela decidir.
+    EsperaVoce,
+    /// Como a última tentativa acabou, no valor do contrato. Mostram-no a tarefa em Falhou e a
+    /// arquivada que saiu de Revisão.
     Desfecho(String),
 }
 
@@ -522,6 +588,8 @@ impl Selo {
         match self {
             Self::EsperaAprovacao => "espera aprovação",
             Self::Rodando => "rodando…",
+            Self::JuizRevisando => "juiz revisando…",
+            Self::EsperaVoce => "espera você",
             Self::Desfecho(desfecho) => rotulo_do_desfecho_da_tarefa(desfecho),
         }
     }
@@ -576,6 +644,8 @@ pub fn rotulo_do_desfecho_da_tarefa(desfecho: &str) -> &str {
         "parada" => "parada",
         "aprovacao_expirada" => "aprovação vencida",
         "interrompida" => "interrompida",
+        "revisao_sem_decisao" => "o juiz não decidiu",
+        "revisao_sem_acordo" => "o juiz reprovou de novo",
         outro => outro,
     }
 }
@@ -593,28 +663,109 @@ pub fn rotulo_da_causa(causa: &str) -> &str {
         "aprovacao_expirada" => "o pedido de aprovação venceu",
         "servidor_encerrando" => "o servidor foi encerrado",
         "partida" => "o servidor reiniciou no meio",
+        "revisao_aprovada" => "o juiz aprovou",
+        "revisao_reprovada" => "o juiz reprovou",
+        "revisao_sem_acordo" => "o juiz reprovou de novo",
+        "revisao_sem_decisao" => "o juiz não decidiu",
         outra => outra,
     }
 }
 
-/// Uma linha do histórico da tarefa aberta: para que coluna ela foi e por quê.
-pub fn linha_da_passagem(passagem: &PassagemDaTarefa) -> String {
-    format!("{} · {}", rotulo_da_coluna(passagem.para), rotulo_da_causa(&passagem.causa))
+/// A causa da passagem que a pessoa faz ao mover a tarefa.
+const CAUSA_PESSOA: &str = "pessoa";
+
+/// As causas das passagens em que a nota é uma frase do próprio servidor, e não o que o juiz
+/// escreveu: a revisão sem decisão e a que uma queda do servidor interrompeu.
+const CAUSAS_COM_NOTA_DO_SERVIDOR: [&str; 2] = ["revisao_sem_decisao", "partida"];
+
+/// O que a revisão deixou escrito numa passagem. É texto de um modelo, ou uma frase do servidor: a
+/// tela o mostra inteiro e como texto puro, com o rótulo que diz de quem é, e nunca o interpreta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotaDaPassagem {
+    pub rotulo: &'static str,
+    pub texto: String,
 }
 
-/// O que a tarefa aberta diz dela numa linha, depois do bot e do template: a prioridade, quantas
-/// vezes já rodou e, parada em Falhou ou em Concluída, como a última tentativa acabou.
+/// O rótulo da nota que o revisor escreveu.
+pub const COMENTARIO_DO_REVISOR: &str = "Comentário do revisor";
+
+/// O rótulo da nota que é uma frase do servidor.
+pub const NOTA_DA_REVISAO: &str = "Nota da revisão";
+
+/// Uma linha do histórico da tarefa aberta, com a nota da revisão quando a passagem tem uma.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinhaDaPassagem {
+    pub linha: String,
+    pub nota: Option<NotaDaPassagem>,
+}
+
+/// A nota de uma passagem, com o rótulo dela. Fora das duas causas em que a frase é do servidor,
+/// a nota é tratada como texto de um revisor, também numa causa que o app não conhece.
+fn nota_da_passagem(passagem: &PassagemDaTarefa) -> Option<NotaDaPassagem> {
+    let texto = passagem.nota.clone()?;
+    let rotulo = if CAUSAS_COM_NOTA_DO_SERVIDOR.contains(&passagem.causa.as_str()) { NOTA_DA_REVISAO } else { COMENTARIO_DO_REVISOR };
+    Some(NotaDaPassagem { rotulo, texto })
+}
+
+/// Uma linha do histórico da tarefa aberta: para que coluna ela foi e por quê. A passagem que não
+/// troca de coluna é um acontecimento da revisão, e a linha diz que a tarefa segue onde estava. A
+/// pessoa que tira a tarefa de Revisão para Concluída aprovou a entrega.
+pub fn linha_da_passagem(passagem: &PassagemDaTarefa) -> LinhaDaPassagem {
+    let coluna = rotulo_da_coluna(passagem.para);
+    let aprovada_pela_pessoa =
+        passagem.de == Some(ColunaDaTarefa::Revisao) && passagem.para == ColunaDaTarefa::Concluida && passagem.causa == CAUSA_PESSOA;
+    let linha = if passagem.de == Some(passagem.para) {
+        format!("Segue em {coluna} · {}", rotulo_da_causa(&passagem.causa))
+    } else if aprovada_pela_pessoa {
+        format!("{coluna} · aprovada pela pessoa")
+    } else {
+        format!("{coluna} · {}", rotulo_da_causa(&passagem.causa))
+    };
+    LinhaDaPassagem { linha, nota: nota_da_passagem(passagem) }
+}
+
+/// A frase da tarefa aberta que espera o juiz.
+pub const JUIZ_REVISANDO: &str = "O juiz está revisando a entrega. Até ele decidir, a tarefa não pode ser movida, editada nem arquivada.";
+
+/// O que a tarefa aberta diz da revisão, acima dos botões.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevisaoNaTela {
+    /// O juiz ainda não decidiu: a tela diz `JUIZ_REVISANDO` e não mostra botão.
+    JuizRevisando,
+    /// A revisão parou na pessoa: por quê, e o que a última passagem da revisão deixou escrito.
+    EsperaVoce { motivo: String, nota: Option<NotaDaPassagem> },
+}
+
+/// O que a tarefa aberta diz da revisão; `None` para a que não está em Revisão, e para a arquivada.
+/// A nota é a da última passagem do histórico, se ela é da revisão: com o histórico ainda a caminho
+/// ou em falta, a tela diz só o motivo.
+pub fn revisao_na_tela(tarefa: &Tarefa, passagens: &[PassagemDaTarefa]) -> Option<RevisaoNaTela> {
+    match espera_na_revisao(tarefa)? {
+        EsperaNaRevisao::OJuiz => Some(RevisaoNaTela::JuizRevisando),
+        EsperaNaRevisao::APessoa => {
+            let motivo = match tarefa.desfecho.as_deref() {
+                Some(desfecho) => format!("Espera você: {}.", rotulo_do_desfecho_da_tarefa(desfecho)),
+                None => "Espera você.".to_owned(),
+            };
+            let da_revisao =
+                passagens.last().filter(|passagem| passagem.tarefa_id == tarefa.id && passagem.para == ColunaDaTarefa::Revisao);
+            Some(RevisaoNaTela::EsperaVoce { motivo, nota: da_revisao.and_then(nota_da_passagem) })
+        }
+    }
+}
+
+/// O que a tarefa aberta diz dela numa linha, depois do bot e do template: a prioridade, que ainda
+/// não rodou e, parada em Falhou ou em Concluída, como a última tentativa acabou. Quantas vezes
+/// ela rodou está na conta, na linha de baixo (`gasto::conta_da_tarefa`).
 pub fn dados_da_tarefa(tarefa: &Tarefa) -> Vec<String> {
     let mut dados = vec![format!("Prioridade {}", rotulo_da_prioridade(tarefa.prioridade))];
-    dados.push(match tarefa.tentativas {
-        0 => "ainda não rodou".to_owned(),
-        1 => "1 tentativa".to_owned(),
-        tentativas => format!("{tentativas} tentativas"),
-    });
+    if tarefa.tentativas == 0 {
+        dados.push("ainda não rodou".to_owned());
+    }
     if matches!(tarefa.coluna, ColunaDaTarefa::Falhou | ColunaDaTarefa::Concluida)
         && let Some(desfecho) = &tarefa.desfecho
     {
-        dados.push(format!("a última: {}", rotulo_do_desfecho_da_tarefa(desfecho)));
+        dados.push(format!("a última tentativa: {}", rotulo_do_desfecho_da_tarefa(desfecho)));
     }
     dados
 }
@@ -650,6 +801,7 @@ pub fn mensagem_da_recusa(erro: &ErroApi) -> String {
     };
     match codigo.as_str() {
         "tarefa_rodando" => "A tarefa está rodando. Pare a tarefa ou espere o fim dela.".to_owned(),
+        "tarefa_em_revisao" => "O juiz está revisando a entrega desta tarefa. Espere a decisão dele.".to_owned(),
         "tarefa_ja_rodou" => "O bot de uma tarefa que já rodou não muda.".to_owned(),
         "movimento_invalido" => "A tarefa já saiu dessa coluna.".to_owned(),
         "limite_de_tarefas" => format!(
@@ -701,7 +853,14 @@ mod testes {
     }
 
     fn template(n: u64, nome: &str) -> Template {
-        Template { id: format!("tpl{n:013}"), nome: nome.into(), instrucoes: String::new(), criado_em: n, atualizado_em: n }
+        Template {
+            id: format!("tpl{n:013}"),
+            nome: nome.into(),
+            instrucoes: String::new(),
+            revisao: "nenhuma".into(),
+            criado_em: n,
+            atualizado_em: n,
+        }
     }
 
     fn id_da_tarefa(n: u64) -> String {
@@ -721,6 +880,7 @@ mod testes {
             coluna,
             desfecho: None,
             tentativas: 0,
+            gasto: crate::contrato::GastoDaTarefa::default(),
             pronta_em: None,
             arquivada_em: None,
             criada_em: n,
@@ -779,7 +939,7 @@ mod testes {
         assert_eq!(quadro.aplicar_evento(&salva(editada.clone())), EfeitoNoQuadro::Mudou);
         assert_eq!(quadro.tarefa(&id_da_tarefa(1)), Some(&editada));
         // Outra coluna.
-        assert_eq!(quadro.aplicar_evento(&salva(tarefa(1, Pronta))), EfeitoNoQuadro::TarefaMudouDeColuna(id_da_tarefa(1)));
+        assert_eq!(quadro.aplicar_evento(&salva(tarefa(1, Pronta))), EfeitoNoQuadro::TarefaAndou(id_da_tarefa(1)));
         assert_eq!(coluna_de(&quadro, 1), Some(Pronta));
         assert_eq!(coluna_de(&quadro, 2), Some(Backlog));
     }
@@ -798,7 +958,7 @@ mod testes {
         assert_eq!(quadro.aplicar_evento(&salva(rodando)), EfeitoNoQuadro::Mudou);
         // O fim da tentativa.
         let concluida = na_tentativa(1, tarefa(1, Concluida));
-        assert_eq!(quadro.aplicar_evento(&salva(concluida)), EfeitoNoQuadro::TarefaMudouDeColuna(id_da_tarefa(1)));
+        assert_eq!(quadro.aplicar_evento(&salva(concluida)), EfeitoNoQuadro::TarefaAndou(id_da_tarefa(1)));
         assert_eq!(coluna_de(&quadro, 1), Some(Concluida));
     }
 
@@ -806,12 +966,76 @@ mod testes {
     fn r1_com_tentativas_iguais_ou_maiores_vale_a_ordem_do_fluxo() {
         let mut quadro = com(vec![na_tentativa(1, tarefa(1, Falhou))]);
         // "Mandar de novo": Pronta ainda com uma tentativa, depois Rodando com duas.
-        assert_eq!(quadro.aplicar_evento(&salva(na_tentativa(1, tarefa(1, Pronta)))), EfeitoNoQuadro::TarefaMudouDeColuna(id_da_tarefa(1)));
-        assert_eq!(
-            quadro.aplicar_evento(&salva(na_tentativa(2, tarefa(1, Rodando)))),
-            EfeitoNoQuadro::TarefaMudouDeColuna(id_da_tarefa(1))
-        );
+        assert_eq!(quadro.aplicar_evento(&salva(na_tentativa(1, tarefa(1, Pronta)))), EfeitoNoQuadro::TarefaAndou(id_da_tarefa(1)));
+        assert_eq!(quadro.aplicar_evento(&salva(na_tentativa(2, tarefa(1, Rodando)))), EfeitoNoQuadro::TarefaAndou(id_da_tarefa(1)));
         assert_eq!(quadro.tarefa(&id_da_tarefa(1)).map(|tarefa| (tarefa.coluna, tarefa.tentativas)), Some((Rodando, 2)));
+    }
+
+    /// A tarefa `n` em Revisão, na tentativa e com o desfecho dados.
+    fn em_revisao(n: u64, tentativas: u64, desfecho: &str) -> Tarefa {
+        com_desfecho(desfecho, na_tentativa(tentativas, tarefa(n, Revisao)))
+    }
+
+    fn com_desfecho(desfecho: &str, tarefa: Tarefa) -> Tarefa {
+        Tarefa { desfecho: Some(desfecho.into()), ..tarefa }
+    }
+
+    #[test]
+    fn r1_a_revisao_que_reprova_e_a_que_para_na_pessoa_passam_inteiras_pelo_fluxo() {
+        let andou = || EfeitoNoQuadro::TarefaAndou(id_da_tarefa(1));
+        let estado = |quadro: &Quadro| {
+            quadro.tarefa(&id_da_tarefa(1)).map(|tarefa| (tarefa.coluna, tarefa.tentativas, tarefa.desfecho.clone().unwrap_or_default()))
+        };
+        // A primeira tentativa terminou e a tarefa espera o juiz.
+        let mut quadro = com(vec![na_tentativa(1, tarefa(1, Rodando))]);
+        assert_eq!(quadro.aplicar_evento(&salva(em_revisao(1, 1, "completa"))), andou());
+        // Reprovada: volta à fila com a mesma tentativa, e roda de novo com uma a mais.
+        assert_eq!(quadro.aplicar_evento(&salva(com_desfecho("completa", na_tentativa(1, tarefa(1, Pronta))))), andou());
+        assert_eq!(estado(&quadro), Some((Pronta, 1, "completa".to_owned())));
+        assert_eq!(quadro.aplicar_evento(&salva(na_tentativa(2, tarefa(1, Rodando)))), andou());
+        assert_eq!(quadro.aplicar_evento(&salva(em_revisao(1, 2, "completa"))), andou());
+        // Reprovada de novo: fica em Revisão, com a mesma tentativa, e só o desfecho muda. O evento
+        // vale, e é uma passagem: a que leva a nota.
+        assert_eq!(quadro.aplicar_evento(&salva(em_revisao(1, 2, "revisao_sem_acordo"))), andou());
+        assert_eq!(estado(&quadro), Some((Revisao, 2, "revisao_sem_acordo".to_owned())));
+        // A mesma tarefa de novo, sem nada de diferente na coluna nem no desfecho, não é passagem.
+        let editada = Tarefa { titulo: "editada".into(), ..em_revisao(1, 2, "revisao_sem_acordo") };
+        assert_eq!(quadro.aplicar_evento(&salva(editada)), EfeitoNoQuadro::Mudou);
+        // A pessoa aprova: Concluída, com o desfecho de volta a `completa`.
+        assert_eq!(quadro.aplicar_evento(&salva(com_desfecho("completa", na_tentativa(2, tarefa(1, Concluida))))), andou());
+        assert_eq!(estado(&quadro), Some((Concluida, 2, "completa".to_owned())));
+    }
+
+    #[test]
+    fn r1_a_revisao_sem_decisao_troca_o_desfecho_na_primeira_tentativa() {
+        let mut quadro = com(vec![em_revisao(1, 1, "completa")]);
+        let sem_decisao = em_revisao(1, 1, "revisao_sem_decisao");
+        assert_eq!(quadro.aplicar_evento(&salva(sem_decisao.clone())), EfeitoNoQuadro::TarefaAndou(id_da_tarefa(1)));
+        assert_eq!(quadro.tarefa(&id_da_tarefa(1)), Some(&sem_decisao));
+        // Fora da Revisão, o desfecho que muda na mesma coluna não é passagem.
+        let mut quadro = com(vec![com_desfecho("falhou", na_tentativa(1, tarefa(2, Falhou)))]);
+        let outro = com_desfecho("parada", na_tentativa(1, tarefa(2, Falhou)));
+        assert_eq!(quadro.aplicar_evento(&salva(outro)), EfeitoNoQuadro::Mudou);
+    }
+
+    #[test]
+    fn r1_e_r2_a_pessoa_manda_rodar_de_novo_e_a_resposta_chega_ja_rodando() {
+        // A resposta de mover para Pronta é lida depois de a fila andar: chega em Rodando, na
+        // terceira tentativa, antes do evento da passagem por Pronta.
+        let mut quadro = com(vec![em_revisao(1, 2, "revisao_sem_acordo")]);
+        let revisao = quadro.revisao_da_tarefa(&id_da_tarefa(1));
+        assert!(quadro.aplicar_resposta_da_tarefa(na_tentativa(3, tarefa(1, Rodando)), revisao));
+        let antes = quadro.clone();
+        let por_pronta = com_desfecho("revisao_sem_acordo", na_tentativa(2, tarefa(1, Pronta)));
+        assert_eq!(quadro.aplicar_evento(&salva(por_pronta)), EfeitoNoQuadro::Nada);
+        assert_eq!(quadro, antes);
+        // A terceira entrega volta à Revisão para o juiz, e o evento vale.
+        assert_eq!(quadro.aplicar_evento(&salva(em_revisao(1, 3, "completa"))), EfeitoNoQuadro::TarefaAndou(id_da_tarefa(1)));
+        // O juiz decidiu enquanto a resposta de um pedido da pessoa vinha: a resposta é descartada.
+        let revisao = quadro.revisao_da_tarefa(&id_da_tarefa(1));
+        assert_eq!(quadro.aplicar_evento(&salva(em_revisao(1, 3, "revisao_sem_decisao"))), EfeitoNoQuadro::TarefaAndou(id_da_tarefa(1)));
+        assert!(!quadro.aplicar_resposta_da_tarefa(em_revisao(1, 3, "completa"), revisao));
+        assert_eq!(quadro.tarefa(&id_da_tarefa(1)), Some(&em_revisao(1, 3, "revisao_sem_decisao")));
     }
 
     #[test]
@@ -1294,21 +1518,57 @@ mod testes {
         assert_eq!(acoes(Rodando), [Parar]);
         assert_eq!(acoes(Falhou), [MandarDeNovo, VoltarAoBacklog, Editar, Arquivar]);
         assert_eq!(acoes(Concluida), [Arquivar]);
-        assert!(acoes(Revisao).is_empty());
+        // O botão do cartão é a primeira ação da coluna.
+        for coluna in [Backlog, Pronta, Rodando, Falhou, Concluida] {
+            assert_eq!(quadro.acao_do_cartao(&tarefa(1, coluna)), acoes(coluna).first().copied(), "{coluna:?}");
+        }
         // A arquivada não tem ação, venha de onde vier.
-        for coluna in [Backlog, Falhou, Concluida] {
-            assert!(quadro.acoes(&arquivada(tarefa(1, coluna))).is_empty(), "{coluna:?}");
+        for coluna in [Backlog, Falhou, Revisao, Concluida] {
+            let arquivada = arquivada(com_desfecho("revisao_sem_decisao", tarefa(1, coluna)));
+            assert!(quadro.acoes(&arquivada).is_empty(), "{coluna:?}");
+            assert_eq!(quadro.acao_do_cartao(&arquivada), None, "{coluna:?}");
         }
     }
 
     #[test]
+    fn em_revisao_so_a_tarefa_que_espera_a_pessoa_tem_acoes_e_o_cartao_nunca_tem_botao() {
+        use Acao::{AprovarEntrega, Arquivar, RodarDeNovo, VoltarAoBacklog};
+        let quadro = Quadro::default();
+        // Esperando o juiz: nada. É a regra de `esperaOJuiz`, no servidor.
+        let do_juiz = em_revisao(1, 1, "completa");
+        assert_eq!(espera_na_revisao(&do_juiz), Some(EsperaNaRevisao::OJuiz));
+        assert!(quadro.acoes(&do_juiz).is_empty());
+        assert_eq!(quadro.acao_do_cartao(&do_juiz), None);
+        // Esperando a pessoa, pelos dois desfechos do servidor, por um que o app não conhece e até
+        // sem desfecho: o servidor só trava a que espera o juiz.
+        let da_pessoa = [
+            em_revisao(1, 1, "revisao_sem_decisao"),
+            em_revisao(1, 2, "revisao_sem_acordo"),
+            em_revisao(1, 1, "do_futuro"),
+            tarefa(1, Revisao),
+        ];
+        for tarefa in &da_pessoa {
+            assert_eq!(espera_na_revisao(tarefa), Some(EsperaNaRevisao::APessoa), "{:?}", tarefa.desfecho);
+            assert_eq!(quadro.acoes(tarefa), [AprovarEntrega, RodarDeNovo, VoltarAoBacklog, Arquivar], "{:?}", tarefa.desfecho);
+            // Aprovar a entrega nunca é botão de cartão, e nenhuma outra saída da Revisão toma o lugar.
+            assert_eq!(quadro.acao_do_cartao(tarefa), None, "{:?}", tarefa.desfecho);
+        }
+        // Fora da Revisão, e arquivada, a tarefa não espera ninguém.
+        assert_eq!(espera_na_revisao(&com_desfecho("completa", tarefa(1, Concluida))), None);
+        assert_eq!(espera_na_revisao(&arquivada(em_revisao(1, 1, "revisao_sem_decisao"))), None);
+        assert_eq!(espera_na_revisao(&arquivada(em_revisao(1, 1, "completa"))), None);
+    }
+
+    #[test]
     fn cada_acao_tem_o_rotulo_do_botao_e_o_movimento_que_o_servidor_aceita() {
-        use Acao::{Arquivar, Editar, MandarDeNovo, Parar, PorNaFila, TirarDaFila, VoltarAoBacklog};
+        use Acao::{AprovarEntrega, Arquivar, Editar, MandarDeNovo, Parar, PorNaFila, RodarDeNovo, TirarDaFila, VoltarAoBacklog};
         let esperado = [
             (PorNaFila, "Pôr na fila", Some(MovimentoDaTarefaPara::Pronta)),
             (TirarDaFila, "Tirar da fila", Some(MovimentoDaTarefaPara::Backlog)),
             (Parar, "Parar", None),
             (MandarDeNovo, "Mandar de novo", Some(MovimentoDaTarefaPara::Pronta)),
+            (AprovarEntrega, "Aprovar entrega", Some(MovimentoDaTarefaPara::Concluida)),
+            (RodarDeNovo, "Rodar de novo", Some(MovimentoDaTarefaPara::Pronta)),
             (VoltarAoBacklog, "Voltar ao Backlog", Some(MovimentoDaTarefaPara::Backlog)),
             (Editar, "Editar", None),
             (Arquivar, "Arquivar", None),
@@ -1316,15 +1576,26 @@ mod testes {
         for (acao, rotulo, movimento) in esperado {
             assert_eq!((acao.rotulo(), acao.movimento()), (rotulo, movimento), "{acao:?}");
         }
-        // Os movimentos da pessoa no servidor: Backlog para Pronta, Pronta para Backlog, e de Falhou
-        // para as duas. Nenhuma coluna oferece um movimento para onde a tarefa já está.
+        // Os movimentos da pessoa no servidor: Backlog para Pronta, Pronta para Backlog, de Falhou
+        // para as duas e, da Revisão que parou nela, para Concluída, Pronta e Backlog. Nenhuma coluna
+        // oferece um movimento para onde a tarefa já está.
         let quadro = Quadro::default();
-        let movimentos = |coluna| quadro.acoes(&tarefa(1, coluna)).into_iter().filter_map(Acao::movimento).collect::<Vec<_>>();
+        let movimentos_de = |tarefa: &Tarefa| quadro.acoes(tarefa).into_iter().filter_map(Acao::movimento).collect::<Vec<_>>();
+        let movimentos = |coluna| movimentos_de(&tarefa(1, coluna));
         assert_eq!(movimentos(Backlog), [MovimentoDaTarefaPara::Pronta]);
         assert_eq!(movimentos(Pronta), [MovimentoDaTarefaPara::Backlog]);
         assert_eq!(movimentos(Falhou), [MovimentoDaTarefaPara::Pronta, MovimentoDaTarefaPara::Backlog]);
-        for coluna in [Rodando, Revisao, Concluida] {
+        assert_eq!(
+            movimentos_de(&em_revisao(1, 1, "revisao_sem_decisao")),
+            [MovimentoDaTarefaPara::Concluida, MovimentoDaTarefaPara::Pronta, MovimentoDaTarefaPara::Backlog]
+        );
+        assert!(movimentos_de(&em_revisao(1, 1, "completa")).is_empty());
+        for coluna in [Rodando, Concluida] {
             assert!(movimentos(coluna).is_empty(), "{coluna:?}");
+        }
+        // Só a Revisão oferece Concluída: em nenhuma outra coluna a pessoa conclui uma tarefa.
+        for coluna in [Backlog, Pronta, Rodando, Falhou, Concluida] {
+            assert!(!movimentos(coluna).contains(&MovimentoDaTarefaPara::Concluida), "{coluna:?}");
         }
     }
 
@@ -1431,20 +1702,37 @@ mod testes {
         assert_eq!(selo(&tarefa(2, Rodando), &aprovacoes), Some(Selo::EsperaAprovacao));
 
         // Só a tarefa em Falhou mostra o desfecho, e a que não tem desfecho não mostra nada.
-        let com_desfecho = |coluna, desfecho: &str| Tarefa { desfecho: Some(desfecho.into()), ..tarefa(3, coluna) };
-        assert_eq!(selo(&com_desfecho(Falhou, "parada"), &aprovacoes), Some(Selo::Desfecho("parada".into())));
+        let em = |coluna, desfecho: &str| com_desfecho(desfecho, tarefa(3, coluna));
+        assert_eq!(selo(&em(Falhou, "parada"), &aprovacoes), Some(Selo::Desfecho("parada".into())));
         assert_eq!(selo(&tarefa(3, Falhou), &aprovacoes), None);
-        for coluna in [Backlog, Pronta, Revisao, Concluida] {
-            assert_eq!(selo(&com_desfecho(coluna, "completa"), &aprovacoes), None, "{coluna:?}");
+        for coluna in [Backlog, Pronta, Concluida] {
+            assert_eq!(selo(&em(coluna, "completa"), &aprovacoes), None, "{coluna:?}");
         }
         // Nas outras colunas, nem o pedido pendente põe selo: a tarefa não está rodando.
         assert_eq!(selo(&tarefa(2, Pronta), &aprovacoes), None);
     }
 
     #[test]
+    fn em_revisao_o_selo_diz_quem_a_tarefa_espera() {
+        let quadro = com(Vec::new());
+        let aprovacoes = Aprovacoes::default();
+        let selo = |tarefa: &Tarefa| quadro.cartao(tarefa, Some("Scout"), &aprovacoes).selo;
+        assert_eq!(selo(&em_revisao(1, 1, "completa")), Some(Selo::JuizRevisando));
+        for desfecho in ["revisao_sem_decisao", "revisao_sem_acordo", "do_futuro"] {
+            assert_eq!(selo(&em_revisao(1, 1, desfecho)), Some(Selo::EsperaVoce), "{desfecho}");
+        }
+        assert_eq!(selo(&tarefa(1, Revisao)), Some(Selo::EsperaVoce));
+        // A arquivada não espera ninguém: a lista das arquivadas diz como a revisão acabou.
+        assert_eq!(selo(&arquivada(em_revisao(1, 2, "revisao_sem_acordo"))), Some(Selo::Desfecho("revisao_sem_acordo".into())));
+        assert_eq!(Selo::Desfecho("revisao_sem_acordo".into()).rotulo(), "o juiz reprovou de novo");
+    }
+
+    #[test]
     fn o_selo_tem_o_texto_do_cartao_e_o_desfecho_desconhecido_sai_como_veio() {
         assert_eq!(Selo::EsperaAprovacao.rotulo(), "espera aprovação");
         assert_eq!(Selo::Rodando.rotulo(), "rodando…");
+        assert_eq!(Selo::JuizRevisando.rotulo(), "juiz revisando…");
+        assert_eq!(Selo::EsperaVoce.rotulo(), "espera você");
         let desfechos =
             ["parada", "falhou", "aprovacao_expirada", "interrompida", "do_futuro"].map(|desfecho| Selo::Desfecho(desfecho.into()));
         let rotulos: Vec<&str> = desfechos.iter().map(Selo::rotulo).collect();
@@ -1485,6 +1773,8 @@ mod testes {
             ("parada", "parada"),
             ("aprovacao_expirada", "aprovação vencida"),
             ("interrompida", "interrompida"),
+            ("revisao_sem_decisao", "o juiz não decidiu"),
+            ("revisao_sem_acordo", "o juiz reprovou de novo"),
             ("desfecho_do_futuro", "desfecho_do_futuro"),
         ];
         for (desfecho, rotulo) in esperado {
@@ -1505,6 +1795,10 @@ mod testes {
             ("aprovacao_expirada", "o pedido de aprovação venceu"),
             ("servidor_encerrando", "o servidor foi encerrado"),
             ("partida", "o servidor reiniciou no meio"),
+            ("revisao_aprovada", "o juiz aprovou"),
+            ("revisao_reprovada", "o juiz reprovou"),
+            ("revisao_sem_acordo", "o juiz reprovou de novo"),
+            ("revisao_sem_decisao", "o juiz não decidiu"),
             ("causa_do_futuro", "causa_do_futuro"),
         ];
         for (causa, rotulo) in esperado {
@@ -1522,6 +1816,7 @@ mod testes {
     fn cada_recusa_do_servidor_que_a_pessoa_resolve_tem_frase_propria() {
         let esperado = [
             (recusa(409, "tarefa_rodando"), "A tarefa está rodando. Pare a tarefa ou espere o fim dela."),
+            (recusa(409, "tarefa_em_revisao"), "O juiz está revisando a entrega desta tarefa. Espere a decisão dele."),
             (recusa(409, "tarefa_ja_rodou"), "O bot de uma tarefa que já rodou não muda."),
             (recusa(409, "movimento_invalido"), "A tarefa já saiu dessa coluna."),
             (
@@ -1579,6 +1874,7 @@ mod testes {
             para,
             causa: causa.into(),
             mensagem_id: None,
+            nota: None,
             criada_em: seq,
         }
     }
@@ -1592,24 +1888,155 @@ mod testes {
             (passagem(4, Falhou, "turno_parado"), "Falhou · parada pela pessoa"),
             (passagem(5, Concluida, "turno_completo"), "Concluída · o bot terminou"),
             (passagem(6, Revisao, "causa_do_futuro"), "Revisão · causa_do_futuro"),
+            (passagem(7, Revisao, "turno_completo"), "Revisão · o bot terminou"),
         ];
         for (passagem, linha) in linhas {
-            assert_eq!(linha_da_passagem(&passagem), linha);
+            assert_eq!(linha_da_passagem(&passagem), LinhaDaPassagem { linha: linha.to_owned(), nota: None });
+        }
+    }
+
+    /// Uma passagem da revisão: de onde, para onde, a causa e a nota.
+    fn da_revisao(seq: u64, de: ColunaDaTarefa, para: ColunaDaTarefa, causa: &str, nota: Option<&str>) -> PassagemDaTarefa {
+        PassagemDaTarefa { de: Some(de), nota: nota.map(str::to_owned), ..passagem(seq, para, causa) }
+    }
+
+    #[test]
+    fn a_linha_da_revisao_diz_o_que_o_juiz_decidiu_e_leva_a_nota_com_o_rotulo_de_quem_a_escreveu() {
+        let do_revisor = |texto: &str| Some(NotaDaPassagem { rotulo: "Comentário do revisor", texto: texto.to_owned() });
+        let do_servidor = |texto: &str| Some(NotaDaPassagem { rotulo: "Nota da revisão", texto: texto.to_owned() });
+        let linhas = [
+            (
+                da_revisao(1, Revisao, Concluida, "revisao_aprovada", Some("Está tudo certo.")),
+                "Concluída · o juiz aprovou",
+                do_revisor("Está tudo certo."),
+            ),
+            (
+                da_revisao(2, Revisao, Pronta, "revisao_reprovada", Some("Falta o rodapé.")),
+                "Pronta · o juiz reprovou",
+                do_revisor("Falta o rodapé."),
+            ),
+            // A passagem que não troca de coluna é um acontecimento da revisão, não "Revisão → Revisão".
+            (
+                da_revisao(3, Revisao, Revisao, "revisao_sem_acordo", Some("Ainda falta o rodapé.")),
+                "Segue em Revisão · o juiz reprovou de novo",
+                do_revisor("Ainda falta o rodapé."),
+            ),
+            (
+                da_revisao(4, Revisao, Revisao, "revisao_sem_decisao", Some("O juiz não respondeu dentro do prazo.")),
+                "Segue em Revisão · o juiz não decidiu",
+                do_servidor("O juiz não respondeu dentro do prazo."),
+            ),
+            (
+                da_revisao(5, Revisao, Revisao, "partida", Some("O servidor reiniciou antes de o juiz decidir.")),
+                "Segue em Revisão · o servidor reiniciou no meio",
+                do_servidor("O servidor reiniciou antes de o juiz decidir."),
+            ),
+            // A causa que o app não conhece sai como veio, e a nota dela é tratada como de um revisor.
+            (
+                da_revisao(6, Revisao, Revisao, "revisao_do_futuro", Some("Outro revisor.")),
+                "Segue em Revisão · revisao_do_futuro",
+                do_revisor("Outro revisor."),
+            ),
+            // A pessoa decide a revisão: aprovar é o que leva a Concluída; as outras saídas são movimentos comuns.
+            (da_revisao(7, Revisao, Concluida, "pessoa", None), "Concluída · aprovada pela pessoa", None),
+            (da_revisao(8, Revisao, Pronta, "pessoa", None), "Pronta · movida pela pessoa", None),
+            (da_revisao(9, Revisao, Backlog, "pessoa", None), "Backlog · movida pela pessoa", None),
+            (da_revisao(10, Rodando, Revisao, "turno_completo", None), "Revisão · o bot terminou", None),
+        ];
+        for (passagem, linha, nota) in linhas {
+            assert_eq!(linha_da_passagem(&passagem), LinhaDaPassagem { linha: linha.to_owned(), nota }, "{}", passagem.seq);
         }
     }
 
     #[test]
-    fn os_dados_da_tarefa_aberta_dizem_a_prioridade_as_tentativas_e_o_fim_da_ultima() {
+    fn a_nota_da_revisao_sai_inteira_e_como_veio() {
+        // O limite do contrato, com quebras de linha e com o que pareceria marcação: nada é cortado,
+        // aparado nem interpretado.
+        let texto = format!("  # Título\n\n- [link](http://exemplo.invalid) `código`\n{}  ", "ã".repeat(limites::NOTA_DA_PASSAGEM));
+        let linha = linha_da_passagem(&da_revisao(1, Revisao, Pronta, "revisao_reprovada", Some(&texto)));
+        assert_eq!(linha.nota.map(|nota| nota.texto), Some(texto));
+        // A nota vazia ainda é uma nota: quem decide não desenhar é a tela.
+        let vazia = linha_da_passagem(&da_revisao(2, Revisao, Pronta, "revisao_reprovada", Some("")));
+        assert_eq!(vazia.nota.map(|nota| nota.texto), Some(String::new()));
+    }
+
+    #[test]
+    fn a_tarefa_aberta_em_revisao_diz_quem_ela_espera_o_motivo_e_a_ultima_nota() {
+        // Esperando o juiz: só a frase, com ou sem histórico.
+        let do_juiz = em_revisao(1, 1, "completa");
+        let entrou = da_revisao(3, Rodando, Revisao, "turno_completo", None);
+        assert_eq!(revisao_na_tela(&do_juiz, std::slice::from_ref(&entrou)), Some(RevisaoNaTela::JuizRevisando));
+        assert_eq!(revisao_na_tela(&do_juiz, &[]), Some(RevisaoNaTela::JuizRevisando));
+        assert!(JUIZ_REVISANDO.starts_with("O juiz está revisando a entrega."));
+
+        // Esperando a pessoa: o motivo é o desfecho, e a nota é a da última passagem.
+        let sem_acordo = em_revisao(1, 2, "revisao_sem_acordo");
+        let historico = [
+            da_revisao(4, Revisao, Pronta, "revisao_reprovada", Some("Falta o rodapé.")),
+            da_revisao(5, Pronta, Rodando, "fila", None),
+            da_revisao(6, Rodando, Revisao, "turno_completo", None),
+            da_revisao(7, Revisao, Revisao, "revisao_sem_acordo", Some("Ainda falta o rodapé.")),
+        ];
+        assert_eq!(
+            revisao_na_tela(&sem_acordo, &historico),
+            Some(RevisaoNaTela::EsperaVoce {
+                motivo: "Espera você: o juiz reprovou de novo.".into(),
+                nota: Some(NotaDaPassagem { rotulo: "Comentário do revisor", texto: "Ainda falta o rodapé.".into() }),
+            })
+        );
+        let sem_decisao = em_revisao(1, 1, "revisao_sem_decisao");
+        let parou = da_revisao(4, Revisao, Revisao, "revisao_sem_decisao", Some("O turno do juiz falhou."));
+        assert_eq!(
+            revisao_na_tela(&sem_decisao, &[entrou.clone(), parou]),
+            Some(RevisaoNaTela::EsperaVoce {
+                motivo: "Espera você: o juiz não decidiu.".into(),
+                nota: Some(NotaDaPassagem { rotulo: "Nota da revisão", texto: "O turno do juiz falhou.".into() }),
+            })
+        );
+        // Com o histórico ainda a caminho, ou parado antes da passagem da revisão, só o motivo: a
+        // nota de uma reprovação antiga não é a desta espera.
+        let so_o_motivo = Some(RevisaoNaTela::EsperaVoce { motivo: "Espera você: o juiz reprovou de novo.".into(), nota: None });
+        assert_eq!(revisao_na_tela(&sem_acordo, &[]), so_o_motivo);
+        assert_eq!(revisao_na_tela(&sem_acordo, &historico[..3]), so_o_motivo);
+        assert_eq!(revisao_na_tela(&sem_acordo, &historico[..1]), so_o_motivo);
+        // O desfecho que o app não conhece sai como veio, e a tarefa sem desfecho não inventa um.
+        assert_eq!(
+            revisao_na_tela(&em_revisao(1, 1, "do_futuro"), &[]),
+            Some(RevisaoNaTela::EsperaVoce { motivo: "Espera você: do_futuro.".into(), nota: None })
+        );
+        assert_eq!(
+            revisao_na_tela(&tarefa(1, Revisao), &[]),
+            Some(RevisaoNaTela::EsperaVoce { motivo: "Espera você.".into(), nota: None })
+        );
+
+        // Fora da Revisão, e arquivada, a tarefa aberta não diz nada da revisão.
+        assert_eq!(revisao_na_tela(&com_desfecho("completa", tarefa(1, Concluida)), &historico), None);
+        assert_eq!(revisao_na_tela(&arquivada(sem_acordo), &historico), None);
+    }
+
+    #[test]
+    fn os_dados_da_tarefa_aberta_dizem_a_prioridade_que_nao_rodou_e_o_fim_da_ultima_tentativa() {
+        use crate::gasto::conta_da_tarefa;
+
         assert_eq!(dados_da_tarefa(&tarefa(1, Backlog)), ["Prioridade Normal", "ainda não rodou"]);
         let rodando = Tarefa { prioridade: 3, ..na_tentativa(1, tarefa(2, Rodando)) };
-        assert_eq!(dados_da_tarefa(&rodando), ["Prioridade Urgente", "1 tentativa"]);
+        assert_eq!(dados_da_tarefa(&rodando), ["Prioridade Urgente"]);
         let parada = Tarefa { desfecho: Some("parada".into()), ..na_tentativa(2, tarefa(3, Falhou)) };
-        assert_eq!(dados_da_tarefa(&parada), ["Prioridade Normal", "2 tentativas", "a última: parada"]);
+        assert_eq!(dados_da_tarefa(&parada), ["Prioridade Normal", "a última tentativa: parada"]);
         let concluida = Tarefa { desfecho: Some("completa".into()), prioridade: 0, ..na_tentativa(1, tarefa(4, Concluida)) };
-        assert_eq!(dados_da_tarefa(&concluida), ["Prioridade Baixa", "1 tentativa", "a última: completa"]);
+        assert_eq!(dados_da_tarefa(&concluida), ["Prioridade Baixa", "a última tentativa: completa"]);
         // De volta à fila, o desfecho da tentativa anterior já não é o estado da tarefa.
         let de_novo = Tarefa { desfecho: Some("parada".into()), ..na_tentativa(1, tarefa(5, Pronta)) };
-        assert_eq!(dados_da_tarefa(&de_novo), ["Prioridade Normal", "1 tentativa"]);
+        assert_eq!(dados_da_tarefa(&de_novo), ["Prioridade Normal"]);
+
+        // As tentativas saem num lugar só: a que ainda não rodou diz isso aqui e não tem conta, e
+        // a que já rodou as diz na conta, na linha de baixo.
+        assert_eq!(conta_da_tarefa(&tarefa(1, Backlog)), None);
+        for (rodou, tentativas) in
+            [(&rodando, "1 tentativa"), (&parada, "2 tentativas"), (&concluida, "1 tentativa"), (&de_novo, "1 tentativa")]
+        {
+            assert_eq!(conta_da_tarefa(rodou).expect("a conta de quem já rodou")[0], tentativas);
+        }
     }
 
     #[test]
@@ -1644,5 +2071,25 @@ mod testes {
     #[test]
     fn a_frase_do_servidor_anterior_fala_do_servidor() {
         assert!(SERVIDOR_ANTERIOR.starts_with("Este servidor ainda não tem ambientes"));
+    }
+
+    #[test]
+    fn a_tarefa_de_um_servidor_anterior_ao_gasto_e_lida_sem_nada_medido() {
+        use crate::contrato::GastoDaTarefa;
+
+        // Um servidor anterior ao campo não o manda: a tarefa é lida, com duração zero e sem custo nem tokens.
+        let mut sem_o_campo = serde_json::to_value(tarefa(1, Backlog)).expect("a tarefa em JSON");
+        assert!(sem_o_campo.as_object_mut().expect("um objeto").remove("gasto").is_some());
+        let lida: Tarefa = serde_json::from_value(sem_o_campo.clone()).expect("a tarefa do servidor anterior");
+        assert_eq!(lida, tarefa(1, Backlog));
+        assert_eq!(lida.gasto, GastoDaTarefa { duracao_ms: 0, custo_usd: None, tokens_entrada: None, tokens_saida: None });
+
+        // O servidor de agora manda a conta inteira, com o custo em fração.
+        sem_o_campo["gasto"] = serde_json::json!({ "duracaoMs": 93000, "custoUsd": 0.4275, "tokensEntrada": 18400, "tokensSaida": 2100 });
+        let com_a_conta: Tarefa = serde_json::from_value(sem_o_campo).expect("a tarefa com o gasto");
+        assert_eq!(
+            com_a_conta.gasto,
+            GastoDaTarefa { duracao_ms: 93_000, custo_usd: Some(0.4275), tokens_entrada: Some(18_400), tokens_saida: Some(2100) }
+        );
     }
 }

@@ -1158,7 +1158,7 @@ impl Janela {
                 match &no_quadro {
                     EfeitoNoQuadro::AmbienteApagado(ambiente_id) => self.ao_apagar_ambiente(ambiente_id, cx),
                     // O template apagado sai do formulário de tarefa que estiver aberto.
-                    EfeitoNoQuadro::Mudou | EfeitoNoQuadro::TarefaMudouDeColuna(_) => self.conferir_formulario_do_quadro(cx),
+                    EfeitoNoQuadro::Mudou | EfeitoNoQuadro::TarefaAndou(_) => self.conferir_formulario_do_quadro(cx),
                     EfeitoNoQuadro::Nada => {}
                 }
                 // A tarefa aberta segue os eventos dela: a conversa, os pedidos e o histórico.

@@ -25,12 +25,15 @@ import {
   EsquemaInfoDoServidor,
   EsquemaSaude,
   EsquemaTarefa,
+  EsquemaGastoDaTarefa,
+  GASTO_ZERADO,
   EsquemaTarefaEdicao,
   EsquemaTarefaEntrada,
   EsquemaTemplate,
   EsquemaTemplateEdicao,
   EsquemaTemplateEntrada,
   LIMITES,
+  REVISOES_DE_TEMPLATE,
   MOTOR_PADRAO,
   PRIORIDADE_PADRAO,
   VERSAO_PROTOCOLO,
@@ -296,10 +299,25 @@ describe('aprovações', () => {
 });
 
 describe('templates', () => {
-  const template = { id: 'abcdefgh12345678', nome: 'Revisor', instrucoes: 'Leia o que mudou.', criadoEm: 1, atualizadoEm: 2 };
+  const template = { id: 'abcdefgh12345678', nome: 'Revisor', instrucoes: 'Leia o que mudou.', revisao: 'nenhuma', criadoEm: 1, atualizadoEm: 2 };
 
-  it('apara o nome e preenche as instruções que não vêm', () => {
-    expect(EsquemaTemplateEntrada.parse({ nome: ' Revisor ' })).toEqual({ nome: 'Revisor', instrucoes: '' });
+  it('apara o nome e preenche as instruções e a revisão que não vêm', () => {
+    expect(EsquemaTemplateEntrada.parse({ nome: ' Revisor ' })).toEqual({ nome: 'Revisor', instrucoes: '', revisao: 'nenhuma' });
+  });
+
+  it('a revisão do template é uma das que o servidor sabe fazer', () => {
+    expect(REVISOES_DE_TEMPLATE).toEqual(['nenhuma', 'juiz']);
+    expect(EsquemaTemplateEntrada.parse({ nome: 'Revisor', revisao: 'juiz' }).revisao).toBe('juiz');
+    expect(EsquemaTemplateEdicao.parse({ revisao: 'juiz' })).toEqual({ revisao: 'juiz' });
+    for (const revisao of ['pessoa', 'bot', 'Juiz', '', null, 1]) {
+      expect(EsquemaTemplateEntrada.safeParse({ nome: 'Revisor', revisao }).success, String(revisao)).toBe(false);
+      expect(EsquemaTemplateEdicao.safeParse({ revisao }).success, String(revisao)).toBe(false);
+    }
+    // Na resposta a revisão é texto: o app antigo que a lê não quebra com uma revisão que ele não conhece.
+    expect(EsquemaTemplate.parse({ ...template, revisao: 'revisao_de_amanha' }).revisao).toBe('revisao_de_amanha');
+    expect(EsquemaTemplate.safeParse({ ...template, revisao: 'Com Maiúscula' }).success).toBe(false);
+    // E o servidor antigo, que não a manda, é lido como sem revisão.
+    expect(EsquemaTemplate.parse({ id: template.id, nome: template.nome, instrucoes: template.instrucoes, criadoEm: 1, atualizadoEm: 2 })).toEqual(template);
   });
 
   it('recusa nome vazio ou acima do limite e instruções acima do limite', () => {
@@ -364,6 +382,7 @@ describe('tarefas', () => {
     coluna: 'backlog',
     desfecho: null,
     tentativas: 0,
+    gasto: { duracaoMs: 0, custoUsd: null, tokensEntrada: null, tokensSaida: null },
     prontaEm: null,
     arquivadaEm: null,
     criadaEm: 1,
@@ -412,10 +431,11 @@ describe('tarefas', () => {
     expect(EsquemaTarefaEdicao.safeParse({ coluna: 'concluida' }).success).toBe(false);
   });
 
-  it('mover só aceita as duas colunas para onde a pessoa move', () => {
+  it('mover só aceita as colunas para onde a pessoa move: Backlog, Pronta e, para aprovar a revisão, Concluída', () => {
     expect(EsquemaMovimentoDaTarefa.parse({ para: 'backlog' })).toEqual({ para: 'backlog' });
     expect(EsquemaMovimentoDaTarefa.parse({ para: 'pronta' })).toEqual({ para: 'pronta' });
-    for (const para of ['rodando', 'revisao', 'falhou', 'concluida', 'arquivada', '', null]) {
+    expect(EsquemaMovimentoDaTarefa.parse({ para: 'concluida' })).toEqual({ para: 'concluida' });
+    for (const para of ['rodando', 'revisao', 'falhou', 'arquivada', '', null]) {
       expect(EsquemaMovimentoDaTarefa.safeParse({ para }).success, String(para)).toBe(false);
     }
     expect(EsquemaMovimentoDaTarefa.safeParse({}).success).toBe(false);
@@ -435,9 +455,58 @@ describe('tarefas', () => {
     expect(Object.keys(EsquemaTarefa.shape)).not.toContain('sessaoMotor');
   });
 
+  it('a tarefa leva o que gastou; a de um servidor anterior ao campo é lida sem nada medido', () => {
+    const gasto = { duracaoMs: 93_000, custoUsd: 0.4275, tokensEntrada: 18_400, tokensSaida: 2100 };
+    expect(EsquemaTarefa.parse({ ...tarefa, gasto }).gasto).toEqual(gasto);
+    // O motor que não informa custo nem tokens deixa os três sem número, com a duração que o servidor mediu.
+    expect(EsquemaTarefa.parse({ ...tarefa, gasto: { ...GASTO_ZERADO, duracaoMs: 1200 } }).gasto).toEqual({
+      duracaoMs: 1200,
+      custoUsd: null,
+      tokensEntrada: null,
+      tokensSaida: null,
+    });
+
+    // O servidor antigo não manda o campo: nada foi medido, e o custo não vira zero.
+    const antiga: Record<string, unknown> = { ...tarefa };
+    delete antiga.gasto;
+    expect(EsquemaTarefa.parse(antiga)).toEqual(tarefa);
+    expect(EsquemaTarefa.parse(antiga).gasto).toEqual(GASTO_ZERADO);
+    // Cada tarefa lida fica com o gasto dela: mexer no de uma não mexe no padrão nem no de outra.
+    const lida = EsquemaTarefa.parse(antiga);
+    lida.gasto.duracaoMs = 5;
+    expect(EsquemaTarefa.parse(antiga).gasto).toEqual(GASTO_ZERADO);
+    expect(GASTO_ZERADO).toEqual({ duracaoMs: 0, custoUsd: null, tokensEntrada: null, tokensSaida: null });
+    expect(EsquemaEvento.parse({ tipo: 'tarefa_salva', tarefa: antiga })).toEqual({ tipo: 'tarefa_salva', tarefa });
+
+    // O gasto que vem tem de vir inteiro e dentro do que se mede: nada negativo, e duração e tokens sem fração.
+    for (const errado of [
+      { ...gasto, duracaoMs: -1 },
+      { ...gasto, duracaoMs: 1.5 },
+      { ...gasto, duracaoMs: null },
+      { ...gasto, custoUsd: -0.01 },
+      { ...gasto, custoUsd: '0.4' },
+      { ...gasto, custoUsd: Number.POSITIVE_INFINITY },
+      { ...gasto, tokensEntrada: 1.5 },
+      { ...gasto, tokensSaida: -2 },
+      { duracaoMs: 10, custoUsd: null, tokensEntrada: null },
+      null,
+      7,
+    ]) {
+      expect(EsquemaTarefa.safeParse({ ...tarefa, gasto: errado }).success, JSON.stringify(errado)).toBe(false);
+    }
+    expect(EsquemaGastoDaTarefa.parse({ ...gasto, custoUsd: 0 }).custoUsd).toBe(0);
+  });
+
   it('a passagem leva de onde e para onde, e a de criação não vem de coluna nenhuma', () => {
-    const passagem = { id, tarefaId: id, seq: 1, de: null, para: 'backlog', causa: 'criada', mensagemId: null, criadaEm: 1 };
+    const passagem = { id, tarefaId: id, seq: 1, de: null, para: 'backlog', causa: 'criada', mensagemId: null, nota: null, criadaEm: 1 };
     expect(EsquemaPassagemDaTarefa.parse(passagem)).toEqual(passagem);
+    // O servidor antigo não manda a nota: é lida como passagem sem nota.
+    expect(EsquemaPassagemDaTarefa.parse({ id, tarefaId: id, seq: 1, de: null, para: 'backlog', causa: 'criada', mensagemId: null, criadaEm: 1 })).toEqual(passagem);
+    // A revisão que para na pessoa deixa uma passagem que não muda de coluna, com o que o juiz disse.
+    const parada = { ...passagem, seq: 5, de: 'revisao', para: 'revisao', causa: 'revisao_sem_acordo', nota: 'Falta o teste.' };
+    expect(EsquemaPassagemDaTarefa.parse(parada)).toEqual(parada);
+    expect(EsquemaPassagemDaTarefa.safeParse({ ...parada, nota: 'n'.repeat(LIMITES.notaDaPassagem) }).success).toBe(true);
+    expect(EsquemaPassagemDaTarefa.safeParse({ ...parada, nota: 'n'.repeat(LIMITES.notaDaPassagem + 1) }).success).toBe(false);
     expect(EsquemaPassagemDaTarefa.parse({ ...passagem, seq: 2, de: 'pronta', para: 'rodando', causa: 'fila', mensagemId: id }).mensagemId).toBe(id);
     expect(EsquemaPassagemDaTarefa.safeParse({ ...passagem, seq: 0 }).success).toBe(false);
     expect(EsquemaPassagemDaTarefa.safeParse({ ...passagem, para: 'arquivada' }).success).toBe(false);

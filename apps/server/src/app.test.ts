@@ -25,6 +25,7 @@ import {
   EsquemaRespostaTurno,
   EsquemaSaude,
   EsquemaTarefa,
+  GASTO_ZERADO,
   EsquemaTemplate,
   LIMITES,
   MOTOR_PADRAO,
@@ -916,6 +917,44 @@ describe('templates', () => {
     for (const evento of eventos) EsquemaEvento.parse(evento);
   });
 
+  it('o template diz quem revisa a entrega: nenhuma revisão se nada é dito, e a edição só a troca quando a traz', async () => {
+    const eventos: Evento[] = [];
+    ambiente.barramento.assinar(undefined, (item) => eventos.push(item.evento));
+    for (const template of await listar()) expect(template.revisao).toBe('nenhuma');
+
+    const semDizer = await ambiente.pedir('/v1/templates', { token, corpo: { nome: 'Sem revisão', instrucoes: '' } });
+    expect(EsquemaTemplate.parse(await semDizer.json()).revisao).toBe('nenhuma');
+    const criado = await ambiente.pedir('/v1/templates', { token, corpo: { nome: 'Com revisão', instrucoes: 'Entregue o resumo.', revisao: 'juiz' } });
+    expect(criado.status).toBe(201);
+    const template = EsquemaTemplate.parse(await criado.json());
+    expect(template.revisao).toBe('juiz');
+
+    const renomeado = await ambiente.pedir(`/v1/templates/${template.id}`, { token, metodo: 'PATCH', corpo: { nome: 'Revisado' } });
+    expect(EsquemaTemplate.parse(await renomeado.json())).toMatchObject({ nome: 'Revisado', instrucoes: 'Entregue o resumo.', revisao: 'juiz' });
+    const desligado = await ambiente.pedir(`/v1/templates/${template.id}`, { token, metodo: 'PATCH', corpo: { revisao: 'nenhuma' } });
+    expect(desligado.status).toBe(200);
+    expect(EsquemaTemplate.parse(await desligado.json())).toMatchObject({ nome: 'Revisado', instrucoes: 'Entregue o resumo.', revisao: 'nenhuma' });
+    // Os dois podem nascer no mesmo milissegundo, e aí a ordem entre eles é a do id: a comparação não depende dela.
+    const osDois = (await listar()).map((item) => [item.nome, item.revisao]).slice(-2);
+    expect(osDois.sort(([a = ''], [b = '']) => a.localeCompare(b))).toEqual([
+      ['Revisado', 'nenhuma'],
+      ['Sem revisão', 'nenhuma'],
+    ]);
+
+    // O que sai no aviso é o template como ficou, dentro do contrato.
+    expect(eventos.map((evento) => (evento.tipo === 'template_salvo' ? evento.template.revisao : evento.tipo))).toEqual(['nenhuma', 'juiz', 'juiz', 'nenhuma']);
+    for (const evento of eventos) expect(EsquemaEvento.parse(evento)).toEqual(evento);
+
+    // Só as revisões que o contrato tem: o bot revisor ainda não existe.
+    for (const revisao of ['pessoa', 'bot', '', null, 1]) {
+      const recusa = await ambiente.pedir('/v1/templates', { token, corpo: { nome: 'X', instrucoes: '', revisao } });
+      expect([JSON.stringify(revisao), recusa.status, await erroDe(recusa)]).toEqual([JSON.stringify(revisao), 400, 'dados_invalidos']);
+      const naEdicao = await ambiente.pedir(`/v1/templates/${template.id}`, { token, metodo: 'PATCH', corpo: { revisao } });
+      expect([JSON.stringify(revisao), naEdicao.status, await erroDe(naEdicao)]).toEqual([JSON.stringify(revisao), 400, 'dados_invalidos']);
+    }
+    expect(await listar()).toHaveLength(5);
+  });
+
   it('os templates de fábrica são linhas como as outras: a pessoa edita e apaga', async () => {
     const [programador] = await listar();
     const editado = await ambiente.pedir(`/v1/templates/${programador!.id}`, { token, metodo: 'PATCH', corpo: { instrucoes: '' } });
@@ -1144,6 +1183,10 @@ describe('tarefas (F8)', () => {
     expect(JSON.stringify(eventos)).not.toMatch(/sessao/i);
     const chaves = Object.keys((await (await ambiente.pedir(`/v1/tarefas/${tarefa.id}`, { token })).json()) as object).sort();
     expect(chaves).toEqual(Object.keys(EsquemaTarefa.shape).sort());
+    expect(chaves).toContain('gasto');
+    // A tarefa que nunca rodou sai com a conta inteira e nada medido: duração zero, e custo e tokens sem número.
+    const crua = (await (await ambiente.pedir(`/v1/tarefas/${tarefa.id}`, { token })).json()) as { gasto: unknown };
+    expect(crua.gasto).toEqual(GASTO_ZERADO);
   });
 
   it('recusa tarefa fora do contrato, de bot ou template que não existe, e em ambiente que não existe', async () => {
@@ -1262,19 +1305,22 @@ describe('tarefas (F8)', () => {
     expect(await obter(tarefa.id)).toMatchObject({ coluna: 'backlog', tentativas: 0 });
   });
 
-  it('mover só aceita as duas colunas da pessoa, e só de onde a tabela deixa', async () => {
+  it('mover só aceita as colunas da pessoa, e só de onde a tabela deixa', async () => {
     const dirigido = await comMotorDirigido();
     const tarefa = await criarTarefa(await criarAmbiente(), { botId: await criarBot(), titulo: 'Tarefa' });
-    for (const corpo of [{ para: 'rodando' }, { para: 'concluida' }, { para: 'falhou' }, { para: 'revisao' }, { para: 'arquivada' }, {}, { para: 1 }]) {
+    for (const corpo of [{ para: 'rodando' }, { para: 'falhou' }, { para: 'revisao' }, { para: 'arquivada' }, {}, { para: 1 }]) {
       const resposta = await ambiente.pedir(`/v1/tarefas/${tarefa.id}/mover`, { token, corpo });
       expect([JSON.stringify(corpo), resposta.status, await erroDe(resposta)]).toEqual([JSON.stringify(corpo), 400, 'dados_invalidos']);
     }
+    // Concluída é destino da pessoa só para a tarefa que espera por ela em Revisão.
+    const semRevisao = await ambiente.pedir(`/v1/tarefas/${tarefa.id}/mover`, { token, corpo: { para: 'concluida' } });
+    expect([semRevisao.status, await erroDe(semRevisao)]).toEqual([409, 'movimento_invalido']);
     expect((await obter(tarefa.id)).coluna).toBe('backlog');
 
     // Rodando, a tarefa não se move.
     await dirigido.rodar(tarefa.id);
     const eventos = eventosDaTarefa();
-    for (const para of ['backlog', 'pronta']) {
+    for (const para of ['backlog', 'pronta', 'concluida']) {
       const resposta = await ambiente.pedir(`/v1/tarefas/${tarefa.id}/mover`, { token, corpo: { para } });
       expect([para, resposta.status, await erroDe(resposta)]).toEqual([para, 409, 'tarefa_rodando']);
     }
@@ -1297,6 +1343,9 @@ describe('tarefas (F8)', () => {
       const resposta = await ambiente.pedir(`/v1/tarefas/${tarefa.id}/mover`, { token, corpo: { para } });
       expect([para, resposta.status, await erroDe(resposta)]).toEqual([para, 409, 'movimento_invalido']);
     }
+    // Pedir a coluna em que ela já está não muda nada, como nas outras.
+    const repetida = await ambiente.pedir(`/v1/tarefas/${tarefa.id}/mover`, { token, corpo: { para: 'concluida' } });
+    expect(EsquemaTarefa.parse(await repetida.json())).toEqual(await obter(tarefa.id));
     expect(eventos).toHaveLength(depoisDoFim);
     expect(dirigido.turnos).toHaveLength(2);
   });

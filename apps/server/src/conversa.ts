@@ -65,6 +65,14 @@ export function listarMensagensDaTarefa(banco: Banco, tarefaId: string, antes: n
   return pagina(linhas, limite);
 }
 
+/** O texto da última resposta do bot numa tarefa: é a entrega que a revisão julga. `null` se a tarefa nunca rodou. */
+export function ultimaRespostaDaTarefa(banco: Banco, tarefaId: string): string | null {
+  const linha = banco.prepare("SELECT texto FROM mensagens WHERE tarefa_id = ? AND papel = 'bot' ORDER BY seq DESC LIMIT 1").get(tarefaId) as
+    | { texto: string }
+    | undefined;
+  return linha?.texto ?? null;
+}
+
 /** `tarefaId` é a tarefa de que a mensagem faz parte; sem ele, a mensagem é da conversa do bot. */
 export function inserirMensagem(
   banco: Banco,

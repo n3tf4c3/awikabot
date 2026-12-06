@@ -8,7 +8,7 @@ import { concluirMensagem, gravarParcial, inserirMensagem } from './conversa';
 import type { Barramento } from './eventos';
 import type { Ganchos } from './gancho';
 import type { Motor, ResultadoMotor, TurnoEmCurso } from './motor';
-import { fecharTentativa, fimDaTentativa, marcarRodando, tarefaParaContrato, type TarefaInterna } from './tarefas';
+import { fecharTentativa, fimDaTentativa, marcarRodando, tarefaParaContrato, tarefaPedeRevisao, type TarefaInterna } from './tarefas';
 
 export type InicioDeTurno =
   | { ok: true; usuario: Mensagem; bot: Mensagem }
@@ -61,6 +61,15 @@ interface Ativo {
   tarefa: TarefaDoTurno | null;
 }
 
+/**
+ * Uma vaga do limite guardada para um turno que não é de bot: o do juiz, numa revisão. `parar` é
+ * como o servidor, ao sair, manda esse turno parar; `devolvida` resolve quando a vaga volta.
+ */
+interface Reserva {
+  parar: () => void;
+  devolvida: Promise<void>;
+}
+
 /** De onde vem um turno e o que ele leva ao motor. */
 interface Origem {
   bot: BotInterno;
@@ -72,9 +81,15 @@ interface Origem {
   tarefa: TarefaDoTurno | null;
 }
 
-/** Dono dos turnos em curso: um por bot, de conversa ou de tarefa, e um teto para o servidor inteiro. */
+/**
+ * Dono dos turnos em curso: um por bot, de conversa ou de tarefa, e um teto para o servidor inteiro.
+ * O turno do juiz não é de bot nenhum, mas gasta o mesmo motor: entra na conta do teto por uma vaga
+ * reservada.
+ */
 export class GestorDeTurnos {
   private readonly ativos = new Map<string, Ativo>();
+  /** As vagas do limite reservadas por quem roda um turno fora daqui. */
+  private readonly reservas = new Set<Reserva>();
   /** Fecho de cada turno em curso: resolve depois de a resposta estar gravada. */
   private readonly fechos = new Map<string, Promise<void>>();
   /** Texto já recebido de cada resposta em andamento, por id da mensagem. */
@@ -91,6 +106,7 @@ export class GestorDeTurnos {
   private readonly ligacao: LigacaoDeAprovacoes | null;
   private readonly intervaloGravacaoMs: number;
   private readonly aoLiberar: (() => void) | null;
+  private readonly relogio: () => number;
 
   constructor(deps: {
     banco: Banco;
@@ -102,10 +118,16 @@ export class GestorDeTurnos {
     /** Menor nos testes. */
     intervaloGravacaoMs?: number;
     /**
-     * Chamado quando um turno termina e solta o bot, o ambiente e a vaga do limite: é quando a
-     * esteira procura a próxima tarefa. Com o servidor saindo, não é chamado.
+     * Chamado quando um turno termina e solta o bot, o ambiente e a vaga do limite, e quando uma
+     * vaga reservada volta: é quando a esteira procura a próxima tarefa. Com o servidor saindo, não
+     * é chamado.
      */
     aoLiberar?: () => void;
+    /**
+     * O relógio que mede a duração de um turno de tarefa, em milissegundos. O padrão é o do processo,
+     * que só anda para a frente: um acerto da hora do sistema no meio do turno não muda a conta.
+     */
+    relogio?: () => number;
   }) {
     this.banco = deps.banco;
     this.motor = deps.motor;
@@ -115,6 +137,42 @@ export class GestorDeTurnos {
     this.ligacao = deps.aprovacoes ?? null;
     this.intervaloGravacaoMs = deps.intervaloGravacaoMs ?? INTERVALO_GRAVACAO_PARCIAL_MS;
     this.aoLiberar = deps.aoLiberar ?? null;
+    this.relogio = deps.relogio ?? (() => performance.now());
+  }
+
+  /** O servidor recebeu o pedido de parada. Quem espera um turno de fora confere antes de gravar o que ele devolveu. */
+  saindo(): boolean {
+    return this.encerrando;
+  }
+
+  /** Quantas vagas do limite estão em uso: os turnos dos bots e as reservadas. */
+  private ocupadas(): number {
+    return this.ativos.size + this.reservas.size;
+  }
+
+  /**
+   * Guarda uma vaga do limite para um turno que não é de bot, e devolve a função que a solta; `null`
+   * se não há vaga ou se o servidor está saindo. A vaga conta como a de um turno: enquanto ela não
+   * volta, `iniciar` e `iniciarDaTarefa` a veem ocupada. `parar` é chamado se o servidor sair antes
+   * de a vaga voltar, e a saída espera a devolução junto com os turnos. Devolver chama `aoLiberar`,
+   * como o fim de um turno; devolver duas vezes não faz nada.
+   */
+  reservarVaga(parar: () => void): (() => void) | null {
+    if (this.encerrando) return null;
+    if (this.ocupadas() >= this.limite) return null;
+    let soltar = (): void => {};
+    const reserva: Reserva = {
+      parar,
+      devolvida: new Promise<void>((ok) => {
+        soltar = ok;
+      }),
+    };
+    this.reservas.add(reserva);
+    return () => {
+      if (!this.reservas.delete(reserva)) return;
+      soltar();
+      if (!this.encerrando) this.aoLiberar?.();
+    };
   }
 
   /** O bot está ocupado: num turno da conversa dele ou numa tarefa. */
@@ -142,7 +200,7 @@ export class GestorDeTurnos {
     // Um turno aceito depois do pedido de parada ficaria fora dos que o servidor espera fechar.
     if (this.encerrando) return { ok: false, motivo: 'servidor_encerrando' };
     if (this.ativos.has(bot.id)) return { ok: false, motivo: 'turno_em_andamento' };
-    if (this.ativos.size >= this.limite) return { ok: false, motivo: 'limite_de_turnos' };
+    if (this.ocupadas() >= this.limite) return { ok: false, motivo: 'limite_de_turnos' };
 
     // A pasta leva só o id gerado pelo servidor: nada vindo do app entra no caminho.
     const pasta = path.resolve(this.pastaDosBots, bot.id);
@@ -161,8 +219,8 @@ export class GestorDeTurnos {
     if (this.ativos.has(bot.id)) return { ok: false, motivo: 'turno_em_andamento' };
     // A pasta do ambiente é de um turno por vez, mesmo com outro bot livre.
     if (this.ambienteOcupado(tarefa.ambienteId)) return { ok: false, motivo: 'ambiente_ocupado' };
-    // O teto é um só: o turno de conversa e o de tarefa ocupam a mesma vaga.
-    if (this.ativos.size >= this.limite) return { ok: false, motivo: 'limite_de_turnos' };
+    // O teto é um só: o turno de conversa, o de tarefa e o do juiz ocupam a mesma vaga.
+    if (this.ocupadas() >= this.limite) return { ok: false, motivo: 'limite_de_turnos' };
 
     const comeco = this.comecar({
       bot,
@@ -199,6 +257,9 @@ export class GestorDeTurnos {
     const token = ligacao?.ganchos.registrar({ botId: bot.id, mensagemId: resposta.id, pasta, tarefaId }) ?? null;
 
     this.parciais.set(resposta.id, '');
+    // A duração do turno é do servidor: começa aqui, antes de o motor subir, e termina quando o
+    // resultado dele chega. Vale para todo motor, informe ele o gasto ou não.
+    const inicio = this.relogio();
     let turno: TurnoEmCurso;
     try {
       turno = this.motor({
@@ -242,7 +303,7 @@ export class GestorDeTurnos {
     this.fechos.set(
       bot.id,
       turno.fim.then((resultado) => {
-        this.concluir(bot.id, resposta.id, token, origem.tarefa, resultado);
+        this.concluir(bot.id, resposta.id, token, origem.tarefa, resultado, this.relogio() - inicio);
       }),
     );
 
@@ -292,12 +353,15 @@ export class GestorDeTurnos {
    * Para todos os turnos e espera cada resposta ser gravada, até o prazo. Do turno que não fechar
    * a tempo, o texto que já chegou vai para o banco, e a partida seguinte marca a resposta como
    * falha. Depois desta chamada o gestor não aceita turno novo: ela é o pedido de parada do servidor.
+   * Os turnos das vagas reservadas param e são esperados do mesmo jeito: o do juiz não fica rodando
+   * depois de o servidor sair.
    */
   async pararTodos(prazoMs = PRAZO_PARADA_MS): Promise<void> {
     // Antes de qualquer espera: daqui em diante, `iniciar` recusa, também para o pedido que já lia o corpo.
     this.encerrando = true;
-    const fechos = [...this.fechos.values()];
+    const fechos = [...this.fechos.values(), ...[...this.reservas].map((reserva) => reserva.devolvida)];
     for (const ativo of this.ativos.values()) ativo.turno.parar();
+    for (const reserva of [...this.reservas]) reserva.parar();
     let relogio: NodeJS.Timeout | undefined;
     const prazo = new Promise<void>((ok) => {
       relogio = setTimeout(ok, prazoMs);
@@ -312,7 +376,14 @@ export class GestorDeTurnos {
     this.gravacoes.clear();
   }
 
-  private concluir(botId: string, mensagemId: string, token: string | null, tarefa: TarefaDoTurno | null, resultado: ResultadoMotor): void {
+  private concluir(
+    botId: string,
+    mensagemId: string,
+    token: string | null,
+    tarefa: TarefaDoTurno | null,
+    resultado: ResultadoMotor,
+    duracaoMs: number,
+  ): void {
     this.ativos.delete(botId);
     this.fechos.delete(botId);
     this.parciais.delete(mensagemId);
@@ -332,16 +403,17 @@ export class GestorDeTurnos {
       const mensagem = concluirMensagem(this.banco, mensagemId, resultado.texto, resultado.estado);
       this.barramento.publicar({ tipo: 'turno_terminado', botId, mensagem });
     } else {
-      this.concluirDaTarefa(botId, mensagemId, tarefa, resultado, aprovacaoVencida);
+      this.concluirDaTarefa(botId, mensagemId, tarefa, resultado, aprovacaoVencida, duracaoMs);
     }
     // O estado já está limpo: quem é chamado aqui pode começar outro turno.
     if (!this.encerrando) this.aoLiberar?.();
   }
 
   /**
-   * O fim da tentativa de uma tarefa. A resposta, a sessão da tarefa, a coluna, o desfecho e a
-   * passagem entram numa gravação só: a tarefa não sai de Rodando com a resposta em andamento. A
-   * sessão do bot fica como estava.
+   * O fim da tentativa de uma tarefa. A resposta, a sessão da tarefa, a coluna, o desfecho, a
+   * passagem e o gasto do turno entram numa gravação só: a tarefa não sai de Rodando com a resposta
+   * em andamento, nem com a conta por fazer. O gasto soma em toda tentativa, termine ela como
+   * terminar. A sessão do bot fica como estava.
    */
   private concluirDaTarefa(
     botId: string,
@@ -349,11 +421,22 @@ export class GestorDeTurnos {
     tarefa: TarefaDoTurno,
     resultado: ResultadoMotor,
     aprovacaoVencida: boolean,
+    duracaoMs: number,
   ): void {
-    const fim = fimDaTentativa(resultado.estado, { servidorSaindo: this.encerrando, aprovacaoVencida });
+    const fim = fimDaTentativa(resultado.estado, {
+      servidorSaindo: this.encerrando,
+      aprovacaoVencida,
+      pedeRevisao: tarefaPedeRevisao(this.banco, tarefa.id),
+    });
     const { mensagem, salva } = emTransacao(this.banco, () => ({
       mensagem: concluirMensagem(this.banco, mensagemId, resultado.texto, resultado.estado),
-      salva: fecharTentativa(this.banco, { tarefaId: tarefa.id, fim, sessao: resultado.sessao, mensagemId }),
+      salva: fecharTentativa(this.banco, {
+        tarefaId: tarefa.id,
+        fim,
+        sessao: resultado.sessao,
+        mensagemId,
+        gasto: { duracaoMs, uso: resultado.uso ?? null },
+      }),
     }));
     this.barramento.publicar({ tipo: 'tarefa_turno_terminado', tarefaId: tarefa.id, mensagem });
     if (salva) this.barramento.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(salva) });

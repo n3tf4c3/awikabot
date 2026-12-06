@@ -9,8 +9,10 @@ import { z } from 'zod';
  * Nada aqui resolve um pedido de aprovação. A decisão de uma aprovação só entra pela pessoa, com
  * token de aparelho (`POST /v1/aprovacoes/:id`); este módulo não conhece as aprovações.
  *
- * Por ora a pergunta não sai pela API: o esquema fica no servidor. Quando a decisão aparecer na
- * conversa da equipe (etapa 7, passo 5), o que sair vai para `packages/core`.
+ * A pergunta não sai pela API: o esquema fica no servidor. Quem pergunta hoje é a revisão das
+ * tarefas da esteira (`revisao.ts`), e o que chega aos apps é só o resultado: a coluna da tarefa e a
+ * nota da passagem. Quando a decisão aparecer na conversa da equipe (etapa 7, passo 5), o que sair
+ * vai para `packages/core`.
  */
 
 export const LIMITES_DA_DECISAO = {

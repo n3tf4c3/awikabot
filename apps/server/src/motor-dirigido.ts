@@ -1,4 +1,4 @@
-import type { Motor, PedidoMotor, ResultadoMotor } from './motor';
+import type { Motor, PedidoMotor, ResultadoMotor, UsoDoMotor } from './motor';
 
 /** Um turno do motor dirigido: fica em curso até o teste dizer como termina. */
 export interface TurnoDirigido {
@@ -6,8 +6,11 @@ export interface TurnoDirigido {
   pedido: PedidoMotor;
   /** O motor escreve um trecho da resposta. */
   falar: (trecho: string) => void;
-  /** O turno termina. Sem `sessao`, o motor devolve a que recebeu. */
-  terminar: (fim?: { estado?: ResultadoMotor['estado']; texto?: string; sessao?: string | null }) => void;
+  /**
+   * O turno termina. Sem `sessao`, o motor devolve a que recebeu; sem `uso`, não informa gasto
+   * nenhum. `estruturada` é a resposta de um turno de decisão, como o motor a entregaria.
+   */
+  terminar: (fim?: { estado?: ResultadoMotor['estado']; texto?: string; sessao?: string | null; uso?: UsoDoMotor; estruturada?: unknown }) => void;
   /** O servidor pediu a parada deste turno. */
   parado: boolean;
   terminado: boolean;
@@ -38,6 +41,8 @@ export function criarMotorDirigido(opcoes: { sessaoAoParar?: string | null } = {
           estado: como.estado ?? 'completa',
           texto: como.texto ?? (falado === '' ? 'feito' : falado),
           sessao: como.sessao === undefined ? pedido.sessao : como.sessao,
+          ...(como.uso ? { uso: como.uso } : {}),
+          ...('estruturada' in como ? { estruturada: como.estruturada } : {}),
         });
       },
       parado: false,

@@ -501,6 +501,8 @@ try {
 
       /** As frentes do limite de turnos e da queda: um bot e um ambiente cada. Só no modo local. */
       const frentes = [{ botId, ambienteId }];
+      /** O template que pede a revisão do juiz, criado no passo da revisão e usado de novo na queda. */
+      let templateDaRevisao = null;
       if (local) {
         // Duas tarefas do mesmo bot: com o bot numa conversa, as duas esperam em Pronta; livre, começa a de maior prioridade.
         const marcaDaPrioridade = fluxo.eventos.length;
@@ -550,6 +552,103 @@ try {
             && paradaDeNovo.status === 409 && paradaDeNovo.corpo?.erro === 'sem_turno_ativo',
           `parar: status ${parada.status}; coluna ${longaNoFim?.coluna}, desfecho ${longaNoFim?.desfecho}; resposta (${respostaDaLonga?.estado}) com ${String(respostaDaLonga?.texto).length} caracteres; parar de novo: status ${paradaDeNovo.status}`);
 
+        // A revisão da entrega: o template pede o juiz, e a tarefa só chega a Concluída depois dele. O
+        // juiz do motor simulado aprova, a não ser que o que ele lê traga a marca "!juiz <resposta>".
+        const comRevisao = await pedir('/v1/templates', { token, corpo: { nome: 'Com revisão', instrucoes: '', revisao: 'juiz' } });
+        const templateId = comRevisao.corpo?.id;
+        templateDaRevisao = templateId;
+        const passagensDe = async (id) => (await pedir(`/v1/tarefas/${id}/passagens`, { token })).corpo?.passagens ?? [];
+        const caminhoDe = (lista) => lista.map((passagem) => `${passagem.para} (${passagem.causa})`).join(', ');
+        const parouNaPessoa = (id, desfecho) =>
+          fluxo.esperarEvento((e) => e.tipo === 'tarefa_salva' && e.tarefa.id === id && e.tarefa.coluna === 'revisao' && e.tarefa.desfecho === desfecho);
+        const NOTA_DO_SIMULADO = 'resposta do motor simulado';
+
+        const boa = (await criarTarefa(ambienteId, { botId, templateId, titulo: 'Entrega boa' })).corpo;
+        await moverParaPronta(boa?.id);
+        const boaTerminou = await tarefaChegouA(boa?.id, 'concluida');
+        const boaNoFim = await lerTarefa(boa?.id);
+        const passagensDaBoa = await passagensDe(boa?.id);
+        const esperouOJuiz = fluxo.eventos.some((e) => e.tipo === 'tarefa_salva' && e.tarefa.id === boa?.id && e.tarefa.coluna === 'revisao' && e.tarefa.desfecho === 'completa');
+        registrar('F8', 'revisão pelo juiz: entrega aprovada',
+          comRevisao.status === 201 && comRevisao.corpo?.revisao === 'juiz' && boaTerminou && esperouOJuiz
+            && boaNoFim?.coluna === 'concluida' && boaNoFim?.desfecho === 'completa' && boaNoFim?.tentativas === 1
+            && caminhoDe(passagensDaBoa) === 'backlog (criada), pronta (pessoa), rodando (fila), revisao (turno_completo), concluida (revisao_aprovada)'
+            && passagensDaBoa.at(-1)?.de === 'revisao' && passagensDaBoa.at(-1)?.nota === NOTA_DO_SIMULADO
+            && passagensDaBoa.slice(0, -1).every((passagem) => passagem.nota === null),
+          `template: status ${comRevisao.status}, revisão ${comRevisao.corpo?.revisao}; passou por Revisão à espera do juiz: ${esperouOJuiz}; coluna ${boaNoFim?.coluna}, desfecho ${boaNoFim?.desfecho}, `
+          + `${boaNoFim?.tentativas} tentativa(s); passagens: ${caminhoDe(passagensDaBoa)}; nota do juiz "${passagensDaBoa.at(-1)?.nota}"`);
+
+        // Reprovada, a tarefa volta à fila uma vez, com o comentário do juiz no pedido; reprovada de
+        // novo, para em Revisão à espera da pessoa, que a aprova.
+        const ruim = (await criarTarefa(ambienteId, { botId, templateId, titulo: 'Entrega ruim', descricao: '!juiz reprovada' })).corpo;
+        await moverParaPronta(ruim?.id);
+        const ruimParou = await parouNaPessoa(ruim?.id, 'revisao_sem_acordo');
+        const ruimParada = await lerTarefa(ruim?.id);
+        const passagensDaRuim = await passagensDe(ruim?.id);
+        const daRuim = await mensagensDaTarefa(ruim?.id);
+        const segundoPedido = String(daRuim[2]?.texto);
+        await new Promise((ok) => { setTimeout(ok, 500); });
+        const ruimMeioSegundoDepois = await lerTarefa(ruim?.id);
+        const aprovadaPelaPessoa = await pedir(`/v1/tarefas/${ruim?.id}/mover`, { token, corpo: { para: 'concluida' } });
+        const passagemDaPessoa = (await passagensDe(ruim?.id)).at(-1);
+        registrar('F8', 'revisão pelo juiz: reprovada duas vezes, para na pessoa, que aprova',
+          ruimParou && ruimParada?.coluna === 'revisao' && ruimParada?.desfecho === 'revisao_sem_acordo' && ruimParada?.tentativas === 2
+            && caminhoDe(passagensDaRuim) === 'backlog (criada), pronta (pessoa), rodando (fila), revisao (turno_completo), pronta (revisao_reprovada), '
+              + 'rodando (fila), revisao (turno_completo), revisao (revisao_sem_acordo)'
+            && passagensDaRuim[4]?.nota === NOTA_DO_SIMULADO && passagensDaRuim.at(-1)?.de === 'revisao' && passagensDaRuim.at(-1)?.nota === NOTA_DO_SIMULADO
+            && daRuim.length === 4 && daRuim.every((m) => m.estado === 'completa')
+            && segundoPedido.includes(`Comentário do revisor:\n${NOTA_DO_SIMULADO}`) && segundoPedido.includes('Entrega ruim')
+            && ruimMeioSegundoDepois?.coluna === 'revisao' && ruimMeioSegundoDepois?.tentativas === 2
+            && aprovadaPelaPessoa.status === 200 && aprovadaPelaPessoa.corpo?.coluna === 'concluida' && aprovadaPelaPessoa.corpo?.desfecho === 'completa'
+            && passagemDaPessoa?.de === 'revisao' && passagemDaPessoa?.para === 'concluida' && passagemDaPessoa?.causa === 'pessoa',
+          `parou em ${ruimParada?.coluna}, desfecho ${ruimParada?.desfecho}, com ${ruimParada?.tentativas} tentativa(s); passagens: ${caminhoDe(passagensDaRuim)}; `
+          + `a segunda tentativa leu o comentário do juiz: ${segundoPedido.includes(`Comentário do revisor:\n${NOTA_DO_SIMULADO}`)}; meio segundo depois, em ${ruimMeioSegundoDepois?.coluna} `
+          + `com ${ruimMeioSegundoDepois?.tentativas} tentativa(s); a pessoa aprova: status ${aprovadaPelaPessoa.status}, coluna ${aprovadaPelaPessoa.corpo?.coluna} (${passagemDaPessoa?.causa})`);
+
+        // O gasto da tarefa: a soma do que cada tentativa e cada turno do juiz gastou. O motor simulado
+        // informa o mesmo uso em todo turno que termina completo (`USO_SIMULADO`, em `motor-simulado.ts`),
+        // então a conta da tarefa reprovada duas vezes anda de um em um: tentativa, juiz, tentativa, juiz.
+        // O turno parado não informa uso, e a duração dele entra do mesmo jeito.
+        const USO = { custoUsd: 0.015625, tokensEntrada: 12, tokensSaida: 8 };
+        /** Quantos turnos do motor simulado a conta soma; `null` se ela não é um múltiplo inteiro do uso dele. */
+        const turnosPagos = (gasto) => {
+          const vezes = gasto ? gasto.tokensEntrada / USO.tokensEntrada : null;
+          return Number.isInteger(vezes) && vezes > 0 && gasto.custoUsd === vezes * USO.custoUsd && gasto.tokensSaida === vezes * USO.tokensSaida ? vezes : null;
+        };
+        const semNumero = (gasto) => gasto?.custoUsd === null && gasto?.tokensEntrada === null && gasto?.tokensSaida === null;
+        const salvasDaRuim = fluxo.eventos.filter((e) => e.tipo === 'tarefa_salva' && e.tarefa.id === ruim?.id).map((e) => e.tarefa);
+        const noFimDaTentativa = (numero) => salvasDaRuim.find((t) => t.coluna === 'revisao' && t.desfecho === 'completa' && t.tentativas === numero)?.gasto;
+        const contasDaRuim = [noFimDaTentativa(1), noFimDaTentativa(2), ruimParada?.gasto];
+        const pagos = contasDaRuim.map(turnosPagos);
+        const duracoes = contasDaRuim.map((gasto) => gasto?.duracaoMs);
+        const gastoDaLonga = longaNoFim?.gasto;
+        registrar('F8', 'tentativas e gasto: a conta da tarefa cresce a cada tentativa e a cada revisão',
+          semNumero(boa?.gasto) && boa?.gasto?.duracaoMs === 0
+            && pagos.join(', ') === '1, 3, 4' && ruimParada?.tentativas === 2
+            && duracoes.every((duracao) => Number.isInteger(duracao) && duracao > 0) && duracoes[0] < duracoes[1] && duracoes[1] <= duracoes[2]
+            && aprovadaPelaPessoa.corpo?.gasto?.custoUsd === ruimParada?.gasto?.custoUsd && aprovadaPelaPessoa.corpo?.gasto?.duracaoMs === ruimParada?.gasto?.duracaoMs
+            && turnosPagos(boaNoFim?.gasto) === 2 && turnosPagos(simplesNoFim?.gasto) === 1
+            && semNumero(gastoDaLonga) && gastoDaLonga?.duracaoMs > 0,
+          `tarefa nova: duração ${boa?.gasto?.duracaoMs} ms, custo ${boa?.gasto?.custoUsd}; reprovada duas vezes, turnos somados no fim da 1ª tentativa, no fim da 2ª e depois do segundo juiz: ${pagos.join(', ')}, `
+          + `custo US$ ${contasDaRuim.map((gasto) => gasto?.custoUsd).join(', ')}, duração ${duracoes.join(', ')} ms; a pessoa aprova sem mexer na conta: ${aprovadaPelaPessoa.corpo?.gasto?.custoUsd === ruimParada?.gasto?.custoUsd}; `
+          + `aprovada pelo juiz: ${turnosPagos(boaNoFim?.gasto)} turno(s); tarefa simples: ${turnosPagos(simplesNoFim?.gasto)}; `
+          + `tarefa parada: custo ${gastoDaLonga?.custoUsd}, tokens de entrada ${gastoDaLonga?.tokensEntrada}, duração ${gastoDaLonga?.duracaoMs} ms`);
+
+        // A resposta do juiz que a pergunta não admite não vira decisão: a tarefa fica em Revisão, à espera da pessoa.
+        const semDecisao = (await criarTarefa(ambienteId, { botId, templateId, titulo: 'Entrega sem decisão', descricao: '!juiz invalida' })).corpo;
+        await moverParaPronta(semDecisao?.id);
+        const semDecisaoParou = await parouNaPessoa(semDecisao?.id, 'revisao_sem_decisao');
+        const semDecisaoNoFim = await lerTarefa(semDecisao?.id);
+        const passagensDaSemDecisao = await passagensDe(semDecisao?.id);
+        const pararEmRevisao = await pararTarefa(semDecisao?.id);
+        registrar('F8', 'revisão pelo juiz: resposta inválida vai à pessoa',
+          semDecisaoParou && semDecisaoNoFim?.coluna === 'revisao' && semDecisaoNoFim?.desfecho === 'revisao_sem_decisao' && semDecisaoNoFim?.tentativas === 1
+            && caminhoDe(passagensDaSemDecisao) === 'backlog (criada), pronta (pessoa), rodando (fila), revisao (turno_completo), revisao (revisao_sem_decisao)'
+            && passagensDaSemDecisao.at(-1)?.nota === 'O juiz respondeu fora do que a pergunta admite.'
+            && pararEmRevisao.status === 409 && pararEmRevisao.corpo?.erro === 'sem_turno_ativo',
+          `coluna ${semDecisaoNoFim?.coluna}, desfecho ${semDecisaoNoFim?.desfecho}, ${semDecisaoNoFim?.tentativas} tentativa(s); passagens: ${caminhoDe(passagensDaSemDecisao)}; `
+          + `nota "${passagensDaSemDecisao.at(-1)?.nota}"; parar em Revisão: status ${pararEmRevisao.status}`);
+
         // O limite de turnos: cinco tarefas longas, de cinco bots em cinco ambientes; quatro rodam e a quinta espera a vaga.
         for (let numero = 1; numero <= 4; numero += 1) {
           const bot = await pedir('/v1/bots', { token, corpo: { nome: `Esteira ${numero}`, instrucoes: '' } });
@@ -581,12 +680,18 @@ try {
 
       if (local) {
         // F5: o servidor cai no meio de um turno, com um pedido de aprovação esperando em outro bot.
-        // F8: e com uma tarefa rodando e outra em Pronta, do mesmo bot, no mesmo ambiente.
+        // F8: e com uma tarefa rodando e outra em Pronta, do mesmo bot, no mesmo ambiente, e uma terceira à espera do juiz.
         const daQueda = frentes[1];
         const naQueda = (await criarTarefa(daQueda.ambienteId, { botId: daQueda.botId, titulo: 'Tarefa na queda', descricao: palavras(600) })).corpo;
         const naFila = (await criarTarefa(daQueda.ambienteId, { botId: daQueda.botId, titulo: 'Tarefa na fila' })).corpo;
         await moverParaPronta(naQueda?.id);
         await moverParaPronta(naFila?.id);
+        // E com uma entrega nas mãos do juiz, de outro bot em outro ambiente: a marca "!juiz demora"
+        // deixa o turno dele sem resposta, e a tarefa fica em Revisão à espera dele até a queda.
+        const daRevisao = frentes[2];
+        const comOJuiz = (await criarTarefa(daRevisao.ambienteId, { botId: daRevisao.botId, templateId: templateDaRevisao, titulo: 'Entrega com o juiz', descricao: '!juiz demora' })).corpo;
+        await moverParaPronta(comOJuiz?.id);
+        const chegouAoJuiz = await tarefaChegouA(comOJuiz?.id, 'revisao');
         const marcaDaQueda = fluxo.eventos.length;
         const outro = await pedir('/v1/bots', { token, corpo: { nome: 'Espera', instrucoes: '' } });
         await pedir(`/v1/bots/${outro.corpo?.id}/turnos`, { token, corpo: { texto: '!comando echo depois' } });
@@ -596,9 +701,10 @@ try {
         await new Promise((ok) => { setTimeout(ok, 2500); });
         const pendentesAntes = (await pedir('/v1/aprovacoes', { token })).corpo?.aprovacoes?.length;
         const botsAntes = (await pedir('/v1/bots', { token })).corpo?.bots ?? [];
-        // Três turnos no ar: a conversa longa, o bot que espera a aprovação e a tarefa.
+        // Três turnos de bot no ar: a conversa longa, o bot que espera a aprovação e a tarefa. O do juiz ocupa a quarta vaga.
         const ativosAntes = botsAntes.filter((bot) => bot.turnoAtivo).length;
         const filaAntes = [(await lerTarefa(naQueda?.id))?.coluna, (await lerTarefa(naFila?.id))?.coluna];
+        const comOJuizAntes = await lerTarefa(comOJuiz?.id);
 
         await fluxo.fechar();
         fluxo = null;
@@ -631,6 +737,16 @@ try {
             && respostaDaCaida?.estado === 'falhou' && String(respostaDaCaida?.texto).startsWith('Você disse: Tarefa na queda'),
           `antes da queda: ${filaAntes.join(', ')}; depois: coluna ${caida?.coluna}, desfecho ${caida?.desfecho}, causa ${passagensDaCaida.at(-1)?.causa}; `
           + `resposta (${respostaDaCaida?.estado}) com ${String(respostaDaCaida?.texto).length} caracteres guardados`);
+        // F8: a tarefa que esperava o juiz não é julgada de novo: fica em Revisão, à espera da pessoa.
+        const semOJuiz = await lerTarefa(comOJuiz?.id);
+        const ultimaDaSemOJuiz = ((await pedir(`/v1/tarefas/${comOJuiz?.id}/passagens`, { token })).corpo?.passagens ?? []).at(-1);
+        registrar('F8', 'a tarefa que esperava o juiz passa a esperar a pessoa',
+          chegouAoJuiz && comOJuizAntes?.coluna === 'revisao' && comOJuizAntes?.desfecho === 'completa'
+            && semOJuiz?.coluna === 'revisao' && semOJuiz?.desfecho === 'revisao_sem_decisao' && semOJuiz?.tentativas === 1
+            && ultimaDaSemOJuiz?.de === 'revisao' && ultimaDaSemOJuiz?.para === 'revisao' && ultimaDaSemOJuiz?.causa === 'partida'
+            && ultimaDaSemOJuiz?.nota === 'O servidor reiniciou antes de o juiz decidir.',
+          `antes da queda: ${comOJuizAntes?.coluna}, desfecho ${comOJuizAntes?.desfecho}; depois: ${semOJuiz?.coluna}, desfecho ${semOJuiz?.desfecho}, `
+          + `causa ${ultimaDaSemOJuiz?.causa}, nota "${ultimaDaSemOJuiz?.nota}"`);
         const esteiraNaPartida = await pedir('/v1/esteira', { token });
         await new Promise((ok) => { setTimeout(ok, 1000); });
         const esperando = await lerTarefa(naFila?.id);
@@ -737,7 +853,7 @@ try {
         };
         const quadroOriginal = await quadro(token);
         const quadroCopiado = tokenNovo ? await quadro(tokenNovo, baseRestaurada) : { ambientes: 0, tarefas: [] };
-        const quadroIgual = quadroOriginal.ambientes === 5 && quadroOriginal.tarefas.length === 12 && JSON.stringify(quadroCopiado) === JSON.stringify(quadroOriginal);
+        const quadroIgual = quadroOriginal.ambientes === 5 && quadroOriginal.tarefas.length === 16 && JSON.stringify(quadroCopiado) === JSON.stringify(quadroOriginal);
         registrar('O1', 'restaurar o backup numa pasta nova',
           subiu && copiada.status === 200 && botsCopiados.corpo?.bots?.length === botsAntes.length && original.corpo.mensagens.length >= 4 && textos(copiada) === textos(original) && quadroIgual,
           `servidor restaurado ${subiu ? 'no ar' : 'não subiu'}; o aparelho pareado de novo entra: status ${copiada.status}; ${botsCopiados.corpo?.bots?.length} bots e ${copiada.corpo?.mensagens?.length} mensagens iguais às do original: ${textos(copiada) === textos(original)}; `
@@ -774,6 +890,6 @@ if (local) {
 const falhas = resultados.filter((resultado) => !resultado.passou);
 console.log(`\n${resultados.length - falhas.length} de ${resultados.length} verificações passaram em ${((Date.now() - inicio) / 1000).toFixed(1)}s, com o motor ${motorReal ? `real (${MOTOR})` : 'simulado'}.`);
 console.log(motorReal
-  ? 'Não verificado por este comando: o app no aparelho; o aviso push; da esteira (F8), a prioridade, o pedido de aprovação e a parada de uma tarefa, o limite de turnos e a partida com tarefa na fila; a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
-  : 'Não verificado por este comando: o app no aparelho; o motor real; o aviso push entregue pela Expo a um aparelho; o reinício do contêiner pelo Docker e a vigia derrubando um servidor travado.');
+  ? 'Não verificado por este comando: o app no aparelho; o aviso push; da esteira (F8), a prioridade, o pedido de aprovação e a parada de uma tarefa, a revisão da entrega pelo juiz, o gasto de uma tarefa, o limite de turnos e a partida com tarefa na fila; a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
+  : 'Não verificado por este comando: o app no aparelho; o motor real, e com ele o juiz de verdade na revisão das tarefas e o custo e os tokens que um motor de verdade informa; o aviso push entregue pela Expo a um aparelho; o reinício do contêiner pelo Docker e a vigia derrubando um servidor travado.');
 process.exit(falhas.length === 0 ? 0 : 1);
