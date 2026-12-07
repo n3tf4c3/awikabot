@@ -1595,7 +1595,27 @@ As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `84` 
 
 O primeiro clique que não traz a janela apareceu duas vezes, nesta rodada e na anterior, e só com o botão destacado pelo aviso de um pedido; sem o destaque, um clique bastou. O destaque é o `request_attention` da GPUI, que no Windows chama `FlashWindowEx` uma vez. Por que o primeiro clique não restaura a janela não foi apurado.
 
-Não feito nem visto: "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; a tarefa do Codex até a revisão do juiz, no tema claro; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; a tarefa do Codex até a revisão do juiz, no tema claro (vista na rodada seguinte, ver "A tarefa do Codex até o juiz e o texto do Codex chegando na tela, no tema claro"); o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### A tarefa do Codex até o juiz e o texto do Codex chegando na tela, no tema claro (2026-12-07)
+
+Na décima segunda rodada do dia, o app da máquina virtual, no tema claro, foi conduzido por dentro dela como nas anteriores, com o servidor ainda na `01e6b74`. O bot do Codex, no `gpt-6-luna` com esforço máximo, rodou uma tarefa sem ferramentas até o juiz e um turno de conversa sem ferramentas, capturado a cada segundo, mais ou menos, enquanto a resposta chegava. Nenhum pedido de aprovação foi aberto.
+
+| Passo | Na máquina virtual | No servidor |
+|---|---|---|
+| Uma tarefa do bot do Codex, com o template "Programador com revisao", que pede uma frase só, sem ferramentas nem arquivos, salva e posta na fila | Cinco segundos depois, o cartão já estava em Revisão, com "juiz revisando…" e sem botões | Pronta, Rodando 15 ms depois, Revisão com `turno_completo` uns quatro segundos depois |
+| Trinta segundos depois | O cartão em Concluída | Concluída com `revisao_aprovada` uns quatro segundos depois da Revisão, com o comentário do juiz |
+| A tarefa aberta | Concluída, "a última tentativa: completa", a conta "1 tentativa · 7 s · custo informado pelo motor: US$ 0,0178 · tokens: 4.091 de entrada, 140 de saída", o histórico com as cinco passagens, o comentário do revisor e a resposta de uma frase | Duração de 7.970 ms, o mesmo custo e os mesmos tokens. O Codex não informa gasto: custo e tokens são só os do turno do juiz, que roda no Claude Code, no `sonnet` |
+| Na conversa do bot, um pedido de dois parágrafos curtos, sem ferramentas, e o Enter | Na captura seguinte, "respondendo…" na lateral, a mensagem da pessoa e "Respondendo…" no lugar da resposta, com "Parar" no lugar de "Enviar" | A mensagem da pessoa e a do bot gravadas com 2 ms entre elas |
+| As capturas seguintes | Na sexta, só o começo da primeira frase, cortado depois de uma vírgula; na sétima, o primeiro parágrafo inteiro e o segundo cortado no meio de uma palavra; na oitava, os dois parágrafos, com uma linha vazia entre eles, e "Enviar" de volta | Uma mensagem só, `completa`, com os dois parágrafos separados por uma linha em branco. Na conversa guardada pelo motor, o turno tem uma mensagem só do assistente, sem chamada de ferramenta |
+
+A tarefa rodou numa sessão do motor própria, num arquivo novo em `codex/sessions`; a conversa do bot seguiu na sessão dele, a mesma desde 02/12. Na mesma conversa, a resposta de um turno de 03/12, com comandos entre os textos, aparece na tela com uma linha vazia entre os quatro textos. O banco guarda essa mensagem com uma linha em branco entre eles, e a conversa guardada pelo motor tem, nesse turno, quatro mensagens do assistente separadas por chamadas de ferramenta.
+
+O primeiro clique do roteiro do turno, no nome do bot na lateral, com a tarefa aberta, não trocou a tela; o mesmo clique, no roteiro seguinte, trocou. O texto digitado em seguida não foi para lugar nenhum, porque a tela da tarefa não tem campo. O motivo do clique perdido não foi apurado.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `92` a `99`.
+
+Não feito nem visto: "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; a reprovação pelo juiz de uma tarefa do Codex; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Decisões que são do titular
 
