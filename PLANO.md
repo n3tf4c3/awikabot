@@ -1451,7 +1451,24 @@ Na terceira rodada do dia, o quadro do app 0.1.11 instalado no Windows ficou abe
 
 As quatro tarefas foram arquivadas pelo outro aparelho, e ele foi revogado; o único aparelho ativo da instância segue sendo o desktop do titular. As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `37` a `40`.
 
-Não feito nem visto: a janela daqui enquanto a fila andava sozinha, depois da parada; o outro aparelho como um segundo app na tela, no Sandbox ou num celular; abrir uma tarefa pela lista das arquivadas; a ordem da fila entre ambientes diferentes; o "Parar" com um comando do bot rodando e durante a revisão do juiz; o tema claro, o macOS e o celular.
+Não feito nem visto, até essa rodada (a fila andando na tela, a lista das arquivadas, a fila entre ambientes e o juiz foram vistos no mesmo dia, na seção seguinte): a janela daqui enquanto a fila andava sozinha, depois da parada; o outro aparelho como um segundo app na tela, no Sandbox ou num celular; abrir uma tarefa pela lista das arquivadas; a ordem da fila entre ambientes diferentes; o "Parar" com um comando do bot rodando e durante a revisão do juiz; o tema claro, o macOS e o celular.
+
+### O juiz, a fila entre ambientes e as arquivadas com motor de verdade (2026-12-07)
+
+Na quarta rodada do dia, ainda com o app 0.1.11 instalado no Windows, o servidor na `01e6b74` e o bot no `haiku`, outro aparelho de teste foi pareado e conduzido pela API, como na rodada anterior, e revogado no fim. Ninguém aprovou nem negou pedido. A janela ficou à frente o tempo todo.
+
+| Passo | Na janela daqui | No servidor |
+|---|---|---|
+| Uma tarefa com o template "Pelo juiz", posta na fila pela janela, com a tarefa aberta | "Rodando", com o texto chegando; depois, "Revisão · juiz revisando…", a frase de que o juiz está revisando e nenhum botão | Rodando, depois Revisão com `completa` |
+| O outro aparelho pede, enquanto o juiz decide, a parada, a volta ao Backlog e o arquivamento | Nada mudou | 409 `sem_turno_ativo` no "Parar" e 409 `tarefa_em_revisao` nos outros dois, de 160 a 180 ms depois de a tarefa chegar à Revisão |
+| O juiz decide | "Concluída", com "o juiz aprovou" e o comentário dele no histórico | Concluída com `revisao_aprovada`, 3,5 s depois de a tarefa chegar à Revisão. US$ 0,0227, com a revisão |
+| Com o bot ocupado por uma tarefa que espera um comando, o outro aparelho põe na fila uma tarefa Normal no ambiente "Prova dos blocos" e, 2,7 s depois, uma Urgente no ambiente de prova | No quadro do ambiente de prova: a Urgente em Pronta, a outra em Rodando com "espera aprovação". Na lateral: o ambiente de prova com "aguardando aprovação" e o outro com "1 na fila" | As duas em Pronta, esperando o bot |
+| O outro aparelho para a tarefa que ocupava o bot | Sem clique: a parada foi a Falhou com "parada", a Urgente foi a Rodando e depois a Concluída, e a lateral passou o outro ambiente de "1 na fila" a "1 rodando" e depois a nada | A Urgente começou 2 ms depois da parada, embora tenha entrado em Pronta depois da Normal do outro ambiente; a Normal começou 7 ms depois de a Urgente terminar. US$ 0,0020 e US$ 0,0025 |
+| As quatro tarefas arquivadas pelo outro aparelho; aqui, "Arquivadas" e um clique em "Rodada 12: juiz" | A lista com as quatro no topo; a tarefa abriu com "Concluída · arquivada", a conta, o histórico com o comentário do juiz e a conversa, sem nenhum botão além de "Voltar", que volta à lista | As quatro com `arquivada_em` |
+
+O gasto da rodada foi de US$ 0,0272. As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `41` a `45`.
+
+Não feito nem visto: o outro aparelho como um segundo app na tela, no Sandbox ou num celular; o "Parar" com um comando do bot rodando, que pede aprovar o comando; os quatro botões da Revisão que espera a pessoa; o tema claro, o macOS e o celular.
 
 ### Decisões que são do titular
 
