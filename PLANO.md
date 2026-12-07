@@ -1393,7 +1393,7 @@ O aparelho de teste desta prova foi revogado. Na conversa do bot "Prova dos bloc
 
 A conta da tarefa de prova da véspera, lida na tela: 1 tentativa, 4 s, US$ 0,4498, 63.795 tokens de entrada e 120 de saída. É o preço de rodar no modelo padrão do motor; a tarefa da terceira rodada, no haiku e com a revisão do juiz, custou US$ 0,0269.
 
-Segue sem ser visto: os eventos do motor, lidos direto; a resposta chegando aos poucos na tela, com a separação; a tela no macOS e no tema claro; dois blocos de texto seguidos sem ferramenta no meio, que o motor não produziu; o Codex e o Antigravity com motor de verdade.
+Segue sem ser visto: os eventos do motor, lidos direto; a resposta chegando aos poucos na tela, com a separação; a tela no macOS e no tema claro; dois blocos de texto seguidos sem ferramenta no meio, que o motor não produziu; o Codex e o Antigravity com motor de verdade (a resposta chegando bloco a bloco, com a separação, e a tela no tema claro foram vistas em 07/12, na seção "Os blocos de texto chegando na tela, no tema claro").
 
 ### "Tirar da fila" e "Parar" com motor de verdade (2026-12-07)
 
@@ -1538,6 +1538,20 @@ Na oitava rodada do dia, o app 0.1.11 da máquina virtual de teste, no tema clar
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `65` a `71`.
 
 Não feito nem visto: o aviso do sistema como faixa na tela; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa, e por isso o "Parar" com um comando do bot já rodando; no tema claro, "Rodar de novo" e "Voltar ao Backlog" na Revisão; os dois apps na mesma captura; o Codex e o Antigravity na máquina virtual; o macOS e o celular.
+
+### Os blocos de texto chegando na tela, no tema claro (2026-12-07)
+
+Na nona rodada do dia, o mesmo app da máquina virtual, no tema claro, conduzido por dentro dela como na rodada anterior, mandou um turno na conversa do bot do Claude Code no `haiku`, com o servidor ainda na `01e6b74`. O pedido: um parágrafo de umas quarenta palavras, a leitura de um arquivo, outro parágrafo, a leitura de outro arquivo e um parágrafo final, sem outras ferramentas. As capturas foram tiradas a cada segundo, mais ou menos, enquanto a resposta chegava.
+
+| O que | Resultado |
+|---|---|
+| Na tela, enquanto o bot respondia | Com "respondendo…" na lateral, "Respondendo…" sob a mensagem e "Parar" no lugar de "Enviar": primeiro o parágrafo que anuncia a leitura; depois, com uma linha vazia antes, o parágrafo sobre o arquivo que não existe; por fim, também depois de uma linha vazia, o parágrafo final, e a conversa voltou a "Enviar". Cada parágrafo apareceu inteiro de uma captura para a seguinte: o texto de um bloco chegando aos poucos não ficou em nenhuma captura |
+| No banco do servidor | A mensagem do bot, completa, com os três parágrafos separados por uma linha em branco cada, e nenhum pedido de aprovação no turno: as duas leituras na pasta do bot passaram sem cartão |
+| Na conversa que o motor guardou do turno | Raciocínio, texto, `Read`, resultado, raciocínio, texto, `Read`, resultado, raciocínio, texto, no `claude-haiku-5-5`. Nenhum dos três blocos de texto começa ou termina com quebra de linha: as linhas em branco da mensagem são do driver. Foram lidos só o tipo de cada bloco, o nome da ferramenta, o nome do arquivo e as pontas de cada texto |
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `72` a `74`.
+
+Não feito nem visto: os eventos do motor, lidos direto; o texto de um bloco chegando aos poucos na tela; dois blocos de texto seguidos sem ferramenta no meio; a separação no Codex e no Antigravity com motor de verdade; o macOS.
 
 ### Decisões que são do titular
 
