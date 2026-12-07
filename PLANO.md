@@ -1488,7 +1488,21 @@ As seis tarefas foram arquivadas pela janela. O gasto da rodada foi de US$ 0,098
 
 O juiz não decidiu igual para entregas iguais. A mesma resposta, de que a linha era desconhecida porque o pedido proibia ferramentas, foi reprovada duas vezes na primeira tarefa e aprovada na terceira tentativa dela. Dois minutos depois, foi aprovada de primeira nas duas tarefas de pedido igual. Isso entrou em `docs/limitacoes.md`.
 
-Não feito nem visto: "Aprovar entrega", que é da pessoa; o "Parar" com um comando do bot rodando; o outro aparelho como um segundo app na tela, no Sandbox ou num celular; o tema claro, que no app de release segue a aparência do Windows e pede mudar a configuração do sistema; o macOS e o celular.
+Não feito nem visto, até essa rodada (o "Parar" com um comando do bot esperando aprovação foi visto num bot do Codex, na seção seguinte): "Aprovar entrega", que é da pessoa; o "Parar" com um comando do bot rodando; o outro aparelho como um segundo app na tela, no Sandbox ou num celular; o tema claro, que no app de release segue a aparência do Windows e pede mudar a configuração do sistema; o macOS e o celular.
+
+### Tarefas do Codex com motor de verdade (2026-12-07)
+
+Na sexta rodada do dia, com o mesmo app, o servidor ainda na `01e6b74` e o Codex 0.172.0 da imagem, rodaram as primeiras tarefas de um bot do Codex: o bot de prova no `gpt-6-luna`, pela assinatura, no mesmo ambiente das rodadas anteriores. Tudo foi feito pela janela. Ninguém aprovou nem negou pedido.
+
+| Passo | Na janela daqui | No servidor |
+|---|---|---|
+| Uma tarefa com o template que pede a revisão pelo juiz, que pede duas linhas sem usar ferramentas | Em menos de dez segundos ela passou por Rodando e apareceu em Revisão com "juiz revisando…"; depois, em Concluída, com o texto do bot, o comentário do juiz e a conta "1 tentativa · 10 s · custo informado pelo motor: US$ 0,0178 · tokens: 4.095 de entrada, 141 de saída" | O turno do Codex durou cerca de 6 s e terminou completo; o juiz aprovou 4 s depois. O custo e os tokens são só os do turno do juiz, que roda no Claude Code: o Codex não informou nada, e a conta somou dele só a duração |
+| Uma tarefa sem template, que pede para rodar um comando que grava um arquivo | O cartão em Rodando com "espera aprovação", e o bot com "aguardando aprovação" na barra; aberta, a tarefa traz o cartão "Pedido de aprovação · Bash" com a linha como o Codex a roda, `/usr/bin/bash -lc '…'` | Um pedido `Bash` pendente, com o resumo igual ao da tela |
+| "Parar" na tarefa aberta | A tarefa foi a Falhou com "parada", a resposta com "Resposta interrompida", o pedido com "Expirada" e a conta "1 tentativa · 26 s · custo e tokens: o motor não informou" | De Rodando a Falhou com `turno_parado`; o pedido `expirada`; o arquivo não existe na pasta do ambiente. A sessão do Codex ficou guardada na tarefa, como a de toda tentativa parada: "Mandar de novo" continuaria a conversa |
+
+As duas tarefas foram arquivadas pela janela. As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `51` a `55`.
+
+Não feito nem visto: uma tarefa do Codex com o comando aprovado, que é da pessoa, e o "Parar" com o comando já rodando; "Mandar de novo" depois da parada, retomando a sessão; o juiz no Codex; uma tarefa do Antigravity, que não está pronto no catálogo; o outro aparelho como um segundo app na tela; o tema claro, o macOS e o celular.
 
 ### Decisões que são do titular
 
