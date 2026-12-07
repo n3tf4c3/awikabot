@@ -1379,7 +1379,21 @@ O que a prova não diz: os eventos do motor não foram lidos, só o que o servid
 
 Os dois aparelhos de teste, o do roteiro e o da prova, foram revogados. Ficaram no banco da instância do titular, à vista no app dele: os bots "Scout 2" e "Prova dos blocos", os ambientes "Runbook" e "Prova dos blocos" e duas tarefas concluídas. Um código de pareamento gerado e não usado ficou para vencer sozinho.
 
-Não feito nem visto: a mensagem separada na tela do desktop, na conversa e na tarefa; dois blocos de texto seguidos sem ferramenta no meio; mais de uma ferramenta no turno; o Codex e o Antigravity com motor de verdade.
+Não feito nem visto nessa noite: a mensagem separada na tela do desktop, na conversa e na tarefa; dois blocos de texto seguidos sem ferramenta no meio; mais de uma ferramenta no turno; o Codex e o Antigravity com motor de verdade.
+
+A pedido do titular, na virada de 06 para 07/12, uma segunda prova olhou o que tinha ficado sem ver. O servidor era o mesmo, na `01e6b74`, e o bot de prova, o mesmo: sem modelo escolhido, roda no padrão do motor, que a conversa guardada mostra como `claude-fable-5-2`.
+
+| O que | Resultado |
+|---|---|
+| Um turno na conversa, com duas ferramentas: uma frase, a leitura de um arquivo, outra frase, a leitura de outro arquivo e uma frase final | A mensagem saiu "Vou ler o arquivo nota.txt.", uma linha em branco, "O arquivo nota.txt não existe na pasta de trabalho.", outra linha em branco e "O arquivo outra.txt também não existe na pasta de trabalho.". Dez trechos no fluxo de eventos, com cada separação no começo do primeiro trecho do bloco novo; somados, iguais ao texto final e ao gravado no banco. Nenhum pedido de aprovação. O turno levou 14 segundos. |
+| A conversa que o motor guardou desse turno | Três blocos de texto, cada um seguido ou precedido de uma leitura: texto, `Read`, resultado, um bloco de raciocínio, texto, `Read`, resultado, texto. Nenhum dos três blocos de texto começa ou termina com quebra de linha: as linhas em branco da mensagem são do driver, não do modelo. Foram lidos só o tipo de cada bloco, o nome da ferramenta, o nome do arquivo e o texto da prova. |
+| A tela, no app 0.1.11 instalado no Windows, tema escuro | Na conversa do bot de prova, a mensagem da véspera e a desta prova aparecem com uma linha vazia entre as frases. Na tarefa de prova, aberta pelo quadro, a mensagem do bot aparece do mesmo jeito. Um agente abriu as duas telas e só olhou: não enviou nada. |
+
+O aparelho de teste desta prova foi revogado. Na conversa do bot "Prova dos blocos" ficou mais uma troca. As duas capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, `22` e `23`.
+
+A conta da tarefa de prova da véspera, lida na tela: 1 tentativa, 4 s, US$ 0,4498, 63.795 tokens de entrada e 120 de saída. É o preço de rodar no modelo padrão do motor; a tarefa da terceira rodada, no haiku e com a revisão do juiz, custou US$ 0,0269.
+
+Segue sem ser visto: os eventos do motor, lidos direto; a resposta chegando aos poucos na tela, com a separação; a tela no macOS e no tema claro; dois blocos de texto seguidos sem ferramenta no meio, que o motor não produziu; o Codex e o Antigravity com motor de verdade.
 
 ### Decisões que são do titular
 
