@@ -1748,7 +1748,23 @@ Em 07/12 saiu a versão 0.1.12, de `bb1ce4b` (merge do PR 147). O roteiro de rel
 | Publicação | Feita pelo titular em 07/12, depois do ensaio da aprovação. Lido no GitHub depois: o release é público e o mais recente, a etiqueta `desktop-v0.1.12` aponta para `bb1ce4b`, e o `publicado.json` foi gravado. |
 | Atualização vista num app instalado, com `-Clicar` | 6 de 6 passos, da 0.1.11 para a 0.1.12, em cerca de sete segundos do aviso ao app reaberto. As três capturas saíram e foram olhadas. O app novo apagou o pacote baixado. |
 
-Não coberto, desta versão: o clique único no botão destacado da barra de tarefas num app instalado; a correção só tem o teste da janela. O QA no Sandbox não passa por pedido de aprovação nem pela barra de tarefas.
+Não coberto, desta versão: o clique único no botão destacado da barra de tarefas num app instalado; a correção só tem o teste da janela. O QA no Sandbox não passa por pedido de aprovação nem pela barra de tarefas. O clique foi visto depois, na máquina virtual (seção seguinte).
+
+### Um clique no botão destacado, na 0.1.12 (2026-12-07)
+
+Pedido do titular, logo depois da publicação: ver na máquina virtual o clique no botão destacado. O app da máquina, na 0.1.11, recebeu o instalador da 0.1.12 publicado, copiado para ela, com o SHA-256 igual ao do release e a assinatura válida, instalado em silêncio. O instalador fechou o app e não o reabriu; o app foi aberto à mão, pareado e na mesma sessão. Os pedidos vieram de uma conversa com o bot do Claude Code, no `haiku`, contra o servidor do Pi. Ninguém aprovou nem negou pedido.
+
+| Passo | Na máquina virtual | No servidor |
+|---|---|---|
+| Pedido ao bot para gravar um arquivo, e o app minimizado logo depois | O botão do app na barra ficou vermelho, destacado, uns três segundos depois de minimizar, e assim seguiu por mais de vinte segundos | Um pedido `Write` pendente, com o caminho e o conteúdo |
+| Um clique no botão destacado | Um segundo depois, a janela de volta, na conversa, com o cartão "Pedido de aprovação · Write", "Aprovar" e "Negar"; três segundos depois, o botão no azul do app ativo | Nada mudou |
+| "Parar", o mesmo pedido de novo e o app minimizado | Destaque uns três segundos depois, e por mais de quinze | Um pedido `Write` pendente |
+| Um clique no botão destacado | De novo a janela de volta no primeiro clique, com o cartão do pedido, e o botão no azul do app ativo três segundos depois | Nada mudou |
+| "Parar" | As duas respostas como "Resposta interrompida", com os pedidos "Expirada" | Nenhum arquivo gravado |
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `127` a `132`. Na 0.1.11, na mesma máquina, o mesmo clique precisou de dois cliques duas vezes (seção "O clique na faixa, o Codex e o botão destacado na barra de tarefas, no tema claro").
+
+Não feito nem visto: o clique no botão destacado com a janela maximizada antes de minimizar, e com o pedido vindo de uma tarefa do quadro em vez de uma conversa; o atualizador do próprio app na máquina virtual, que não mostrou o aviso da versão nova antes da troca.
 
 ### Decisões que são do titular
 
