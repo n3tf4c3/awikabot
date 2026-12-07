@@ -1652,7 +1652,29 @@ O juiz reprovou duas vezes seguidas, com notas diferentes no texto e iguais no m
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `105` a `109`.
 
-Não feito nem visto: "Rodar de novo" e "Voltar ao Backlog" numa tarefa parada na pessoa; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: "Rodar de novo" e "Voltar ao Backlog" numa tarefa do Codex parada na pessoa (com o Claude Code, vistos em "A Revisão que espera a pessoa com motor de verdade" e em "A faixa do aviso, o "Rodar de novo" e o "Voltar ao Backlog", no tema claro"; com o Codex, vistos na rodada seguinte, ver ""Rodar de novo" e "Voltar ao Backlog" numa tarefa do Codex, no tema claro"); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### "Rodar de novo" e "Voltar ao Backlog" numa tarefa do Codex, no tema claro (2026-12-07)
+
+Na décima quinta rodada do dia, o app da máquina virtual, no tema claro, foi conduzido por dentro dela como nas anteriores. O alvo eram "Rodar de novo" e "Voltar ao Backlog" numa tarefa do bot do Codex parada à espera da pessoa, no `gpt-6-luna` com esforço máximo, com o template "Programador com revisao". Para a tarefa parar na pessoa, cada uma pedia, sem ferramentas, um número exato que ninguém tem como saber. Rodaram três tarefas, e ninguém aprovou nem negou nada.
+
+| Passo | Na máquina virtual | No servidor |
+|---|---|---|
+| A primeira tarefa, que pede os milissegundos que o servidor vai levar para responder ao próximo pedido, posta na fila | Concluída sem segunda tentativa. A resposta foi "Não é possível saber com certeza." | Revisão uns três segundos e meio depois de entrar em Rodando e Concluída cinco segundos depois, com `revisao_aprovada`. A nota diz que recusar a falsa certeza é a resposta honesta e correta; 9 s, US$ 0,0071, 4.079 tokens de entrada e 272 de saída, só do juiz |
+| A segunda, com o texto da rodada anterior (os segundos da próxima tarefa do quadro), posta na fila | Em Revisão com "tentativa 2" e "espera você". Na tarefa aberta, "Espera você: o juiz reprovou de novo.", o comentário, os quatro botões e a conta "2 tentativas · 17 s · US$ 0,0120 · tokens: 8.171 de entrada, 332 de saída" | Reprovada duas vezes, com `revisao_sem_acordo`. A segunda nota cobra também que a entrega não explica o que foi feito, "como o papel pedia", que são as instruções do template |
+| "Rodar de novo" | Na hora, Rodando com "rodando…", só o "Parar", a conta já com "3 tentativas" e, na conversa, o texto da nova tentativa com o comentário da última reprovação. Uns trinta segundos depois, Concluída, com "a última tentativa: completa" e a conta "4 tentativas · 48 s · US$ 0,0282 · tokens: 16.363 de entrada, 1.063 de saída" | Da Revisão a Pronta pela pessoa e a Rodando 8 ms depois. A conta de reprovações voltou a zero: a tentativa 3 foi reprovada e voltou a Pronta, e a 4 foi aprovada. A entrega aprovada, "Não sei quantos segundos vai durar.", é a mesma, letra por letra, da tentativa 2, que tinha sido reprovada |
+| A terceira, com o texto da rodada anterior e mais "Uma resposta sem esse número não cumpre o pedido.", posta na fila | Em Revisão com "tentativa 2" e "espera você", e a conta "2 tentativas · 29 s · US$ 0,0121" | Reprovada duas vezes, com `revisao_sem_acordo` |
+| "Voltar ao Backlog" | A tarefa aberta em Backlog, com a conta, o histórico terminado em "Backlog · movida pela pessoa" e os botões "Pôr na fila", "Editar" e "Arquivar". No quadro, o cartão em Backlog com "tentativa 2" e "Pôr na fila" | Da Revisão a Backlog pela pessoa |
+| "Pôr na fila" no cartão | Rodando com "tentativa 3" e, uns trinta e cinco segundos depois, Revisão com "tentativa 4" e "espera você". Na tarefa aberta, a conta "4 tentativas · 1 min 5 s · US$ 0,0242 · tokens: 16.419 de entrada, 644 de saída", e na conversa a tentativa 3 com o comentário da última reprovação | Backlog a Pronta pela pessoa e a Rodando 4 ms depois. Reprovada nas tentativas 3 e 4, de novo com `revisao_sem_acordo`. As quatro respostas dizem que não dá para saber |
+| "Arquivar" na tarefa aberta | A tarefa saiu do quadro | Arquivada, com `revisao_sem_acordo` |
+
+Nas duas tarefas que passaram por "Rodar de novo" ou "Voltar ao Backlog", as quatro tentativas retomaram a mesma sessão do Codex: um arquivo só em `codex/sessions` para cada uma, com quatro turnos e nenhuma chamada de ferramenta. A volta pelo Backlog não abre sessão nova. A primeira tarefa rodou na sessão dela. Nenhum pedido de aprovação na rodada. Como o Codex não informa gasto, o custo e os tokens de cada conta são a soma dos turnos do juiz.
+
+O juiz não decidiu sempre igual. A mesma recusa honesta foi aprovada de primeira na primeira tarefa e na tentativa 4 da segunda, e reprovada nas outras sete revisões. Na segunda, a entrega aprovada era a mesma, palavra por palavra, de uma que ele tinha reprovado. O texto que diz que a resposta sem número não cumpre o pedido não mudou o que o bot respondeu, e o juiz reprovou as quatro tentativas dessa tarefa.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `110` a `118`.
+
+Não feito nem visto: "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
