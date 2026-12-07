@@ -1597,6 +1597,19 @@ O primeiro clique que não traz a janela apareceu duas vezes, nesta rodada e na 
 
 Não feito nem visto: "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; a tarefa do Codex até a revisão do juiz, no tema claro; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
+### Release 0.1.12: preparação (2026-12-07)
+
+A 0.1.12 leva a quem já instalou o conserto do PR 141: com a janela minimizada e o botão destacado pelo aviso de um pedido, um clique no botão da barra de tarefas volta a trazer a janela. O app passou a recolher os avisos do sistema só com a janela ativa e à mostra; antes ele os recolhia entre a ativação e a restauração, e o Windows perdia a restauração. Fora isso, do pacote da 0.1.11 para cá, o código do app só mudou em testes da janela, que deixaram de depender de quanto a resposta dura.
+
+- **Versão 0.1.12** declarada, para o QA partir da 0.1.11 publicada.
+- **Gate de segurança não reemitido**: o de `93d93fb` leu o app até `427b0d2`, e desde então o código do app mudou só na regra de quando a janela está na frente e nos testes. O servidor não vai no pacote.
+
+| Verificação | Resultado |
+|---|---|
+| Suíte e `pnpm verificar`, na árvore da versão | `pnpm lint`, `pnpm server:build` e `pnpm typecheck` limpos; `pnpm test` com 212 (core) e 1166 (celular) testes, todos passaram, e 933 no servidor, dos quais 932 passaram. O que falhou roda `deploy/testes/testar.sh` e estourou o prazo de dez minutos, com a máquina ocupada por uma máquina virtual; rodado sozinho pelo Git Bash logo depois, passou nos 72 casos em 801 segundos, uns quatro vezes o de costume. `pnpm verificar` com 49 de 49, com o motor simulado. O workspace do Cargo não rodou nesta árvore: só a versão mudou nele, e o lockfile foi conferido com `cargo metadata --locked`; fica com a CI e com as conferências do candidato. |
+
+Segue o roteiro: o merge do PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
