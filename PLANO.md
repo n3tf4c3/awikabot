@@ -1689,6 +1689,25 @@ A 0.1.12 leva a quem já instalou o conserto do PR 141: com a janela minimizada 
 
 Segue o roteiro: o merge do PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular.
 
+### Release 0.1.12: resultado (2026-12-07)
+
+Em 07/12 saiu a versão 0.1.12, de `bb1ce4b` (merge do PR 147). O roteiro de release rodou inteiro pela décima terceira vez. O PR da versão, 143, ficou quase uma hora sem nenhum job da CI, durante uma queda do GitHub Actions; um merge da `main` no branch e a volta do Actions o destravaram.
+
+| Verificação | Resultado |
+|---|---|
+| Conferências do candidato, em `57f10e0` (merge do PR 143) | Reprovadas no `cargo deny`, depois dos testes do workspace Cargo: RUSTSEC-2026-0649 e RUSTSEC-2026-0650, novos, no `serde_json` 1.0.154, e o `pin-project-lite` 0.2.18, retirado do crates.io. O segundo aviso, a pilha que estoura ao ler um `Value` de entrada não confiável, alcança o app, que lê as respostas do servidor com o `serde_json`. |
+| PR 147 | Só o lockfile: `serde_json` 1.0.157 e `pin-project-lite` 0.2.19. Antes do PR, o `cargo deny` sem aviso, rustfmt e clippy limpos e os 606 testes do workspace Cargo passaram; os três jobs da CI aprovados. |
+| Conferências do candidato, em `bb1ce4b` | Aprovadas, sem mudança pendente, na primeira rodada. Rodadas pelo PowerShell, sem `sh` no PATH: o teste que roda `deploy/testes/testar.sh` se pula; os 72 casos passaram à parte, na árvore da versão, e o job `suite` da CI os roda. |
+| Pacote assinado | Na primeira tentativa, executável e instalador, com o mesmo certificado da 0.1.11 e o Inno Setup 6.7.3. A sessão do certificado foi aberta pelo titular antes das conferências e não caiu. |
+| Conferência dos artefatos | Aprovada. |
+| Sandbox, pacote assinado, partindo da 0.1.11 publicada, sem rede | 43 de 43 passos, com o Smart App Control ligado, de primeira. |
+| Sandbox, pacote assinado, partindo da 0.1.11 publicada, com rede e marca de download | 43 de 43 passos, com o Smart App Control ligado, de primeira. As duas capturas da janela foram olhadas: o rascunho de volta no campo e a tela de pareamento depois de desparear. |
+| Rascunho no GitHub | Ensaiado antes, sem enviar nada. Criado com os três arquivos, baixado de volta e comparado com os conferidos. |
+| Publicação | Feita pelo titular em 07/12, depois do ensaio da aprovação. Lido no GitHub depois: o release é público e o mais recente, a etiqueta `desktop-v0.1.12` aponta para `bb1ce4b`, e o `publicado.json` foi gravado. |
+| Atualização vista num app instalado, com `-Clicar` | 6 de 6 passos, da 0.1.11 para a 0.1.12, em cerca de sete segundos do aviso ao app reaberto. As três capturas saíram e foram olhadas. O app novo apagou o pacote baixado. |
+
+Não coberto, desta versão: o clique único no botão destacado da barra de tarefas num app instalado; a correção só tem o teste da janela. O QA no Sandbox não passa por pedido de aprovação nem pela barra de tarefas.
+
 ### Decisões que são do titular
 
 - **Mac sem Mac**: a CI do GitHub compila e testa no macOS, sem custo num repositório público, mas ninguém abre a tela. O passo 5 depende de alguém com Mac e da conta de desenvolvedor da Apple, a mesma que o TestFlight do iOS exige. Em 30/11 o titular escolheu seguir só com a CI, sem a conta por enquanto (ver "Passo 5: plano do macOS").
