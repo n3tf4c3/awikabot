@@ -146,6 +146,14 @@ fn etiqueta_do_aviso(aprovacao_id: &str) -> String {
     format!("{ETIQUETA_DE_APROVACAO}{aprovacao_id}")
 }
 
+/// A janela está na frente quando é a ativa e está à mostra, não só ativa. No Windows, o clique
+/// no botão da barra de tarefas ativa a janela minimizada e só depois manda restaurá-la; se o
+/// app recolhe os avisos do sistema nesse meio tempo, o Windows perde a restauração, e a janela
+/// fica ativa e minimizada até um segundo clique. Visto numa máquina virtual com o Windows 11.
+fn esta_na_frente(window: &Window) -> bool {
+    window.is_window_active() && window.is_visible()
+}
+
 // O sinal leva um evento do contrato, e cada um sai da fila na hora em que chega: ver `Sinal`.
 #[allow(clippy::large_enum_variant)]
 enum DoFluxo {
@@ -285,7 +293,8 @@ pub struct Janela {
     /// O último campo que teve o teclado: é para ele que o teclado volta depois de um clique num botão.
     ultimo_campo: Option<FocusHandle>,
     desta_janela: AnyWindowHandle,
-    /// A janela está na frente: quem está olhando para ela não precisa de aviso do sistema.
+    /// A janela está na frente, ativa e à mostra (`esta_na_frente`): quem está olhando para ela
+    /// não precisa de aviso do sistema.
     na_frente: bool,
     /// Se a janela está na tela ou só o ícone na bandeja.
     presenca: Presenca,
@@ -302,7 +311,7 @@ pub struct Janela {
     /// A pessoa já recolheu ou abriu a barra nesta abertura: só então a largura muda aos poucos.
     /// A barra que abre com o app aparece já na largura dela.
     barra_alternada: bool,
-    _observadores: [Subscription; 3],
+    _observadores: [Subscription; 4],
 }
 
 /// Quanto esperar, depois da última tecla, para gravar os rascunhos no disco.
@@ -379,7 +388,8 @@ impl Janela {
                 tema::usar(tema_para(window));
                 window.refresh();
             }),
-            cx.observe_window_activation(window, |janela: &mut Self, window, cx| janela.ao_mudar_de_plano(window.is_window_active(), cx)),
+            cx.observe_window_activation(window, |janela: &mut Self, window, cx| janela.ao_mudar_de_plano(esta_na_frente(window), cx)),
+            cx.observe_window_visibility(window, |janela: &mut Self, _, window, cx| janela.ao_mudar_de_plano(esta_na_frente(window), cx)),
             // O "Sair", a atualização e o Windows desligando encerram o app: o que a pessoa digitou
             // por último, ainda à espera de ir para o disco, vai agora.
             cx.on_app_quit(|janela: &mut Self, _| {
@@ -397,7 +407,7 @@ impl Janela {
             foco_pendente: None,
             ultimo_campo: None,
             desta_janela: window.window_handle(),
-            na_frente: window.is_window_active(),
+            na_frente: esta_na_frente(window),
             presenca: Presenca::NaTela,
             com_bandeja: false,
             avisados: HashSet::new(),
@@ -1044,7 +1054,8 @@ impl Janela {
     fn ao_mudar_de_plano(&mut self, na_frente: bool, cx: &mut Context<Self>) {
         self.na_frente = na_frente;
         if na_frente {
-            // De volta ao app, os avisos já cumpriram o papel.
+            // De volta ao app, os avisos já cumpriram o papel. Só com a janela já restaurada: ver
+            // `esta_na_frente`.
             for aprovacao_id in std::mem::take(&mut self.avisados) {
                 cx.dismiss_system_notification(&etiqueta_do_aviso(&aprovacao_id));
             }
