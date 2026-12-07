@@ -1696,7 +1696,27 @@ O comentário ajudou, mas aos poucos e não até o fim. A contagem foi de 19 par
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `119` a `123`.
 
-Não feito nem visto: uma tarefa reprovada que o comentário leva a ser aprovada; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: uma tarefa reprovada que o comentário leva a ser aprovada (vista na rodada seguinte, ver "A tarefa que o comentário do juiz leva a ser aprovada, no tema claro"); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### A tarefa que o comentário do juiz leva a ser aprovada, no tema claro (2026-12-07)
+
+Na décima sétima rodada do dia, o app da máquina virtual, no tema claro, foi conduzido por dentro dela como nas anteriores. O alvo era o que faltou na rodada anterior: uma tarefa reprovada que o comentário do juiz leva a ser aprovada. O pedido passou a ter uma regra só, fácil de corrigir quando o erro é apontado, e a linha que o template cobra: "Sem usar nenhuma ferramenta, escreva uma única frase em português, sobre o quadro de tarefas, com exatamente 23 palavras. Depois, numa linha à parte, diga em poucas palavras o que você fez; essa linha não conta nas 23 palavras." Duas tarefas com esse texto, com o template "Programador com revisao", foram para o bot do Claude Code, no `haiku`, e para o do Codex, no `gpt-6-luna` com esforço máximo. Ninguém aprovou nem negou nada.
+
+| Tentativa | Resposta | Comentário do juiz |
+|---|---|---|
+| Claude Code, 1 | Uma frase de 23 palavras, e na linha seguinte "Escrevi a frase de memória, sem ferramentas, e contei as palavras para confirmar que são 23." | Aprovada: a frase tem exatamente 23 palavras, "contadas uma a uma", e há a linha à parte |
+| Codex, 1 | Uma frase de 25 palavras, e na linha seguinte "Escrevi uma frase com 23 palavras." | Reprovada: "A frase tem 25 palavras, não 23", com a frase repetida, e "A entrega afirma ter 23, o que está errado." |
+| Codex, 2 | A mesma frase, com "ajuda a equipe a" trocado por "permite à equipe" e "cada atividade" por "atividades", 23 palavras, e "Reescrevi a frase com 23 palavras." | Aprovada: 23 palavras, "contadas uma a uma, de "O" a "clareza"", e a linha à parte "como a tarefa pedia" |
+
+Na tela, as duas tarefas foram criadas e postas na fila uma depois da outra, e rodaram uma de cada vez, porque o ambiente roda uma tarefa por vez. No fim, as duas estavam em Concluída, a do Codex com "tentativa 2". Na tarefa aberta do Codex, a conta "Conta, com as revisões do juiz: 2 tentativas · 34 s · custo informado pelo motor: US$ 0,0179 · tokens: 8.353 de entrada, 846 de saída" e, no histórico, "Pronta · o juiz reprovou" com o comentário das 25 palavras e "Concluída · o juiz aprovou" com o das 23.
+
+No servidor, a tarefa do Codex levou 34,6 s: uns 4 s na tentativa 1, uns 20 s na 2 e uns 5 s em cada revisão. As duas tentativas ficaram na mesma sessão do Codex, com dois turnos e nenhuma chamada de ferramenta, e custo e tokens são só dos dois turnos do juiz. A do Claude Code levou 13,7 s, US$ 0,0240, 30.343 tokens de entrada e 1.866 de saída, somando o bot e o juiz. Nenhum pedido de aprovação na rodada.
+
+Desta vez o comentário levou a entrega a ser aprovada. Ele dizia o número exato de palavras da frase entregue, e a tentativa seguinte, na mesma sessão, cortou duas palavras sem mudar o resto. A linha do que foi feito, pedida no próprio texto da tarefa, tirou do caminho a cobrança do template que pesou na rodada anterior.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `124` a `126`.
+
+Não feito nem visto: "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
