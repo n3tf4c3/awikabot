@@ -1537,7 +1537,7 @@ Na oitava rodada do dia, o app 0.1.11 da máquina virtual de teste, no tema clar
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `65` a `71`.
 
-Não feito nem visto: o aviso do sistema como faixa na tela; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa, e por isso o "Parar" com um comando do bot já rodando; no tema claro, "Rodar de novo" e "Voltar ao Backlog" na Revisão; os dois apps na mesma captura; o Codex e o Antigravity na máquina virtual; o macOS e o celular.
+Não feito nem visto: o aviso do sistema como faixa na tela (vista em 07/12, na seção "A faixa do aviso, o "Rodar de novo" e o "Voltar ao Backlog", no tema claro"); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa, e por isso o "Parar" com um comando do bot já rodando; no tema claro, "Rodar de novo" e "Voltar ao Backlog" na Revisão (clicados em 07/12, na mesma seção); os dois apps na mesma captura; o Codex e o Antigravity na máquina virtual; o macOS e o celular.
 
 ### Os blocos de texto chegando na tela, no tema claro (2026-12-07)
 
@@ -1552,6 +1552,29 @@ Na nona rodada do dia, o mesmo app da máquina virtual, no tema claro, conduzido
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `72` a `74`.
 
 Não feito nem visto: os eventos do motor, lidos direto; o texto de um bloco chegando aos poucos na tela; dois blocos de texto seguidos sem ferramenta no meio; a separação no Codex e no Antigravity com motor de verdade; o macOS.
+
+### A faixa do aviso, o "Rodar de novo" e o "Voltar ao Backlog", no tema claro (2026-12-07)
+
+Na décima rodada do dia, o app da máquina virtual, no tema claro, foi conduzido por dentro dela como nas duas rodadas anteriores, com o servidor ainda na `01e6b74` e o bot do Claude Code no `haiku`. Ninguém aprovou nem negou pedido, e ninguém clicou em "Aprovar entrega".
+
+| Passo | Na máquina virtual | No servidor |
+|---|---|---|
+| Duas tarefas iguais à da oitava rodada (a primeira linha de um arquivo que não existe, sem ferramentas em nenhuma tentativa, com a revisão pelo juiz), postas na fila uma depois da outra | Cada uma em Revisão com "tentativa 2" e "espera você", e os quatro botões na tarefa aberta | Duas reprovações em cada uma, e `revisao_sem_acordo` |
+| "Rodar de novo" na primeira | Na hora, Rodando com "rodando…", só o "Parar", a conta já com "3 tentativas" e o pedido da nova tentativa com o comentário da última reprovação. Uns cinquenta segundos depois, Concluída, com "a última tentativa: completa" e a conta "3 tentativas · 30 s · custo informado pelo motor: US$ 0,0323 · tokens: 94.063 de entrada, 2.609 de saída" | Da Revisão a Pronta pela pessoa, a Rodando pela fila e a Concluída por `revisao_aprovada`: o juiz aprovou uma resposta igual às duas que tinha reprovado, sem a linha e com a explicação. As reprovações da tarefa voltaram a zero |
+| "Arquivar" na concluída | A tarefa saiu do quadro | Arquivada |
+| "Voltar ao Backlog" na segunda | A tarefa aberta em Backlog, com "Pôr na fila", "Editar" e "Arquivar", a conta "2 tentativas · 20 s · custo informado pelo motor: US$ 0,0200 · tokens: 60.030 de entrada, 1.629 de saída" e a conversa; no quadro, o cartão no Backlog com "tentativa 2", e a coluna Revisão sumiu | Da Revisão ao Backlog pela pessoa |
+| "Pôr na fila" na tarefa aberta | Um minuto depois, de novo em Revisão, com "Espera você: o juiz reprovou de novo." e a conta "4 tentativas · 41 s · custo informado pelo motor: US$ 0,0472 · tokens: 126.597 de entrada, 3.015 de saída" | Do Backlog a Pronta pela pessoa, mais duas tentativas, uma reprovação e `revisao_sem_acordo`: a volta ao Backlog zerou as reprovações, e a conta somou as quatro tentativas, como a tela |
+| "Arquivar" | A tarefa saiu do quadro | Arquivada ainda em Revisão |
+| Um aviso de teste do Windows, mandado pelo PowerShell, e a página de notificações das Configurações | A faixa do teste apareceu no canto da tela. Nas Configurações, as notificações ligadas, o "Não incomodar" desligado e o awikabot com "Barras de notificação, Sons" | — |
+| Uma tarefa que pede para gravar um arquivo, posta na fila, e o app minimizado logo depois, com uma captura a cada segundo | Na segunda captura depois de minimizar, a faixa "awikabot", "teste2 pede aprovação" e "Abra o awikabot para ver o pedido e decidir.", sem o arquivo nem o conteúdo, e o botão do app destacado na barra de tarefas. A faixa ficou em seis capturas seguidas, uns seis segundos, e sumiu | Um pedido `Write` pendente, uns três segundos depois de a tarefa ir para a fila |
+| O botão do app na barra de tarefas | O primeiro clique não trouxe a janela, que seguiu minimizada; o segundo trouxe o quadro, com o cartão em Rodando com "espera aprovação" e o bot com "aguardando aprovação" na lateral | Nada mudou |
+| "Parar" no cartão, e "Arquivar" na tarefa aberta | Falhou com "parada", o pedido "Expirada" e a conta "1 tentativa · 1 min 59 s · custo e tokens: o motor não informou"; depois a tarefa saiu do quadro | `turno_parado` e o pedido `expirada`; arquivada |
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `75` a `83`.
+
+A faixa do aviso do app aparece na máquina virtual. Por que nenhuma captura da oitava rodada a mostrou não foi apurado, e o primeiro clique na barra de tarefas que não trouxe a janela aconteceu uma vez só, sem causa conhecida.
+
+Não feito nem visto: o clique na faixa; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; os dois apps na mesma captura; o Codex e o Antigravity na máquina virtual; o macOS e o celular.
 
 ### Decisões que são do titular
 
