@@ -1468,7 +1468,27 @@ Na quarta rodada do dia, ainda com o app 0.1.11 instalado no Windows, o servidor
 
 O gasto da rodada foi de US$ 0,0272. As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `41` a `45`.
 
-Não feito nem visto: o outro aparelho como um segundo app na tela, no Sandbox ou num celular; o "Parar" com um comando do bot rodando, que pede aprovar o comando; os quatro botões da Revisão que espera a pessoa; o tema claro, o macOS e o celular.
+Não feito nem visto, até essa rodada (os botões da Revisão que espera a pessoa, menos "Aprovar entrega", foram vistos no mesmo dia, na seção seguinte): o outro aparelho como um segundo app na tela, no Sandbox ou num celular; o "Parar" com um comando do bot rodando, que pede aprovar o comando; os quatro botões da Revisão que espera a pessoa; o tema claro, o macOS e o celular.
+
+### A Revisão que espera a pessoa com motor de verdade (2026-12-07)
+
+Na quinta rodada do dia, ainda com o app 0.1.11 instalado no Windows, o servidor na `01e6b74` e o bot no `haiku`, tudo foi feito pela janela, sem outro aparelho. Seis tarefas foram criadas pelo formulário, com o template que pede a revisão pelo juiz, e todas pediam a primeira linha de um arquivo que não existe, sem usar ferramentas. Ninguém aprovou nem negou pedido, e ninguém clicou em "Aprovar entrega".
+
+| Passo | Na janela daqui | No servidor |
+|---|---|---|
+| A primeira tarefa, posta na fila | O cartão em Revisão, com "tentativa 2", o selo "espera você" e nenhum botão. Aberta, a tarefa diz "Espera você: o juiz reprovou de novo.", traz o comentário do juiz e os quatro botões: "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar" | Duas reprovações seguidas, e a tarefa em Revisão com `revisao_sem_acordo` |
+| "Rodar de novo" | A tarefa foi direto a Rodando, com "tentativa 3" e o pedido que começa pelo aviso de nova tentativa e traz o comentário do juiz | Da Revisão a Pronta pela pessoa e a Rodando pela fila, 8 ms depois, com as reprovações zeradas. O juiz aprovou a terceira tentativa, que dizia de novo não saber a linha, e a tarefa foi a Concluída |
+| Duas tarefas com o mesmo pedido, cada uma com outro arquivo | Foram a Concluída | O juiz aprovou as duas na primeira tentativa |
+| Uma tarefa que diz que a resposta sem a linha não cumpre o pedido | O cartão em Rodando com "espera aprovação"; o agente clicou em "Parar" no cartão | Reprovada uma vez. Na segunda tentativa o bot pediu um `Bash` para ler o arquivo; a tarefa foi a Falhou com `parada`, e o pedido ficou `expirada` |
+| Duas tarefas que dizem ainda que nenhuma tentativa pode usar ferramenta | As duas em Revisão com "espera você" | Duas reprovações cada, sem nenhum pedido de ferramenta |
+| "Voltar ao Backlog" na primeira delas | A tarefa foi ao Backlog com "Pôr na fila", "Editar" e "Arquivar", e com a conta e a conversa mantidas | Da Revisão ao Backlog pela pessoa. O desfecho segue `revisao_sem_acordo` até a próxima tentativa |
+| "Arquivar" na outra | Sem confirmação, a tarefa saiu do quadro, e a coluna Revisão sumiu, porque ficou vazia | Arquivada ainda em Revisão |
+
+As seis tarefas foram arquivadas pela janela. O gasto da rodada foi de US$ 0,0985, quase tudo nas revisões do juiz. As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `46` a `50`.
+
+O juiz não decidiu igual para entregas iguais. A mesma resposta, de que a linha era desconhecida porque o pedido proibia ferramentas, foi reprovada duas vezes na primeira tarefa e aprovada na terceira tentativa dela. Dois minutos depois, foi aprovada de primeira nas duas tarefas de pedido igual. Isso entrou em `docs/limitacoes.md`.
+
+Não feito nem visto: "Aprovar entrega", que é da pessoa; o "Parar" com um comando do bot rodando; o outro aparelho como um segundo app na tela, no Sandbox ou num celular; o tema claro, que no app de release segue a aparência do Windows e pede mudar a configuração do sistema; o macOS e o celular.
 
 ### Decisões que são do titular
 
