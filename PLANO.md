@@ -1502,7 +1502,24 @@ Na sexta rodada do dia, com o mesmo app, o servidor ainda na `01e6b74` e o Codex
 
 As duas tarefas foram arquivadas pela janela. As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `51` a `55`.
 
-Não feito nem visto: uma tarefa do Codex com o comando aprovado, que é da pessoa, e o "Parar" com o comando já rodando; "Mandar de novo" depois da parada, retomando a sessão; o juiz no Codex; uma tarefa do Antigravity, que não está pronto no catálogo; o outro aparelho como um segundo app na tela; o tema claro, o macOS e o celular.
+Não feito nem visto, até essa rodada (o segundo app e o tema claro foram vistos no mesmo dia, numa máquina virtual, na seção seguinte): uma tarefa do Codex com o comando aprovado, que é da pessoa, e o "Parar" com o comando já rodando; "Mandar de novo" depois da parada, retomando a sessão; o juiz no Codex; uma tarefa do Antigravity, que não está pronto no catálogo; o outro aparelho como um segundo app na tela; o tema claro, o macOS e o celular.
+
+### Dois apps e o tema claro com motor de verdade (2026-12-07)
+
+Na sétima rodada do dia, o mesmo app 0.1.11 foi instalado numa máquina virtual de teste com o Windows 11 no tema claro, pelo instalador assinado da release `desktop-v0.1.11`, baixado dentro dela: o SHA-256 bateu com o `SHA256SUMS` da release, e o Windows deu a assinatura como válida. Ele foi pareado com o servidor do Pi, ainda na `01e6b74`, como um segundo aparelho, e seguiu a aparência do Windows da máquina. O console do VMware não aceita os cliques da automação; a máquina foi conduzida pela Área de Trabalho Remota. Os dois apps ficaram abertos no mesmo ambiente, o daqui no tema escuro, com o bot no `haiku`. Ninguém aprovou nem negou pedido.
+
+| Passo | Num app | No outro | No servidor |
+|---|---|---|---|
+| Uma tarefa que pede para gravar um arquivo, criada na máquina virtual | O formulário e o quadro no tema claro | A tarefa apareceu no Backlog daqui, sem clique | Criada no Backlog |
+| "Pôr na fila" daqui | O cartão foi a Rodando com "espera aprovação" | Na máquina virtual, o mesmo cartão e o bot com "aguardando aprovação"; aberta lá, a tarefa trouxe o cartão "Pedido de aprovação · Write" com o caminho e o conteúdo do arquivo | Um pedido `Write` pendente |
+| "Parar" na tarefa aberta na máquina virtual | Falhou com "parada", "Resposta interrompida", o pedido "Expirada" e "custo e tokens: o motor não informou" | Aqui o cartão foi a Falhou com "parada", sem clique | `turno_parado` e o pedido `expirada`; o arquivo não existe |
+| "Arquivar" daqui, com a tarefa aberta na máquina virtual | A tarefa saiu do quadro | A máquina virtual voltou ao quadro com o aviso "A tarefa foi arquivada em outro aparelho." | Arquivada |
+| Uma tarefa com a revisão pelo juiz, criada daqui e posta na fila pela máquina virtual | A tarefa apareceu na máquina virtual sem clique | Lá, a coluna Revisão com "juiz revisando…" e, depois, a tarefa em Concluída com o comentário do juiz e a conta "1 tentativa · 7 s · US$ 0,0085 · tokens: 28.040 de entrada, 224 de saída", no tema claro | Concluída pelo juiz, com a conta igual à da tela |
+| "Arquivar" na máquina virtual | A tarefa saiu do quadro | Saiu também do quadro daqui | Arquivada |
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `56` a `64`.
+
+Não feito nem visto: os dois apps lado a lado na mesma captura, porque a Área de Trabalho Remota ocupou a tela inteira e as capturas de um e de outro são de instantes seguidos; no tema claro, a Revisão que espera a pessoa e os seus botões, o cartão de comando e o aviso do sistema; "Aprovar entrega", que é da pessoa; o "Parar" com um comando do bot já rodando; o Codex e o Antigravity na máquina virtual; o macOS e o celular.
 
 ### Decisões que são do titular
 
