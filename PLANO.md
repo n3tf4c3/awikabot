@@ -1351,7 +1351,7 @@ O que a rodada diz além do que foi buscado:
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `15` a `21`. No ambiente de prova da instância do titular há agora cinco tarefas concluídas, duas em Revisão à espera da pessoa e seis arquivos; nada foi arquivado. Nada mudou no código nem no deploy.
 
-Não feito nem visto: "Parar" e "Tirar da fila" com motor de verdade; o clique em "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar" nas duas tarefas que esperam a pessoa; uma tentativa que dá certo depois da reprovação, e com ela se o comentário do juiz ajuda; o cartão de pedido pendente de um `Write` com captura; o aviso do sistema para o pedido que esperou meia hora, que não foi olhado; a tela do "juiz revisando…" com captura; a revisão sem decisão; a linha com um terceiro modelo nas conversas guardadas.
+Não feito nem visto, até essa rodada ("Parar" e "Tirar da fila" foram vistos em 07/12, na seção ""Tirar da fila" e "Parar" com motor de verdade"): "Parar" e "Tirar da fila" com motor de verdade; o clique em "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar" nas duas tarefas que esperam a pessoa; uma tentativa que dá certo depois da reprovação, e com ela se o comentário do juiz ajuda; o cartão de pedido pendente de um `Write` com captura; o aviso do sistema para o pedido que esperou meia hora, que não foi olhado; a tela do "juiz revisando…" com captura; a revisão sem decisão; a linha com um terceiro modelo nas conversas guardadas.
 
 ### Servidor no Pi na `01e6b74`, e os blocos de texto com motor de verdade (2026-12-06)
 
@@ -1394,6 +1394,30 @@ O aparelho de teste desta prova foi revogado. Na conversa do bot "Prova dos bloc
 A conta da tarefa de prova da véspera, lida na tela: 1 tentativa, 4 s, US$ 0,4498, 63.795 tokens de entrada e 120 de saída. É o preço de rodar no modelo padrão do motor; a tarefa da terceira rodada, no haiku e com a revisão do juiz, custou US$ 0,0269.
 
 Segue sem ser visto: os eventos do motor, lidos direto; a resposta chegando aos poucos na tela, com a separação; a tela no macOS e no tema claro; dois blocos de texto seguidos sem ferramenta no meio, que o motor não produziu; o Codex e o Antigravity com motor de verdade.
+
+### "Tirar da fila" e "Parar" com motor de verdade (2026-12-07)
+
+A pedido do titular, uma rodada pelo quadro do app 0.1.11 instalado no Windows, tema escuro, contra a instância do titular no Pi, com o servidor na `01e6b74` e a mesma imagem das rodadas da véspera. Três tarefas de prova no ambiente `prova-motor-real`, sem template, prioridade Normal, com o bot do Claude Code que roda no `haiku`. Um agente conduziu a janela e clicou em "Pôr na fila", "Tirar da fila", "Parar" e "Mandar de novo"; não clicou em "Aprovar" nem em "Negar". Depois de cada passo o banco do servidor foi lido, só para leitura, e bateu com a tela.
+
+| Passo | Na tela | No servidor |
+|---|---|---|
+| "Pôr na fila" numa tarefa que pede um comando | O cartão foi a Rodando com "rodando…" e depois "espera aprovação"; o bot e o ambiente, na lateral, com "aguardando aprovação" | Backlog, Pronta pela pessoa e Rodando pela fila, com 4 ms entre as duas; três segundos depois, um pedido de `Bash` pendente |
+| "Pôr na fila" numa segunda tarefa, com o ambiente ocupado | O cartão ficou em Pronta, com o botão "Tirar da fila" | Pronta pela pessoa; nenhuma tentativa, nenhuma mensagem |
+| "Tirar da fila" nesse cartão, 19 segundos depois | O cartão voltou ao Backlog, com "Pôr na fila" | Pronta para Backlog pela pessoa; zero tentativas, nenhuma mensagem, nenhuma sessão do motor |
+| "Parar" no cartão da primeira, com o pedido pendente havia 50 segundos | O cartão foi a Falhou com "parada" e "Mandar de novo". Na tarefa aberta: "Falhou · parada pela pessoa" no histórico, "Resposta interrompida", o pedido como "Expirada", com o comando, e os botões "Mandar de novo", "Voltar ao Backlog", "Editar" e "Arquivar" | Rodando para Falhou por turno parado, desfecho `parada`; o pedido `expirada` no mesmo instante, resolvido por ninguém; a mensagem do bot `parada`, vazia. Conta: 1 tentativa, 52 s, sem custo nem tokens |
+| "Parar" no cartão da terceira, que pede um texto longo sem ferramenta, 8,9 segundos depois de começar | Falhou com "parada"; na tarefa aberta, "Resposta interrompida" sem texto | Mensagem do bot `parada`, vazia: o texto ainda não tinha começado. Sem custo nem tokens |
+| "Mandar de novo", pela tarefa aberta, e "Parar", também por ela, 17,9 segundos depois | A tentativa nova abriu com o aviso de que o que a anterior deixou na pasta continua lá. O texto chegou aos poucos na tarefa aberta, com "Respondendo…" e só o botão "Parar". O clique saiu quando o texto já estava inteiro na tela; a tarefa foi a Falhou com "parada" e "Resposta interrompida" | Mensagem `parada` com o texto inteiro, 8.224 caracteres. Conta com US$ 0,0079, 40.708 tokens de entrada e 5.188 de saída: o motor informou o gasto, o que só acontece depois do evento que fecha o turno |
+| "Mandar de novo" e "Parar" pela tarefa aberta, 11,8 segundos depois | O texto parou no meio de uma palavra, com "Resposta interrompida"; o cartão, no quadro, com "tentativa 3" e "parada" | Mensagem `parada` com 6.391 caracteres, terminando no mesmo ponto da tela. Conta: 3 tentativas, 38 s, e o mesmo custo de antes |
+
+O que a rodada mostrou além do pedido:
+
+- **A tentativa parada no meio não entra no custo.** Em três das quatro paradas, o motor não informou gasto: a conta da primeira tarefa ficou sem custo, e a da terceira só tem o da tentativa em que o "Parar" chegou depois do fim. As outras três também rodaram no motor, e o que gastaram não aparece em lugar nenhum. É o que a regra já dizia, "soma quando o motor informou", agora visto com o Claude Code de verdade.
+- **O "Parar" que chega depois do fim do texto ainda fecha a tarefa como parada.** Na segunda tentativa da terceira tarefa, a resposta estava inteira e com o gasto informado, e a tarefa foi a Falhou. Entre o fim do texto e a saída do processo do motor há um intervalo em que o clique vale; foi visto uma vez, e o tamanho do intervalo não foi medido.
+- **A sessão do motor fica guardada na tarefa parada**: o campo estava preenchido depois de cada uma das quatro paradas. Se o "Mandar de novo" a retomou não foi conferido.
+
+Ficaram no banco do titular as três tarefas de prova, "Rodada 8: …", uma no Backlog e duas em Falhou. Nenhum aparelho foi pareado: a leitura do servidor foi direto no banco. As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `24` a `30`. A conta toda da rodada que o motor informou foi US$ 0,0079.
+
+Não feito nem visto: o clique em "Voltar ao Backlog", "Editar" e "Arquivar" a partir de Falhou, cujos botões só foram vistos; o "Parar" com um comando do bot rodando, que é o caso em que o driver tem de alcançar o que o motor abriu; o "Parar" durante a revisão do juiz; o "Parar" e o "Tirar da fila" vindos de outro aparelho com a janela aberta; mais de uma tarefa em Pronta e a ordem por prioridade; o aviso do sistema; o tema claro, o macOS e o celular; o Codex e o Antigravity com motor de verdade. O texto chegando aos poucos era um bloco só, então a separação entre blocos segue sem ser vista ao vivo.
 
 ### Decisões que são do titular
 
