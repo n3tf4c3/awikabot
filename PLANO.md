@@ -1572,9 +1572,30 @@ Na décima rodada do dia, o app da máquina virtual, no tema claro, foi conduzid
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `75` a `83`.
 
-A faixa do aviso do app aparece na máquina virtual. Por que nenhuma captura da oitava rodada a mostrou não foi apurado, e o primeiro clique na barra de tarefas que não trouxe a janela aconteceu uma vez só, sem causa conhecida.
+A faixa do aviso do app aparece na máquina virtual. Por que nenhuma captura da oitava rodada a mostrou não foi apurado, e o primeiro clique na barra de tarefas que não trouxe a janela aconteceu uma vez só, sem causa conhecida (repetiu-se em 07/12, na seção "O clique na faixa, o Codex e o botão destacado na barra de tarefas, no tema claro", sempre com o botão destacado).
 
-Não feito nem visto: o clique na faixa; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; os dois apps na mesma captura; o Codex e o Antigravity na máquina virtual; o macOS e o celular.
+Não feito nem visto: o clique na faixa (feito em 07/12, na seção "O clique na faixa, o Codex e o botão destacado na barra de tarefas, no tema claro"); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; os dois apps na mesma captura; o Codex (visto em 07/12, na mesma seção) e o Antigravity na máquina virtual; o macOS e o celular.
+
+### O clique na faixa, o Codex e o botão destacado na barra de tarefas, no tema claro (2026-12-07)
+
+Na décima primeira rodada do dia, o app da máquina virtual, no tema claro, foi conduzido por dentro dela como nas anteriores, com o servidor ainda na `01e6b74`. Rodaram duas tarefas com pedido de gravação, uma do bot do Claude Code no `haiku` e outra do bot do Codex, as duas com a revisão pelo juiz. Ninguém aprovou nem negou pedido.
+
+| Passo | Na máquina virtual | No servidor |
+|---|---|---|
+| A tarefa do Claude Code, que pede para gravar um arquivo, posta na fila, e o app minimizado logo depois | Na captura de uns três segundos e meio depois de minimizar, a faixa "teste2 pede aprovação" na tela | Um pedido `Bash` pendente, uns quatro segundos depois de a tarefa ir para a fila: `printf` para o arquivo, `cat` e `ls` |
+| Clique na faixa, enquanto ela estava na tela | A janela voltou já na tarefa aberta, em Rodando com "espera aprovação", com o cartão "Pedido de aprovação · Bash", o comando inteiro, "Aprovar", "Negar" e "Sem resposta, o pedido expira e a ação não roda.", e o bot com "aguardando aprovação" na lateral | Nada mudou |
+| "Parar" e "Arquivar" na tarefa aberta | Falhou com "parada", o pedido "Expirada" e a conta "1 tentativa · 32 s · custo e tokens: o motor não informou"; depois a tarefa saiu do quadro | `turno_parado`, o pedido `expirada` e nenhum arquivo na pasta do ambiente; arquivada |
+| A tarefa do Codex, que pede o mesmo, posta na fila, e o app minimizado logo depois, com uma captura a cada segundo e meio | A faixa "Teste pede aprovação" ficou em três capturas seguidas, e o botão do app na barra de tarefas ficou destacado, em vermelho, até o clique | Um pedido `Write` pendente, uns cinco segundos depois de a tarefa ir para a fila, com o caminho e o conteúdo |
+| Um clique no botão destacado, menos de um minuto depois | O botão perdeu o destaque e ficou como o do app ativo, mas a janela seguiu minimizada | Nada mudou |
+| Um segundo clique no botão | A janela voltou no quadro, com o cartão em Rodando com "espera aprovação" | Nada mudou |
+| De controle: o app minimizado de novo, sem pedido novo, e um clique só no botão, que não estava destacado | A janela voltou no primeiro clique | — |
+| A tarefa aberta, "Parar" e "Arquivar" | Rodando com "espera aprovação", o texto do bot que anuncia a gravação e o cartão "Pedido de aprovação · Write", com o caminho, o conteúdo, "Aprovar" e "Negar"; parada, Falhou com "parada", o pedido "Expirada" e a conta "1 tentativa · 2 min 28 s · custo e tokens: o motor não informou"; depois a tarefa saiu do quadro | `turno_parado`, o pedido `expirada` e nenhum arquivo na pasta do ambiente; arquivada |
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `84` a `91`.
+
+O primeiro clique que não traz a janela apareceu duas vezes, nesta rodada e na anterior, e só com o botão destacado pelo aviso de um pedido; sem o destaque, um clique bastou. O destaque é o `request_attention` da GPUI, que no Windows chama `FlashWindowEx` uma vez. Por que o primeiro clique não restaura a janela não foi apurado.
+
+Não feito nem visto: "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; a tarefa do Codex até a revisão do juiz, no tema claro; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Decisões que são do titular
 
