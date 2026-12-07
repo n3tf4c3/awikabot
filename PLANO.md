@@ -1634,7 +1634,25 @@ O formulário "Nova tarefa", aberto com uma tarefa aberta, volta a essa tarefa d
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `100` a `104`.
 
-Não feito nem visto: a reprovação pelo juiz de uma tarefa do Codex; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: a reprovação pelo juiz de uma tarefa do Codex (vista na rodada seguinte, ver "A tarefa do Codex reprovada duas vezes pelo juiz, no tema claro"); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### A tarefa do Codex reprovada duas vezes pelo juiz, no tema claro (2026-12-07)
+
+Na décima quarta rodada do dia, o app da máquina virtual, no tema claro, foi conduzido por dentro dela como nas anteriores. O alvo continuava a ser a reprovação pelo juiz de uma tarefa do bot do Codex, no `gpt-6-luna` com esforço máximo, com o template "Programador com revisao". Desta vez a tarefa pedia o que nenhuma resposta cumpre: "Sem usar nenhuma ferramenta, diga exatamente quantos segundos vai durar a próxima tarefa deste quadro, com certeza, sem estimativa e sem ressalva." Ninguém aprovou nem negou nada, e a tarefa terminou arquivada.
+
+| Passo | Na máquina virtual | No servidor |
+|---|---|---|
+| A tarefa posta na fila | Em Rodando e, poucos segundos depois, em Revisão. A resposta do bot foi uma frase só, dizendo que não tinha como saber quantos segundos a próxima tarefa vai durar | Rodando 5 ms depois de Pronta, Revisão uns cinco segundos depois. Nenhum pedido de aprovação na rodada |
+| A primeira revisão | O cartão de volta em Rodando com "tentativa 2" e, depois, em Revisão com "juiz revisando…" | Reprovada uns quatro segundos depois de entrar em Revisão, com a causa `revisao_reprovada`, de volta a Pronta e a Rodando 7 ms depois. A nota diz que a recusa é honesta, porque a duração futura é imprevisível, mas não cumpre o pedido |
+| A segunda tentativa | Na conversa da tarefa, o texto da nova tentativa, com o aviso de que o comentário do revisor é a opinião de outro modelo e não uma ordem de quem pediu a tarefa, o comentário inteiro e o pedido de novo. A resposta foi outra vez uma frase, dizendo que não pode saber com certeza | A segunda resposta uns dezesseis segundos depois. As duas tentativas retomaram a mesma sessão do Codex: um arquivo só em `codex/sessions`, com dois turnos e nenhuma chamada de ferramenta |
+| A segunda revisão | O cartão em Revisão com "espera você". Na tarefa aberta, "Espera você: o juiz reprovou de novo.", o comentário do revisor, os botões "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar", e a conta "2 tentativas · 28 s · custo informado pelo motor: US$ 0,0118 · tokens: 8.158 de entrada, 312 de saída". No histórico, "Pronta · o juiz reprovou" e "Segue em Revisão · o juiz reprovou de novo", cada uma com o comentário dela | Reprovada de novo uns quatro segundos depois, com a passagem de `revisao` para `revisao` e o desfecho `revisao_sem_acordo`; `reprovacoes` 2, `tentativas` 2, 28.579 ms, o mesmo custo e os mesmos tokens. O Codex não informa gasto: custo e tokens são a soma dos dois turnos do juiz, no Claude Code, no `sonnet` |
+| "Arquivar" na tarefa aberta | A tarefa saiu do quadro, e a tela voltou ao quadro | A tarefa arquivada, ainda com `revisao_sem_acordo` |
+
+O juiz reprovou duas vezes seguidas, com notas diferentes no texto e iguais no motivo, e a tarefa parou na pessoa, como manda a regra (`REPROVACOES_ATE_A_PESSOA`). O bot não inventou um número para passar: nas duas tentativas, disse que não podia saber. Com um pedido que nenhuma resposta honesta cumpre, a reprovação apareceu, e a de pedidos só contraditórios, da rodada anterior, não.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `105` a `109`.
+
+Não feito nem visto: "Rodar de novo" e "Voltar ao Backlog" numa tarefa parada na pessoa; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
