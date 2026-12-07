@@ -14,7 +14,9 @@ use awikabot_cliente::despareamento::Revogacao;
 use awikabot_cliente::motores::{Lista, rotulo_da_assinatura};
 use awikabot_cliente::servidor_de_teste::{RespostaFalsa, ServidorDeTeste, ServidorFalso, enviar_direto, obter_direto};
 use awikabot_cliente::sessao::{CofreEmMemoria, Sessao};
-use gpui::{ClipboardItem, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point};
+use gpui::{
+    ClipboardItem, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, WindowVisibility, point,
+};
 
 use super::desenho::{LARGURA_DA_BARRA, LARGURA_DA_BARRA_RECOLHIDA};
 use super::*;
@@ -1229,6 +1231,35 @@ fn com_a_janela_em_segundo_plano_o_pedido_gera_aviso_sem_o_conteudo_e_o_clique_a
             && estados_dos_pedidos(janela) == [AprovacaoEstado::Pendente]
     });
     assert!(na_tela(&mut cx, "aprovar"));
+}
+
+/// O clique no botão da barra de tarefas, no Windows, ativa a janela ainda minimizada e só depois
+/// a restaura. Se o aviso fosse recolhido já na ativação, o Windows perderia a restauração, e a
+/// janela ficaria minimizada até um segundo clique: o aviso só sai com a janela à mostra.
+#[gpui::test]
+fn a_janela_minimizada_ativada_so_recolhe_o_aviso_depois_de_voltar_a_tela(cx: &mut TestAppContext) {
+    let (_servidor, guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+    // A pessoa minimiza a janela: ela some da tela e deixa de ser a ativa.
+    cx.simulate_visibility_change(WindowVisibility::Hidden);
+    cx.deactivate_window();
+    janela.read_with(&cx, |janela, _| assert!(!janela.na_frente));
+    Api::new().enviar_turno(&guardada.credencial(), &bot.id, &PedidoTurno { texto: "!comando uptime".into() }).expect("turno");
+    esperar(&mut cx, &janela, "pedido pendente", |janela| estados_dos_pedidos(janela) == [AprovacaoEstado::Pendente]);
+    let avisos = cx.shown_system_notifications();
+    assert_eq!(avisos.len(), 1, "o pedido com a janela minimizada vira aviso: {avisos:?}");
+    let etiqueta = avisos[0].tag.to_string();
+
+    // O clique no botão: primeiro a ativação, com a janela ainda minimizada.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    janela.read_with(&cx, |janela, _| assert!(!janela.na_frente, "ativa e minimizada, a janela ainda não está na frente"));
+    assert!(cx.dismissed_system_notifications().is_empty(), "o aviso fica enquanto a janela não volta à tela");
+
+    // Depois a restauração: com a janela à mostra, o aviso cumpriu o papel.
+    cx.simulate_visibility_change(WindowVisibility::Visible);
+    cx.run_until_parked();
+    janela.read_with(&cx, |janela, _| assert!(janela.na_frente));
+    assert_eq!(cx.dismissed_system_notifications().iter().map(ToString::to_string).collect::<Vec<_>>(), vec![etiqueta]);
 }
 
 // --- Bandeja -------------------------------------------------------------------
