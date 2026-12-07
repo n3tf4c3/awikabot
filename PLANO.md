@@ -1519,7 +1519,25 @@ Na sétima rodada do dia, o mesmo app 0.1.11 foi instalado numa máquina virtual
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `56` a `64`.
 
-Não feito nem visto: os dois apps lado a lado na mesma captura, porque a Área de Trabalho Remota ocupou a tela inteira e as capturas de um e de outro são de instantes seguidos; no tema claro, a Revisão que espera a pessoa e os seus botões, o cartão de comando e o aviso do sistema; "Aprovar entrega", que é da pessoa; o "Parar" com um comando do bot já rodando; o Codex e o Antigravity na máquina virtual; o macOS e o celular.
+Não feito nem visto: os dois apps lado a lado na mesma captura, porque a Área de Trabalho Remota ocupou a tela inteira e as capturas de um e de outro são de instantes seguidos; no tema claro, a Revisão que espera a pessoa e os seus botões, o cartão de comando e o aviso do sistema; "Aprovar entrega", que é da pessoa; o "Parar" com um comando do bot já rodando; o Codex e o Antigravity na máquina virtual; o macOS e o celular (no tema claro, a Revisão que espera a pessoa, o cartão de comando e o aviso do sistema foram vistos no mesmo dia, na seção seguinte).
+
+### A Revisão, o cartão de comando e o aviso do sistema no tema claro (2026-12-07)
+
+Na oitava rodada do dia, o app 0.1.11 da máquina virtual de teste, no tema claro, foi conduzido por dentro dela, sem a Área de Trabalho Remota e sem usar o mouse nem o teclado do computador daqui: cada passo foi um roteiro de cliques, teclas e capturas, entregue pelo SSH e rodado por uma tarefa agendada na sessão do usuário de teste, que ficou no console da máquina. O servidor seguia na `01e6b74`, e o bot do Claude Code, no `haiku`. Ninguém aprovou nem negou pedido, e ninguém clicou em "Aprovar entrega".
+
+| Passo | Na máquina virtual | No servidor |
+|---|---|---|
+| Uma tarefa com a revisão pelo juiz, que pede a primeira linha de um arquivo que não existe, proíbe ferramentas em qualquer tentativa e diz que a resposta sem a linha não cumpre o pedido, posta na fila | Uns vinte segundos depois, o cartão em Revisão com "tentativa 2" e "espera você". Aberta, a tarefa diz "Espera você: o juiz reprovou de novo.", traz o comentário do juiz, os quatro botões, "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar", e a conta "2 tentativas · 20 s · custo informado pelo motor: US$ 0,0207 · tokens: 62.538 de entrada, 1.601 de saída" | Duas reprovações seguidas, sem pedido de ferramenta, e a tarefa em Revisão com `revisao_sem_acordo`; a conta igual à da tela |
+| "Arquivar" na tarefa aberta | A tarefa saiu do quadro, e a coluna Revisão sumiu | Arquivada ainda em Revisão |
+| Uma tarefa sem template, que pede para gravar a hora num arquivo por comando, posta na fila, e o app minimizado logo depois | O botão do app piscou na barra de tarefas, e o aviso do sistema ficou na Central de Notificações: "teste2 pede aprovação" e "Abra o awikabot para ver o pedido e decidir.", sem o comando. Ele não apareceu como faixa na tela em nenhuma das capturas, tiradas de dois em dois segundos, e o motivo não foi apurado | Um pedido `Bash` pendente, `date > hora.txt && cat hora.txt` |
+| Clique no aviso, na Central de Notificações | A janela voltou já na tarefa aberta, em Rodando com "espera aprovação", e com o cartão "Pedido de aprovação · Bash", o comando inteiro e os botões "Aprovar" e "Negar"; o bot com "aguardando aprovação" na lateral | Nada mudou |
+| "Parar" na tarefa aberta | Falhou com "parada", "Resposta interrompida", o pedido "Expirada" e a conta "1 tentativa · 2 min 28 s · custo e tokens: o motor não informou" | `turno_parado` e o pedido `expirada`; o arquivo não existe na pasta do ambiente |
+| "Mandar de novo" | A tarefa voltou a Rodando, com o pedido que começa pelo aviso de nova tentativa, e o bot pediu outro `Bash`, para conferir se o arquivo existia | Da Falhou a Pronta pela pessoa e a Rodando pela fila. A segunda tentativa rodou na mesma sessão do motor: o arquivo dessa sessão, no Pi, tem os pedidos das duas |
+| "Parar" de novo, e "Arquivar" | Falhou com "parada" e a conta "2 tentativas · 3 min 6 s · custo e tokens: o motor não informou"; depois a tarefa saiu do quadro | `turno_parado` e o segundo pedido `expirada`; arquivada |
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `65` a `71`.
+
+Não feito nem visto: o aviso do sistema como faixa na tela; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa, e por isso o "Parar" com um comando do bot já rodando; no tema claro, "Rodar de novo" e "Voltar ao Backlog" na Revisão; os dois apps na mesma captura; o Codex e o Antigravity na máquina virtual; o macOS e o celular.
 
 ### Decisões que são do titular
 
