@@ -159,8 +159,9 @@ fn tarefa_criada_e_movida_por_outro_aparelho_aparece_muda_de_coluna_e_mostra_o_s
     assert!(na_tela(&mut cx, "tarefa-concluida-0") && !na_tela(&mut cx, "selo-concluida-0"));
     assert!(!na_tela(&mut cx, "tarefa-rodando-0"));
 
-    // Uma tarefa longa roda sem esperar ninguém; parada por outro aparelho, vai a Falhou com o desfecho.
-    let longa = por_tarefa_na_fila(&credencial, &ambiente, &bot, "Tarefa longa", Some("palavra ".repeat(600).trim_end().into()));
+    // Uma tarefa que não termina sozinha (`!demora`, no motor simulado) roda sem esperar ninguém;
+    // parada por outro aparelho, vai a Falhou com o desfecho.
+    let longa = por_tarefa_na_fila(&credencial, &ambiente, &bot, "Tarefa longa", Some("!demora um instante".into()));
     esperar(&mut cx, &janela, "a tarefa longa rodando", |janela| selo_no_app(janela, &longa.id) == Some(Selo::Rodando));
     assert!(na_tela(&mut cx, "tarefa-rodando-0") && na_tela(&mut cx, "selo-rodando-0"));
     Api::new().parar_tarefa(&credencial, &longa.id).expect("parar de outro aparelho");

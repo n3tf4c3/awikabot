@@ -27,4 +27,16 @@ describe('a fala do motor simulado', () => {
     expect(resultado).toMatchObject({ estado: 'parada', texto: 'um instante' });
     expect(resultado.uso).toBeUndefined();
   });
+
+  it('a marca vale no começo de uma linha, como na descrição de uma tarefa, e não no meio de uma', async () => {
+    const daTarefa: string[] = [];
+    const tarefa = criarMotorSimulado({ atrasoMs: 1 })(pedido('Tarefa longa\n\n!demora um instante', (trecho) => daTarefa.push(trecho)));
+    await vi.waitFor(() => expect(daTarefa.join('')).toBe('um instante'));
+    expect(await Promise.race([tarefa.fim, pausa(60)])).toBe('no ar');
+    tarefa.parar();
+    expect(await tarefa.fim).toMatchObject({ estado: 'parada', texto: 'um instante' });
+
+    const noMeio = criarMotorSimulado({ atrasoMs: 1 })(pedido('diga !demora um instante', () => {}));
+    expect(await noMeio.fim).toMatchObject({ estado: 'completa', texto: 'Você disse: diga !demora um instante' });
+  });
 });

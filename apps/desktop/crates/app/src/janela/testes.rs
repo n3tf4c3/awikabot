@@ -1023,9 +1023,9 @@ fn o_pedido_de_uma_tarefa_fica_fora_da_conversa_do_bot_que_leva_a_tarefa_e_o_par
         assert_eq!(sessao.aviso, None);
     });
 
-    // Uma tarefa longa: a conversa do bot diz que ele roda a tarefa, e o "Parar" dela, que é o
-    // do bot, para a tarefa.
-    let longa = por_tarefa_na_fila(&credencial, &ambiente, &bot, "Tarefa longa", Some("palavra ".repeat(600).trim_end().into()));
+    // Uma tarefa que não termina sozinha (`!demora`, no motor simulado): a conversa do bot diz que
+    // ele roda a tarefa, e o "Parar" dela, que é o do bot, para a tarefa.
+    let longa = por_tarefa_na_fila(&credencial, &ambiente, &bot, "Tarefa longa", Some("!demora um instante".into()));
     esperar(&mut cx, &janela, "bot ocupado pela tarefa longa", |janela| {
         aberta(janela).is_some_and(|sessao| sessao.bots[0].tarefa_ativa.as_deref() == Some(longa.id.as_str()))
     });
@@ -1649,8 +1649,9 @@ fn parar_interrompe_a_resposta_em_andamento(cx: &mut TestAppContext) {
     let (_servidor, _guardada, _bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
     assert!(na_tela(&mut cx, "enviar") && !na_tela(&mut cx, "parar"));
 
-    // O motor de teste devolve o texto palavra por palavra: com muitas palavras, dá tempo de parar.
-    cx.simulate_input(&"palavra ".repeat(600));
+    // Uma resposta que não termina sozinha (`!demora`, no motor simulado): o bot segue respondendo
+    // até o clique em "Parar", por mais que o teste demore a chegar nele.
+    cx.simulate_input("!demora um instante");
     cx.simulate_keystrokes("enter");
     esperar(&mut cx, &janela, "resposta chegando", |janela| {
         ultima_mensagem(janela).is_some_and(|ultima| ultima.estado == MensagemEstado::EmAndamento && !ultima.texto.is_empty())
@@ -1664,7 +1665,7 @@ fn parar_interrompe_a_resposta_em_andamento(cx: &mut TestAppContext) {
     janela.read_with(&cx, |janela, _| {
         let sessao = aberta(janela).expect("sessão");
         let ultima = sessao.conversa.mensagens.last().expect("resposta");
-        assert!(ultima.texto.split_whitespace().count() < 600, "a resposta parou antes do fim");
+        assert!(!ultima.texto.is_empty() && "um instante".starts_with(&ultima.texto), "fica o que já tinha chegado: {:?}", ultima.texto);
         assert!(!sessao.parando && !sessao.bots[0].turno_ativo);
         assert_eq!(sessao.aviso, None);
     });
