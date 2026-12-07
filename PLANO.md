@@ -1417,7 +1417,25 @@ O que a rodada mostrou além do pedido:
 
 Ficaram no banco do titular as três tarefas de prova, "Rodada 8: …", uma no Backlog e duas em Falhou. Nenhum aparelho foi pareado: a leitura do servidor foi direto no banco. As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `24` a `30`. A conta toda da rodada que o motor informou foi US$ 0,0079.
 
-Não feito nem visto: o clique em "Voltar ao Backlog", "Editar" e "Arquivar" a partir de Falhou, cujos botões só foram vistos; o "Parar" com um comando do bot rodando, que é o caso em que o driver tem de alcançar o que o motor abriu; o "Parar" durante a revisão do juiz; o "Parar" e o "Tirar da fila" vindos de outro aparelho com a janela aberta; mais de uma tarefa em Pronta e a ordem por prioridade; o aviso do sistema; o tema claro, o macOS e o celular; o Codex e o Antigravity com motor de verdade. O texto chegando aos poucos era um bloco só, então a separação entre blocos segue sem ser vista ao vivo.
+Não feito nem visto, até essa rodada (os botões de Falhou e a fila com mais de uma tarefa foram vistos no mesmo dia, na seção seguinte): o clique em "Voltar ao Backlog", "Editar" e "Arquivar" a partir de Falhou, cujos botões só foram vistos; o "Parar" com um comando do bot rodando, que é o caso em que o driver tem de alcançar o que o motor abriu; o "Parar" durante a revisão do juiz; o "Parar" e o "Tirar da fila" vindos de outro aparelho com a janela aberta; mais de uma tarefa em Pronta e a ordem por prioridade; o aviso do sistema; o tema claro, o macOS e o celular; o Codex e o Antigravity com motor de verdade. O texto chegando aos poucos era um bloco só, então a separação entre blocos segue sem ser vista ao vivo.
+
+### Os botões de Falhou e a ordem da fila com motor de verdade (2026-12-07)
+
+No mesmo dia, uma segunda rodada pelo quadro do app 0.1.11 instalado no Windows, tema escuro, contra a instância do titular no Pi, com o servidor ainda na `01e6b74`. Usou as tarefas de prova da rodada anterior e três novas, no mesmo ambiente e com o mesmo bot no `haiku`. O agente que conduziu a janela não clicou em "Aprovar" nem em "Negar". O banco do servidor foi lido depois de cada passo, só para leitura, e bateu com a tela.
+
+| Passo | Na tela | No servidor |
+|---|---|---|
+| "Editar" numa tarefa em Falhou, parada: título com " (editada)" e prioridade de Normal para Alta | O formulário trouxe o bot travado, com "O bot de uma tarefa que já rodou não muda". Ao salvar, a tarefa aberta mostrou o título novo e "Prioridade Alta", ainda em Falhou com "parada". A mensagem "Tarefa" da conversa ficou com o título antigo, que foi o enviado ao motor | Título e prioridade novos, a coluna, o desfecho e as passagens iguais: editar não move a tarefa |
+| "Arquivar" nessa tarefa, pela tarefa aberta | Sem confirmação, a tarefa sai do quadro, que volta a aparecer | `arquivada_em` preenchido, a coluna `falhou` e o desfecho `parada` mantidos |
+| "Voltar ao Backlog" numa tarefa em Falhou, com três tentativas paradas | A tarefa aberta passou a "Backlog", sem a marca "parada", com "Pôr na fila", "Editar" e "Arquivar"; a conta continuou com as três tentativas e o custo; o texto da última tentativa continuou na conversa | Falhou para Backlog pela pessoa. O desfecho `parada` ficou na linha, como a regra de `moverTarefa` diz: ele só muda quando a tentativa seguinte começa |
+| Uma tarefa que pede um comando, na fila, para ocupar o ambiente | Rodando com "espera aprovação" | Um pedido de `Bash` pendente |
+| "Pôr na fila" numa tarefa de prioridade Baixa e, oito segundos depois, numa Urgente | No Backlog, as duas já apareciam por prioridade, a Urgente no alto. Em Pronta, a Urgente ficou acima da Baixa, que tinha entrado antes | As duas em Pronta, prioridade 0 e 3 |
+| "Parar" na tarefa que ocupava o ambiente | A Urgente foi a Rodando e a Baixa ficou em Pronta. Uns quinze segundos depois, as duas estavam em Concluída | A ocupante foi a Falhou com o pedido `expirada`. A Urgente começou 11 ms depois da parada e terminou em 3,4 s, com "urgente"; a Baixa começou 12 ms depois de a Urgente terminar e terminou em 3,2 s, com "baixa". US$ 0,0020 cada |
+| "Arquivar" nas seis tarefas de prova das duas rodadas: duas pelo cartão, em Concluída, e quatro pela tarefa aberta, no Backlog e em Falhou | "Arquivadas" lista as seis com o bot e a coluna em que estavam, "Concluída", "Falhou · parada" e "Backlog"; o quadro voltou a ter só as tarefas de antes das rodadas | As seis com `arquivada_em`; as colunas do ambiente sem arquivar voltaram a seis em Concluída e uma em Revisão |
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `31` a `36`. O gasto informado pelo motor nesta rodada foi US$ 0,0040; a tarefa que ocupava o ambiente foi parada antes de o motor fechar o turno e não tem custo.
+
+Não feito nem visto: abrir uma tarefa pela lista das arquivadas; duas tarefas da mesma prioridade, cujo desempate é a ordem de entrada em Pronta; a tarefa mandada de novo indo para o fim da fila; a ordem da fila entre ambientes diferentes; o "Parar" com um comando do bot rodando, durante a revisão do juiz ou vindo de outro aparelho; o tema claro, o macOS e o celular.
 
 ### Decisões que são do titular
 
