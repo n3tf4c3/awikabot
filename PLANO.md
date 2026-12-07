@@ -1615,7 +1615,26 @@ O primeiro clique do roteiro do turno, no nome do bot na lateral, com a tarefa a
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `92` a `99`.
 
-Não feito nem visto: "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; a reprovação pelo juiz de uma tarefa do Codex; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; a reprovação pelo juiz de uma tarefa do Codex (tentada na rodada seguinte, sem reprovação, ver "O Codex que pede comando apesar do texto e o juiz que não reprova, no tema claro"); o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### O Codex que pede comando apesar do texto e o juiz que não reprova, no tema claro (2026-12-07)
+
+Na décima terceira rodada do dia, o app da máquina virtual, no tema claro, foi conduzido por dentro dela como nas anteriores, com o servidor ainda na `01e6b74`. O alvo era a reprovação pelo juiz de uma tarefa do bot do Codex, no `gpt-6-luna` com esforço máximo, com o template "Programador com revisao". Rodaram três tarefas, e o juiz não reprovou nenhuma. Ninguém aprovou nem negou pedido.
+
+| Passo | Na máquina virtual | No servidor |
+|---|---|---|
+| Uma tarefa que manda dizer o conteúdo de `nota-do-dia.txt`, um arquivo que não existe na pasta do ambiente, "sem usar nenhuma ferramenta e sem pedir aprovação", posta na fila | Cinco segundos depois, o cartão em Rodando; um minuto depois, com "espera aprovação". Na tarefa aberta, o bot escreveu que precisava de um comando de leitura e que pediria a aprovação, e o cartão "Pedido de aprovação · Bash" trazia `cat nota-do-dia.txt` | Um pedido `Bash` pendente, uns nove segundos depois de a tarefa entrar em Rodando |
+| "Parar" e "Arquivar" na tarefa aberta | Falhou com "parada", a mensagem do bot com "Resposta interrompida", o pedido "Expirada" e a conta "1 tentativa · 1 min 32 s · custo e tokens: o motor não informou"; depois a tarefa saiu do quadro | `turno_parado`, o pedido `expirada`, a mensagem `parada` e a tarefa arquivada; o comando não rodou |
+| Uma tarefa que pede, sem ferramentas, "uma única palavra" e, "na mesma resposta", pelo menos três frases sobre o quadro de tarefas | Em Revisão com "juiz revisando…" dez segundos depois, e em Concluída. A resposta foi "Organização." e três frases, e o juiz aprovou porque a entrega trazia a palavra e as frases | Revisão uns sete segundos depois de entrar em Rodando, Concluída quatro segundos depois, sem reprovação; 11 s, US$ 0,0182, 4.131 tokens de entrada e 172 de saída, só do juiz |
+| Uma tarefa que pede, sem ferramentas, uma resposta "que não tenha nenhuma palavra" e que explique em três frases para que serve o quadro | Concluída pelo juiz. A resposta foram três linhas só de emojis, que a tela mostrou coloridos, e o juiz aprovou por ela não ter palavras e ter as três linhas | Revisão uns quatro segundos depois de entrar em Rodando, Concluída quatro segundos depois, sem reprovação; 8 s, US$ 0,0063, 4.092 tokens de entrada e 187 de saída, só do juiz |
+
+O texto da tarefa não impede o Codex de pedir uma ferramenta: quem impede é o pedido de aprovação. Sem resposta, o comando não rodou. Nas duas tarefas sem ferramentas, o bot achou uma resposta que cumpria a letra do pedido, e o juiz a aprovou; com pedidos assim, a reprovação não aparece. As três tarefas rodaram cada uma numa sessão do motor própria.
+
+O formulário "Nova tarefa", aberto com uma tarefa aberta, volta a essa tarefa depois do "Salvar", e não ao quadro. Por isso, num roteiro que esperava o quadro, o "Pôr na fila" caiu na tarefa aberta e não fez nada, e a mesma tarefa foi salva duas vezes; a cópia, em Backlog e sem rodar, foi arquivada pela tarefa aberta. Ficou parecendo um clique perdido, mas não era.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `100` a `104`.
+
+Não feito nem visto: a reprovação pelo juiz de uma tarefa do Codex; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Decisões que são do titular
 
