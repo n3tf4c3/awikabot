@@ -1435,7 +1435,23 @@ No mesmo dia, uma segunda rodada pelo quadro do app 0.1.11 instalado no Windows,
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `31` a `36`. O gasto informado pelo motor nesta rodada foi US$ 0,0040; a tarefa que ocupava o ambiente foi parada antes de o motor fechar o turno e não tem custo.
 
-Não feito nem visto: abrir uma tarefa pela lista das arquivadas; duas tarefas da mesma prioridade, cujo desempate é a ordem de entrada em Pronta; a tarefa mandada de novo indo para o fim da fila; a ordem da fila entre ambientes diferentes; o "Parar" com um comando do bot rodando, durante a revisão do juiz ou vindo de outro aparelho; o tema claro, o macOS e o celular.
+Não feito nem visto, até essa rodada (o desempate, o fim da fila e o outro aparelho foram vistos no mesmo dia, na seção seguinte): abrir uma tarefa pela lista das arquivadas; duas tarefas da mesma prioridade, cujo desempate é a ordem de entrada em Pronta; a tarefa mandada de novo indo para o fim da fila; a ordem da fila entre ambientes diferentes; o "Parar" com um comando do bot rodando, durante a revisão do juiz ou vindo de outro aparelho; o tema claro, o macOS e o celular.
+
+### Outro aparelho, o desempate e o fim da fila com motor de verdade (2026-12-07)
+
+Na terceira rodada do dia, o quadro do app 0.1.11 instalado no Windows ficou aberto no ambiente de prova enquanto outro aparelho mexia nas tarefas. O outro aparelho não foi um segundo app na tela: foi um aparelho de teste pareado com a instância do titular e conduzido pela API, de dentro do contêiner do servidor, revogado no fim. O servidor estava na `01e6b74` e o bot, no `haiku`. Ninguém aprovou nem negou pedido.
+
+| Passo | Na janela daqui | No servidor |
+|---|---|---|
+| O outro aparelho cria quatro tarefas | As quatro apareceram no Backlog sem nenhum clique | Quatro tarefas criadas, prioridade Normal |
+| O outro aparelho põe na fila uma tarefa que pede um comando | O cartão foi a Rodando com "espera aprovação"; o bot e o ambiente, na lateral, com "aguardando aprovação" | Backlog, Pronta e Rodando; um pedido de `Bash` pendente |
+| O outro aparelho para essa tarefa | O cartão foi a Falhou com "parada" e "Mandar de novo"; a lateral perdeu o "aguardando aprovação" | Falhou com `parada`; o pedido `expirada` |
+| O outro aparelho ocupa o ambiente com outra tarefa de comando; põe na fila a "primeira" e a "segunda", tira a "segunda" da fila e a põe de volta; e manda de novo a que tinha falhado, criada antes de todas | Em Pronta, de cima para baixo: "primeira", "segunda" e a mandada de novo, todas Normal | `pronta_em` das três na mesma ordem. A "segunda" ganhou um lugar novo ao voltar, e a mandada de novo, com uma tentativa, ficou no fim |
+| O outro aparelho para a tarefa que ocupava o ambiente | A janela não foi olhada nesse trecho, porque outro programa estava à frente | A "primeira" começou 6 ms depois da parada e terminou com "primeira"; a "segunda" começou 7 ms depois e terminou com "segunda"; a mandada de novo começou 7 ms depois, pediu o comando de novo e foi parada pelo outro aparelho. US$ 0,0020 cada uma das duas |
+
+As quatro tarefas foram arquivadas pelo outro aparelho, e ele foi revogado; o único aparelho ativo da instância segue sendo o desktop do titular. As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `37` a `40`.
+
+Não feito nem visto: a janela daqui enquanto a fila andava sozinha, depois da parada; o outro aparelho como um segundo app na tela, no Sandbox ou num celular; abrir uma tarefa pela lista das arquivadas; a ordem da fila entre ambientes diferentes; o "Parar" com um comando do bot rodando e durante a revisão do juiz; o tema claro, o macOS e o celular.
 
 ### Decisões que são do titular
 
