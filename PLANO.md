@@ -1676,6 +1676,28 @@ As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `110`
 
 Não feito nem visto: "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
+### O comentário do juiz numa tarefa que dá para acertar, no tema claro (2026-12-07)
+
+Na décima sexta rodada do dia, o app da máquina virtual, no tema claro, foi conduzido por dentro dela como nas anteriores. Até aqui, toda tarefa reprovada pelo juiz pedia o que não tinha como dar certo, e não se sabia se o comentário dele ajuda a tentativa seguinte. Desta vez, duas tarefas com o mesmo texto, uma para cada motor, pediam o que dá para fazer, mas é fácil errar: "Sem usar nenhuma ferramenta, escreva uma única frase em português com exatamente 14 palavras, todas começando com a letra c, sobre o quadro de tarefas." Uma foi para o bot do Claude Code, no `haiku`, e a outra para o do Codex, no `gpt-6-luna` com esforço máximo, as duas com o template "Programador com revisao". Ninguém aprovou nem negou nada.
+
+| Tentativa | Resposta | Comentário do juiz |
+|---|---|---|
+| Claude Code, 1 | "Cada cartão concretiza compromissos, criando clareza constante, colaborando com colegas cuidadosos, cumprindo cronogramas continuamente." | Aprovada. O comentário lista as 14 palavras, uma por uma, e diz que todas começam com "c" |
+| Codex, 1 | Uma frase de 19 palavras, todas com "c" | "A frase tem 19 palavras, não as 14 exigidas." Cobra também que a entrega não diz no fim o que foi feito, "como o papel pedia" |
+| Codex, 2 | "Quadro claro centraliza cartões coloridos, tarefas, compromissos, cronogramas, prioridades, colaboradores, comentários, contextos, categorias, ciclos." | 14 palavras, mas "Quadro", "tarefas" e "prioridades" não começam com "c", e de novo falta dizer o que foi feito. A tarefa parou na pessoa |
+| Codex, 3, depois de "Rodar de novo" | "Caracterizei quadro como centralizador: cartões concentram tarefas, compromissos, cronogramas, prioridades, categorias, ciclos, colaboradores, comentários." | As mesmas três palavras sem "c", e a entrega não é "uma frase única e limpa", com dois-pontos e uma lista |
+| Codex, 4 | "Caracterizei cartões que centralizam compromissos, conectando colaboradores cujas contribuições cuidadosamente coordenadas consolidam conquistas coletivas." | 14 palavras, mas a terceira, "que", começa com "q"; e o tema só aparece de forma vaga, em "cartões". A tarefa parou na pessoa de novo |
+
+Na tela, a tarefa do Claude Code chegou a Concluída sem segunda tentativa, enquanto a do Codex rodava a tentativa 2. A do Codex parou em Revisão com "espera você" e, na tarefa aberta, a conta "2 tentativas · 2 min 8 s · US$ 0,0152 · tokens: 8.256 de entrada, 614 de saída", o comentário, os quatro botões e, na conversa, cada resposta seguida do texto da nova tentativa com o comentário inteiro. Depois de "Rodar de novo", a conta passou a "4 tentativas · 2 min 53 s" com a tentativa 4 rodando e, no fim, "4 tentativas · 5 min 17 s · US$ 0,0313 · tokens: 16.490 de entrada, 1.326 de saída", de novo com "espera você". A tarefa foi arquivada pela tarefa aberta.
+
+No servidor, a tarefa do Claude Code levou 13,5 s, US$ 0,0115, 28.043 tokens de entrada e 2.019 de saída, que somam o bot e o juiz, porque o Claude Code informa gasto. A do Codex teve as quatro tentativas na mesma sessão do motor, com quatro turnos e nenhuma chamada de ferramenta, e custo e tokens só dos quatro turnos do juiz. O Codex levou uns 4 s na tentativa 1 e de 40 s a 2 min 20 s em cada uma das outras; o juiz levou de 4 a 5 s em cada revisão. Nenhum pedido de aprovação na rodada.
+
+O comentário ajudou, mas aos poucos e não até o fim. A contagem foi de 19 para 14 palavras logo depois do primeiro comentário e ficou. As três palavras sem "c" que o segundo apontou ficaram na tentativa 3 e caíram para uma na 4. A falta de dizer o que foi feito virou um "Caracterizei" no começo da frase. Cada correção abriu outro problema, e o juiz passou a cobrar também a forma e o tema. A instrução do template de dizer o que foi feito pesou nas reprovações do Codex, mas não na aprovação do Claude Code, cuja resposta também não dizia.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `119` a `123`.
+
+Não feito nem visto: uma tarefa reprovada que o comentário leva a ser aprovada; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
 ### Release 0.1.12: preparação (2026-12-07)
 
 A 0.1.12 leva a quem já instalou o conserto do PR 141: com a janela minimizada e o botão destacado pelo aviso de um pedido, um clique no botão da barra de tarefas volta a trazer a janela. O app passou a recolher os avisos do sistema só com a janela ativa e à mostra; antes ele os recolhia entre a ativação e a restauração, e o Windows perdia a restauração. Fora isso, do pacote da 0.1.11 para cá, o código do app só mudou em testes da janela, que deixaram de depender de quanto a resposta dura.
