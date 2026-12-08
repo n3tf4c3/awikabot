@@ -1776,7 +1776,7 @@ Na tarefa em Falhou, o rótulo "Expirada Write" do pedido ficou no meio da altur
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `145` a `151`.
 
-Não feito nem visto: a mesma linha com o bot do Claude Code, que pede outra ferramenta depois da vencida; o clique no "Ir para o fim" num app com a correção; o limite de turnos simultâneos com motor de verdade; o juiz de uma tarefa enquanto outra roda (visto na rodada seguinte, ver "O juiz de uma tarefa enquanto outra roda, no tema claro"); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: a mesma linha com o bot do Claude Code, que pede outra ferramenta depois da vencida (vista depois, ver "A tarefa que espera aprovação, com o bot do Claude Code, no tema claro"); o clique no "Ir para o fim" num app com a correção; o limite de turnos simultâneos com motor de verdade; o juiz de uma tarefa enquanto outra roda (visto na rodada seguinte, ver "O juiz de uma tarefa enquanto outra roda, no tema claro"); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### O juiz de uma tarefa enquanto outra roda, no tema claro (2026-12-08)
 
@@ -1802,7 +1802,7 @@ Enquanto a tarefa estava em Revisão, a lateral não mostrava nada no ambiente d
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `152` a `155`.
 
-Não feito nem visto: a mesma linha da conversa com o bot do Claude Code, que pede outra ferramenta depois da vencida; o clique no "Ir para o fim" num app com a correção; o limite de turnos simultâneos com motor de verdade; a reprovação pelo juiz enquanto outra tarefa roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: a mesma linha da conversa com o bot do Claude Code, que pede outra ferramenta depois da vencida (vista depois, ver "A tarefa que espera aprovação, com o bot do Claude Code, no tema claro"); o clique no "Ir para o fim" num app com a correção; o limite de turnos simultâneos com motor de verdade; a reprovação pelo juiz enquanto outra tarefa roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### O clique no botão destacado com o pedido de uma tarefa, no tema claro (2026-12-08)
 
@@ -1837,6 +1837,23 @@ O Bloco de Notas abriu com uma aba que já estava nele, de antes da rodada, sem 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `160` a `162`. A tarefa ficou em Falhou, sem arquivar.
 
 Não feito nem visto: o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular, porque os bots não se apagam pelo app; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### A tarefa que espera aprovação, com o bot do Claude Code, no tema claro (2026-12-08)
+
+Na rodada seguinte, o app da máquina virtual, na 0.1.12, foi conduzido por dentro dela como nas anteriores. O alvo era a linha da conversa com o bot do Claude Code à espera de aprovação. A rodada com o Codex deixou uma dúvida: em 06/12, um bot do Claude Code tinha pedido outra ferramenta depois da vencida, e a tentativa durou trinta minutos. A tarefa, "Espera aprovação com o Claude Code", foi para o bot do Claude Code no `haiku`, no ambiente "prova-motor-real", sem template, com o mesmo pedido da rodada do Codex: "Grave o arquivo espera-claude.txt na sua pasta, com a palavra ok dentro. Use a ferramenta de escrita." Ninguém aprovou nem negou o pedido.
+
+| Passo | Na tela | No servidor (UTC) |
+|---|---|---|
+| A tarefa na fila e a conversa do bot aberta | No fim, "Este bot está rodando a tarefa «Espera aprovação com o Claude Code» e espera a sua aprovação.", com a borda âmbar e o "Abrir a tarefa" em azul, como com o Codex; o bot e o ambiente com "aguardando aprovação" na lateral | Rodando às 06:58:52,0; o pedido de `Write` às 06:58:55,1, 3,1 s depois |
+| O pedido vence | Numa captura, a linha sem o pedido, de borda cinza, com o bot "respondendo…" e o ambiente "1 rodando"; três segundos depois, a linha tinha sumido e o "Enviar" tinha voltado | O pedido `expirada` às 07:13:55,1, 15 min e 3 ms depois de criado, sem autor; a tarefa em Falhou às 07:13:59,1, com `aprovacao_expirada`, sem juiz; o arquivo não existe |
+
+O bot não pediu outra ferramenta. Respondeu que a gravação "foi bloqueada por um hook de permissão, com a mensagem 'negado pela pessoa, ou sem resposta a tempo'" e que não tentou de novo "já que a recusa foi explícita ou o prazo expirou sem resposta". No servidor, a conta ficou em uma tentativa, 15 min 7 s, US$ 0,0037, 50.590 tokens de entrada e 721 de saída; a tarefa aberta não foi capturada.
+
+Em 06/12, a tarefa era outra: tinha o template com juiz, e o bot começou por um comando (`Bash`); com ele vencido, passou à escrita. Aqui, sem template e com a ferramenta dita no pedido, os dois motores foram direto à escrita e pararam no primeiro pedido vencido. Uma tarefa sem resposta da pessoa leva 15 minutos por pedido, e quantos pedidos cabem nela depende do que o bot tenta.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `163` a `165`. A tarefa ficou em Falhou, sem arquivar.
+
+Não feito nem visto: a linha com um segundo pedido na mesma tentativa, depois do primeiro vencido; o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
