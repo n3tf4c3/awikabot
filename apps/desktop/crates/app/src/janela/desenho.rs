@@ -551,6 +551,11 @@ impl Janela {
             .aviso
             .clone()
             .map(|texto| div().px_4().pb_2().text_color(tema::estado_de_aviso()).debug_selector(|| "aviso-da-sessao".into()).child(texto));
+        // A recusa do último envio é só deste bot: a de outro fica com ele.
+        let recusa = bot
+            .and_then(|bot| sessao.avisos_de_envio.get(&bot.id))
+            .cloned()
+            .map(|texto| div().px_4().pb_2().text_color(tema::estado_de_aviso()).debug_selector(|| "aviso-do-envio".into()).child(texto));
         let Some(bot) = bot else {
             // Sem bot não há conversa, mas o aviso da sessão continua valendo: é assim que a pessoa
             // sabe, por exemplo, que o ambiente em que estava foi apagado em outro aparelho.
@@ -729,6 +734,7 @@ impl Janela {
             )
             .children(sem_pedidos)
             .children(aviso)
+            .children(recusa)
             .child(
                 div()
                     .p_3()
