@@ -1733,7 +1733,29 @@ Na tela, as duas tarefas foram criadas no Backlog de cada ambiente e postas na f
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `133` a `136`.
 
-Não feito nem visto: o limite de turnos simultâneos com motor de verdade; a conversa de um bot enquanto outro roda uma tarefa; o juiz de uma tarefa enquanto outra roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: o limite de turnos simultâneos com motor de verdade; a conversa de um bot enquanto outro roda uma tarefa (vista na rodada seguinte, ver "A conversa com o bot que roda uma tarefa, no tema claro"); o juiz de uma tarefa enquanto outra roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### A conversa com o bot que roda uma tarefa, no tema claro (2026-12-07)
+
+Na rodada seguinte, o app da máquina virtual, na 0.1.12, foi conduzido por dentro dela como nas anteriores. O alvo era a conversa enquanto uma tarefa roda, que só tinha sido vista com o motor simulado, nas provas visuais. Havia duas perguntas: o que a conversa do bot que roda a tarefa mostra e faz, e se outro bot conversa nesse meio tempo. A tarefa, "Conversa durante a tarefa", foi para o bot do Codex, no ambiente "prova-motor-real", sem template: "Sem usar nenhuma ferramenta, escreva um texto corrido de umas 2000 palavras sobre a história dos quadros de tarefas." Ninguém aprovou nem negou nada, e não houve pedido de aprovação.
+
+Na primeira tentativa, a conversa do bot do Codex mostrou, no fim, a linha "Este bot está rodando a tarefa «Conversa durante a tarefa»." com o botão "Abrir a tarefa". No lugar do "Enviar" do campo de texto estava o "Parar". O roteiro, escrito para o "Enviar", clicou ali e parou o turno: a tarefa foi a Falhou, com o desfecho `parada` e a causa `turno_parado`, 6,4 s depois de sair da fila e sem texto. O clique foi um engano do roteiro, mas mostrou com motor de verdade que o "Parar" da conversa para a tarefa do bot. A tarefa ficou em Falhou.
+
+A segunda, "Conversa durante a tarefa, de novo", com o mesmo texto, foi do começo ao fim:
+
+| Passo | Na tela | No servidor |
+|---|---|---|
+| A tarefa na fila | Na lateral, o bot do Codex com "respondendo…" e o ambiente com "1 rodando" | Rodando das 03:10:53,6 às 03:11:51,7 (UTC), 58,1 s |
+| Enter no campo de texto do bot do Codex, que guardava uma pergunta | "O bot ainda está respondendo." abaixo da linha da tarefa, e a pergunta continuou no campo | Nenhuma mensagem nova na conversa do bot |
+| Uma pergunta, pelo "Enviar", ao bot do Claude Code | Um segundo depois, os dois bots com "respondendo…" na lateral, um na conversa e o outro na tarefa; a resposta, numa frase, já estava na tela uns quatro segundos depois, com o bot do Codex ainda "respondendo…" | O turno da conversa começou às 03:11:06,5, no meio da tarefa |
+| "Abrir a tarefa", na conversa do bot do Codex | A tarefa aberta, em Rodando, com o texto chegando | Nada mudou |
+| O fim | A tarefa em Concluída, com "1 tentativa · 58 s · custo e tokens: o motor não informou" | Concluída, com cerca de 2.060 palavras |
+
+Junto do "O bot ainda está respondendo.", apareceu o botão "Ir para o fim", em cima do "Abrir a tarefa", que ficou escondido atrás dele. Os dois moram no canto de baixo, à direita, da conversa. O "Ir para o fim" aparece sempre que a conversa não está no fim (`desenho.rs`), e a linha da tarefa é o último item dela. Depois de trocar de bot e voltar, o aviso tinha sumido, a conversa estava no fim e o "Abrir a tarefa" voltou a aparecer. O clique nele funcionou.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `137` a `144`.
+
+Não feito nem visto: o clique no "Ir para o fim" com o "Abrir a tarefa" escondido; a mesma linha quando a tarefa espera aprovação, que muda a frase e destaca o botão; o limite de turnos simultâneos com motor de verdade; o juiz de uma tarefa enquanto outra roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
