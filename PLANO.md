@@ -1755,7 +1755,28 @@ Junto do "O bot ainda está respondendo.", apareceu o botão "Ir para o fim", em
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `137` a `144`.
 
-Não feito nem visto: o clique no "Ir para o fim" com o "Abrir a tarefa" escondido; a mesma linha quando a tarefa espera aprovação, que muda a frase e destaca o botão; o limite de turnos simultâneos com motor de verdade; o juiz de uma tarefa enquanto outra roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: o clique no "Ir para o fim" com o "Abrir a tarefa" escondido; a mesma linha quando a tarefa espera aprovação, que muda a frase e destaca o botão (vista na rodada seguinte, ver "A tarefa que espera aprovação, vista pela conversa, no tema claro"); o limite de turnos simultâneos com motor de verdade; o juiz de uma tarefa enquanto outra roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### A tarefa que espera aprovação, vista pela conversa, no tema claro (2026-12-08)
+
+Na rodada seguinte, o app da máquina virtual, na 0.1.12, foi conduzido por dentro dela como nas anteriores. O alvo era a linha da conversa quando a tarefa do bot espera um pedido de aprovação, que até ali só tinha teste: a frase muda e o botão ganha destaque. A tarefa, "Espera aprovação na conversa", foi para o bot do Codex, no ambiente "prova-motor-real", sem template: "Grave o arquivo espera-aprovacao.txt na sua pasta, com a palavra ok dentro. Use a ferramenta de escrita." Ninguém aprovou nem negou o pedido, e ele venceu.
+
+| Passo | Na tela | No servidor |
+|---|---|---|
+| A tarefa na fila | O cartão em Rodando com "espera aprovação" e "Parar"; na lateral, o bot do Codex e o ambiente com "aguardando aprovação" | Rodando às 06:03:32,7 (UTC); o pedido de `Write` às 06:03:36,9, 4,2 s depois |
+| A conversa do bot do Codex | No fim, "Este bot está rodando a tarefa «Espera aprovação na conversa» e espera a sua aprovação.", numa caixa de borda âmbar, com o "Abrir a tarefa" em azul; o "Parar" no lugar do "Enviar" | Nada mudou |
+| "Abrir a tarefa" | A tarefa aberta, em Rodando com "espera aprovação", o texto do bot que anuncia a gravação e o cartão "Pedido de aprovação · Write", com o caminho, o conteúdo, "Aprovar", "Negar" e "Sem resposta, o pedido expira e a ação não roda." | Nada mudou |
+| De volta à conversa, sem resposta, por 15 minutos | A mesma linha em todas as capturas, de dois em dois minutos | O pedido `pendente` |
+| O pedido vence | Numa captura, a linha sem o pedido, "Este bot está rodando a tarefa «Espera aprovação na conversa».", com borda cinza e o "Abrir a tarefa" sem destaque; o bot com "respondendo…" e o ambiente com "1 rodando" na lateral. Quinze segundos depois, a linha tinha sumido e o "Enviar" tinha voltado | O pedido `expirada` às 06:18:36,9, 15 min e 6 ms depois de criado, sem autor; a tarefa em Falhou às 06:18:40,6, com o desfecho `aprovacao_expirada`, sem passar pelo juiz |
+| A tarefa aberta | Falhou com "aprovação vencida", o histórico com "Falhou · o pedido de aprovação venceu", o pedido como "Expirada", a conta "1 tentativa · 15 min 7 s · custo e tokens: o motor não informou" e os botões "Mandar de novo", "Voltar ao Backlog", "Editar" e "Arquivar" | O arquivo não existe na pasta do ambiente |
+
+O bot do Codex respondeu ao pedido vencido "A solicitação para criar `espera-aprovacao.txt` foi rejeitada, então o arquivo não foi criado." e encerrou o turno sem pedir outra coisa. Na rodada de 06/12, o bot do Claude Code tinha passado do comando vencido à ferramenta de escrita, e a tentativa durou trinta minutos. O driver do Codex só responde `decline` a um pedido sem aprovação, e o bot não distingue o pedido vencido do negado.
+
+Na tarefa em Falhou, o rótulo "Expirada Write" do pedido ficou no meio da altura do resumo, que tem três linhas (o caminho, uma em branco e o conteúdo), e não na altura da primeira. A janela esteve à frente o tempo todo, e não houve aviso do sistema. A tarefa ficou em Falhou, sem arquivar.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `145` a `151`.
+
+Não feito nem visto: a mesma linha com o bot do Claude Code, que pede outra ferramenta depois da vencida; o clique no "Ir para o fim" num app com a correção; o limite de turnos simultâneos com motor de verdade; o juiz de uma tarefa enquanto outra roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
