@@ -1776,7 +1776,33 @@ Na tarefa em Falhou, o rótulo "Expirada Write" do pedido ficou no meio da altur
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `145` a `151`.
 
-Não feito nem visto: a mesma linha com o bot do Claude Code, que pede outra ferramenta depois da vencida; o clique no "Ir para o fim" num app com a correção; o limite de turnos simultâneos com motor de verdade; o juiz de uma tarefa enquanto outra roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: a mesma linha com o bot do Claude Code, que pede outra ferramenta depois da vencida; o clique no "Ir para o fim" num app com a correção; o limite de turnos simultâneos com motor de verdade; o juiz de uma tarefa enquanto outra roda (visto na rodada seguinte, ver "O juiz de uma tarefa enquanto outra roda, no tema claro"); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### O juiz de uma tarefa enquanto outra roda, no tema claro (2026-12-08)
+
+Na rodada seguinte, o app da máquina virtual, na 0.1.12, foi conduzido por dentro dela como nas anteriores. O alvo era a revisão pelo juiz de uma tarefa enquanto outra roda em outro ambiente. Até ali, as duas tarefas ao mesmo tempo tinham sido vistas sem juiz. Foram duas tarefas, cada uma num ambiente, sem nenhuma ferramenta:
+
+- "Texto longo enquanto o juiz revisa", do bot do Codex, no ambiente "Runbook", sem template: "Sem usar nenhuma ferramenta, escreva um texto corrido de umas 2000 palavras sobre a história dos quadros de avisos em escritórios."
+- "Frase curta com o juiz", do bot do Claude Code, no ambiente "prova-motor-real", com o template "Programador com revisao": "Sem usar nenhuma ferramenta, responda numa frase de no máximo quinze palavras: para que serve a coluna Pronta num quadro de tarefas?"
+
+A do Runbook foi posta na fila primeiro e, uns cinco segundos depois, a do prova-motor-real.
+
+| Passo | Na tela | No servidor (UTC) |
+|---|---|---|
+| As duas na fila | Os dois bots com "respondendo…" e os dois ambientes com "1 rodando" na lateral; no quadro do prova-motor-real, o cartão em Rodando com "rodando…" | O texto longo em Rodando às 06:28:54,6; a frase curta às 06:28:59,7 |
+| A frase curta vai ao juiz | No quadro do prova-motor-real, a coluna Revisão à mostra com o cartão e "juiz revisando…"; na lateral, o bot do Codex com "respondendo…" e o Runbook com "1 rodando". O bot do Claude Code e o prova-motor-real, sem nada | Revisão às 06:29:04,9 |
+| O juiz aprova | A frase curta em Concluída, com o texto longo ainda rodando: o Runbook seguia com "1 rodando" | Concluída às 06:29:08,6, com `revisao_aprovada`, 3,7 s depois de entrar em Revisão |
+| O texto longo termina | O cartão em Concluída no quadro do Runbook | Concluída às 06:29:55,5, sem juiz, 60,9 s depois de sair da fila |
+
+A revisão inteira, de 06:29:04,9 a 06:29:08,6, ficou dentro do turno do texto longo, que ninguém segurou: o juiz de uma tarefa e o bot de outra rodaram juntos. A frase curta custou US$ 0,0211, com 30.209 tokens de entrada e 585 de saída, somando o bot e o juiz, numa tentativa. O texto longo, do Codex, ficou com custo e tokens nulos e com 15.930 caracteres. Nenhuma das duas teve pedido de aprovação.
+
+O bot respondeu "A coluna Pronta reúne as tarefas já concluídas, indicando que o trabalho está finalizado.", e o juiz aprovou dizendo que a frase "explica corretamente" isso. No quadro do awikabot, Pronta é a fila de tarefas que esperam o bot, não a das concluídas. A pergunta não dizia de que quadro se tratava, e "pronto" também quer dizer "terminado". O juiz conferiu o limite de palavras e a falta de ferramentas, e não o sentido no produto.
+
+Enquanto a tarefa estava em Revisão, a lateral não mostrava nada no ambiente dela nem no bot do Claude Code: o resumo do ambiente conta as tarefas rodando, as da fila e o pedido de aprovação, e a Revisão fica fora.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `152` a `155`.
+
+Não feito nem visto: a mesma linha da conversa com o bot do Claude Code, que pede outra ferramenta depois da vencida; o clique no "Ir para o fim" num app com a correção; o limite de turnos simultâneos com motor de verdade; a reprovação pelo juiz enquanto outra tarefa roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
