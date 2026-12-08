@@ -1818,7 +1818,25 @@ O clique no botão da barra devolve a janela onde ela estava: no quadro, não na
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `156` a `159`. A tarefa ficou em Falhou, sem arquivar.
 
-Não feito nem visto: o clique no botão destacado com outra janela na frente do app, em vez de minimizado; o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular, porque os bots não se apagam pelo app; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: o clique no botão destacado com outra janela na frente do app, em vez de minimizado (visto na rodada seguinte, ver "O clique no botão destacado com outra janela na frente, no tema claro"); o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular, porque os bots não se apagam pelo app; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### O clique no botão destacado com outra janela na frente, no tema claro (2026-12-08)
+
+Na rodada seguinte, o app da máquina virtual, na 0.1.12, foi conduzido por dentro dela como nas anteriores. O alvo era o que a rodada anterior deixou: o app atrás de outra janela, e não minimizado. O app só manda o aviso do sistema quando a janela não está na frente, ativa e à mostra (`janela.rs`). A tarefa, "Pedido de tarefa com outra janela na frente", foi para o bot do Codex, no ambiente "prova-motor-real", sem template: "Grave o arquivo outra-janela.txt na sua pasta, com a palavra ok dentro. Use a ferramenta de escrita." Ninguém aprovou nem negou o pedido.
+
+| Passo | Na máquina virtual | No servidor (UTC) |
+|---|---|---|
+| "Pôr na fila" no quadro, com a janela maximizada, e o Bloco de Notas aberto meio segundo depois | O Bloco de Notas na frente, com o app maximizado atrás e o botão dele sem destaque; o botão do awikabot andou na barra, porque ela ganhou um botão. Na sexta captura, de segundo em segundo, a faixa do aviso "Teste pede aprovação"; na sétima, o botão vermelho, destacado, que assim ficou até o clique | Rodando às 06:50:10,4; o pedido de `Write` às 06:50:16,6, 6,2 s depois |
+| Um clique no botão destacado | Um segundo depois, o app na frente, maximizado, no quadro, com o cartão em Rodando com "espera aprovação" e "aguardando aprovação" na lateral; a faixa tinha saído e o botão ainda estava vermelho. Três segundos depois, o botão no azul do app ativo | Nada mudou |
+| "Parar" no cartão | A tarefa em Falhou com "parada" e "Mandar de novo" | Falhou às 06:50:51,0, com `turno_parado`; o pedido `expirada` no mesmo instante, sem autor; o arquivo não existe |
+
+Com outra janela na frente, o pedido de uma tarefa levantou a faixa e destacou o botão como com o app minimizado, e um clique no botão trouxe o app. A faixa saiu antes do destaque.
+
+O Bloco de Notas abriu com uma aba que já estava nele, de antes da rodada, sem salvar. Foi fechado pelo X, sem pedido para salvar.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `160` a `162`. A tarefa ficou em Falhou, sem arquivar.
+
+Não feito nem visto: o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular, porque os bots não se apagam pelo app; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
