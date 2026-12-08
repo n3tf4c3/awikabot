@@ -2101,6 +2101,53 @@ fn quem_le_mais_acima_nao_e_puxado_para_o_fim_e_o_botao_desce(cx: &mut TestAppCo
     assert!(rolagem_no_fim(&janela, &mut cx), "no fim, a conversa acompanha o que chega");
 }
 
+#[gpui::test]
+fn a_conversa_no_fim_continua_nele_quando_a_area_dela_encolhe_e_o_botao_de_descer_nao_cobre_a_tarefa(cx: &mut TestAppContext) {
+    let (_servidor, guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+    let (api, credencial) = (Api::new(), guardada.credencial());
+    // Uma conversa mais alta que a janela, com a pessoa no fim.
+    for numero in 1..=3 {
+        api.enviar_turno(&credencial, &bot.id, &PedidoTurno { texto: "palavra ".repeat(200) }).expect("turno");
+        esperar(&mut cx, &janela, "resposta completa", |janela| {
+            resposta_completa(janela) && aberta(janela).is_some_and(|sessao| sessao.conversa.mensagens.len() == 2 * numero)
+        });
+    }
+    janela.read_with(&cx, |janela, _| {
+        assert!(aberta(janela).expect("sessão").leitura.rolagem.max_offset().y > px(0.), "a conversa não cabe")
+    });
+    assert!(rolagem_no_fim(&janela, &mut cx));
+
+    // O bot passa a rodar uma tarefa que não termina sozinha: a conversa termina na linha dela.
+    let ambiente: Ambiente = enviar_direto(&credencial, "/v1/ambientes", &AmbienteEntrada { nome: "Quadro".into() });
+    let tarefa = por_tarefa_na_fila(&credencial, &ambiente, &bot, "Tarefa longa", Some("!demora um instante".into()));
+    esperar(&mut cx, &janela, "bot ocupado pela tarefa", |janela| {
+        aberta(janela).is_some_and(|sessao| sessao.bots[0].tarefa_ativa.as_deref() == Some(tarefa.id.as_str()))
+    });
+    assert!(na_tela(&mut cx, "abrir-tarefa-do-bot"));
+    assert!(rolagem_no_fim(&janela, &mut cx), "a linha da tarefa entra com a conversa no fim");
+
+    // Enter com o bot ocupado: o aviso da recusa entra abaixo da conversa e encolhe a área dela.
+    // A conversa continua no fim, sem o botão de descer, que ficaria por cima do "Abrir a tarefa".
+    cx.simulate_input("ainda aí?");
+    cx.simulate_keystrokes("enter");
+    esperar(&mut cx, &janela, "aviso da recusa", |janela| aviso_da_sessao(janela).is_some());
+    assert!(na_tela(&mut cx, "aviso-da-sessao"));
+    assert!(rolagem_no_fim(&janela, &mut cx), "o aviso não tira a conversa do fim");
+    assert!(!na_tela(&mut cx, "descer"), "no fim, não há botão de descer");
+    let (lista, linha) = (cx.debug_bounds("mensagens").expect("lista"), cx.debug_bounds("tarefa-do-bot").expect("linha da tarefa"));
+    assert!(linha.bottom() <= lista.bottom(), "a linha da tarefa está inteira à vista: {linha:?} em {lista:?}");
+
+    // Quem sobe para ler continua podendo sair do fim, e o botão volta.
+    rolar_ao_comeco(&mut cx);
+    assert!(!rolagem_no_fim(&janela, &mut cx));
+    assert!(na_tela(&mut cx, "descer"));
+
+    clicar(&mut cx, "parar");
+    esperar(&mut cx, &janela, "bot livre depois de parar", |janela| {
+        aberta(janela).is_some_and(|sessao| !sessao.bots[0].turno_ativo && !sessao.parando)
+    });
+}
+
 // --- Resposta HTTP que chega depois do evento ----------------------------------
 
 #[gpui::test]

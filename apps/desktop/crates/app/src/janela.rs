@@ -29,8 +29,8 @@ use awikabot_cliente::sessao::{self, Cofre};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle, SharedString, Subscription,
-    SystemNotification, SystemNotificationResponse, Task, Window, WindowHandle, actions, div, prelude::*, px,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Pixels, ScrollHandle, SharedString, Subscription,
+    SystemNotification, SystemNotificationResponse, Task, Window, WindowHandle, actions, div, point, prelude::*, px,
 };
 
 use crate::atualizador::{Configuracao, PainelDeAtualizacao};
@@ -1443,6 +1443,25 @@ fn acertar_leitura(leitura: &mut Leitura) -> bool {
     descendo
 }
 
+/// Até onde a conversa conta como colada no fim: só o arredondamento da GPUI, que guarda o máximo
+/// com duas casas. Bem menos que `FOLGA_DO_FIM`: quem sobe uns poucos pixels já saiu do fim e não é
+/// puxado de volta.
+const COLADA_NO_FIM: f32 = 0.5;
+
+/// No começo de um desenho que mostra a conversa. A que estava colada no fim continua nele, mesmo
+/// que a área dela encolha sem a pessoa rolar: o aviso que entra abaixo dela, o campo que cresce, a
+/// janela mais baixa. Sem isso, o deslocamento fica onde estava, o fim sai da tela e o botão de
+/// descer aparece por cima do último item, que é a linha da tarefa com o "Abrir a tarefa".
+///
+/// O deslocamento vai além do fim, e a GPUI o traz para o máximo novo ao desenhar. Um pedido de
+/// rolar até um item, como o do Tab que leva ao cartão, é aplicado depois e vale sobre este.
+fn manter_no_fim(leitura: &Leitura) {
+    let deslocamento = leitura.rolagem.offset();
+    if -deslocamento.y >= leitura.rolagem.max_offset().y - px(COLADA_NO_FIM) {
+        leitura.rolagem.set_offset(point(deslocamento.x, Pixels::MIN));
+    }
+}
+
 /// O bot ainda está respondendo: é quando o botão de enviar dá lugar ao de parar.
 fn respondendo(bot: &Bot, conversa: &Conversa) -> bool {
     bot.turno_ativo || conversa.mensagens.last().is_some_and(|ultima| ultima.estado == MensagemEstado::EmAndamento)
@@ -1466,13 +1485,18 @@ impl Render for Janela {
         let (mut descendo, mut descendo_na_tarefa) = (false, false);
         if let Tela::Sessao(sessao) = &mut self.tela {
             descendo = acertar_leitura(&mut sessao.leitura);
+            let por_cima = sessao.com_algo_por_cima();
+            if !por_cima && matches!(sessao.lugar, Lugar::Conversa) {
+                manter_no_fim(&sessao.leitura);
+            }
             // A da tarefa só é acertada no desenho que a mostra: com um formulário, a tela
             // "Motores" ou a de templates por cima, o desenho que a levaria ao fim ainda não aconteceu.
-            if !sessao.com_algo_por_cima()
+            if !por_cima
                 && let Lugar::Quadro(aberto) = &mut sessao.lugar
                 && let Some(leitura) = aberto.leitura_na_tela()
             {
                 descendo_na_tarefa = acertar_leitura(leitura);
+                manter_no_fim(leitura);
             }
             if descendo || descendo_na_tarefa {
                 cx.on_next_frame(window, |_, _, cx| cx.notify());
