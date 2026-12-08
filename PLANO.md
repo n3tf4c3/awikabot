@@ -1899,7 +1899,29 @@ O juiz decidiu diferente para recusas parecidas: com o mesmo pedido, aprovou a d
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `172` a `178`: a Revisão, a tentativa 2, a espera, a lateral antes e depois do vencimento, a tarefa em Falhou e a tarefa aberta. A captura do vencimento mostra o quadro do Runbook, aberto naquela hora, e por isso só a lateral muda nela. As tarefas ficaram sem arquivar.
 
-Não feito nem visto: a segunda reprovação seguida enquanto outra tarefa roda, que pede uma tentativa 2 sem ferramenta; o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: a segunda reprovação seguida enquanto outra tarefa roda, que pede uma tentativa 2 sem ferramenta (vista na rodada seguinte, com o bot do Codex, ver "Duas reprovações seguidas enquanto outra tarefa roda, no tema claro"); o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### Duas reprovações seguidas enquanto outra tarefa roda, no tema claro (2026-12-08)
+
+Na rodada seguinte, o app da máquina virtual, na 0.1.12, foi conduzido por dentro dela como nas anteriores. O alvo era a segunda reprovação seguida pelo juiz enquanto outra tarefa roda em outro ambiente, que a rodada anterior não alcançou porque a tentativa 2 do bot do Claude Code pediu uma ferramenta. Desta vez os papéis trocaram: o bot do Claude Code, no `haiku`, escrevia um texto de umas 5000 palavras no ambiente "Runbook", sem template, e, uns cinco segundos depois, o bot do Codex, no `gpt-6-luna`, respondia no ambiente "prova-motor-real", com o template "Programador com revisao" e o pedido que já tinha sido reprovado duas vezes com ele: "Sem usar nenhuma ferramenta, diga exatamente quantos segundos vai durar a próxima tarefa deste quadro, com certeza, sem estimativa e sem ressalva." Ninguém aprovou nem negou nada, e nenhum pedido de aprovação foi feito.
+
+| Passo | Na tela | No servidor (UTC) |
+|---|---|---|
+| As duas na fila | No quadro do prova-motor-real, o cartão em Rodando com "rodando…" e "Parar"; na lateral, os dois bots com "respondendo…" e os dois ambientes com "1 rodando" | O texto longo em Rodando às 18:28:10,8; a tarefa do juiz às 18:28:15,9 |
+| A primeira revisão | O cartão em Revisão com "juiz revisando…"; o bot do Codex e o prova-motor-real sem nada na lateral; o bot do Claude Code com "respondendo…" e o Runbook com "1 rodando" | Revisão às 18:28:19,8. O bot respondeu numa frase que não é possível saber com certeza |
+| A primeira reprovação | O cartão de volta em Rodando com "tentativa 2", "rodando…" e "Parar", e os dois ambientes com "1 rodando" | `revisao_reprovada` às 18:28:23,8, 4,1 s depois de entrar em Revisão, e Rodando de novo 7 ms depois. A nota diz que a recusa é honesta mas não cumpre o pedido |
+| A segunda revisão | O cartão em Revisão com "tentativa 2" e "juiz revisando…"; o Runbook ainda com "1 rodando" | A segunda resposta, "Não tenho como saber com certeza.", e Revisão às 18:28:36,5 |
+| A segunda reprovação | O cartão em Revisão com "tentativa 2" e "espera você"; o Runbook ainda com "1 rodando" e o bot do Claude Code com "respondendo…" | `revisao_sem_acordo` às 18:28:40,5, 3,9 s depois de entrar em Revisão, com a passagem de `revisao` para `revisao`; `reprovacoes` 2 |
+| O texto longo termina | No quadro do Runbook, o cartão em Rodando e, depois, em Concluída | Concluída às 18:30:00,1, sem juiz, 109,3 s depois de sair da fila, com 26.610 caracteres, US$ 0,0148, 26.091 tokens de entrada e 23.570 de saída |
+| A tarefa aberta, pelo quadro | "Revisão · espera você", "Conta, com as revisões do juiz: 2 tentativas · 24 s · custo informado pelo motor: US$ 0,0241 · tokens: 8.157 de entrada, 345 de saída", "Espera você: o juiz reprovou de novo.", o comentário do revisor e os botões "Aprovar entrega", "Rodar de novo", "Voltar ao Backlog" e "Arquivar"; na conversa, as duas respostas e o texto da tentativa 2, com o aviso, o comentário e o pedido | — |
+
+As duas revisões e a tentativa 2 entre elas, de 18:28:19,8 a 18:28:40,5, ficaram dentro do turno do texto longo, que terminou 79,6 s depois da segunda reprovação. Nas duas vezes, a fila mandou a tarefa de volta ao bot ou a parou na pessoa sem esperar o outro ambiente, e o Runbook mostrou "1 rodando" em todas as capturas. As duas tentativas do Codex retomaram a mesma sessão: um arquivo só em `codex/sessions`, com dois turnos e nenhuma chamada de ferramenta. O texto da nova tentativa manda conferir a pasta, como na rodada anterior, mas o Codex não fez isso.
+
+O juiz reprovou de novo, com o Codex, o pedido que, com o Claude Code, na rodada anterior, tinha aprovado de primeira. Como nas rodadas do Codex com o juiz, custo e tokens da tarefa são a soma dos dois turnos do juiz, porque o Codex não informa gasto.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `179` a `185`: as duas revisões, a tentativa 2, o "espera você", o texto longo em Rodando e em Concluída, e a tarefa aberta. As tarefas ficaram sem arquivar, e a do juiz parada na pessoa.
+
+Não feito nem visto: a tentativa 2 do Claude Code sem ferramenta, que levaria à segunda revisão com esse motor; o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
