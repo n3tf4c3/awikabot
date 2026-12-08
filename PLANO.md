@@ -1718,6 +1718,23 @@ As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `124`
 
 Não feito nem visto: "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
+### Duas tarefas ao mesmo tempo, em dois ambientes, no tema claro (2026-12-07)
+
+Na rodada seguinte, o app da máquina virtual, já na 0.1.12 desde a rodada do clique no botão destacado, foi conduzido por dentro dela como nas anteriores, no tema claro. O alvo era o que as limitações davam como não visto com motor de verdade: duas tarefas rodando ao mesmo tempo. Como um ambiente roda uma tarefa por vez e um bot, um turno por vez, as duas foram para bots e ambientes diferentes: "Em paralelo, Codex", do bot do Codex, no `gpt-6-luna` com esforço máximo, no ambiente "prova-motor-real"; e "Em paralelo, Claude", do bot do Claude Code, no `haiku`, no ambiente "Prova dos blocos". As duas tinham o mesmo texto e nenhum template, para não passar pelo juiz: "Sem usar nenhuma ferramenta, escreva um texto corrido de umas 600 palavras sobre como uma fila de tarefas decide o que roda primeiro." Ninguém aprovou nem negou nada.
+
+| Tarefa | Saiu da fila | Terminou | Duração | Resposta |
+|---|---|---|---|---|
+| Codex, em "prova-motor-real" | 22:35:16,2 | 22:35:35,0 | 18,8 s | cerca de 690 palavras |
+| Claude Code, em "Prova dos blocos" | 22:35:18,3 | 22:35:34,9 | 16,5 s | cerca de 530 palavras |
+
+Os horários são os do servidor, em UTC. O turno do Claude Code rodou inteiro dentro do turno do Codex, e os dois terminaram com um décimo de segundo de diferença. A tarefa do Claude Code saiu de Pronta 6 ms depois de entrar, com a do Codex já rodando no outro ambiente: a fila não a segurou. As duas chegaram a Concluída na primeira tentativa. A do Claude Code custou US$ 0,0040, com 23.892 tokens de entrada e 3.038 de saída. A do Codex ficou com custo e tokens nulos, porque o Codex não informa e não houve juiz. A sessão do Codex teve um turno e nenhuma chamada de ferramenta, e não houve pedido de aprovação.
+
+Na tela, as duas tarefas foram criadas no Backlog de cada ambiente e postas na fila com uns dois segundos de diferença, trocando de ambiente pela lateral. Logo depois, no quadro de cada ambiente, o cartão estava em Rodando com "rodando…" e "Parar", e a lateral mostrava os dois bots com "respondendo…" e os dois ambientes com "1 rodando". Pela lateral, uma captura só já mostra as duas rodando. No fim, os dois cartões estavam em Concluída e as marcas da lateral tinham sumido.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `133` a `136`.
+
+Não feito nem visto: o limite de turnos simultâneos com motor de verdade; a conversa de um bot enquanto outro roda uma tarefa; o juiz de uma tarefa enquanto outra roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
 ### Release 0.1.12: preparação (2026-12-07)
 
 A 0.1.12 leva a quem já instalou o conserto do PR 141: com a janela minimizada e o botão destacado pelo aviso de um pedido, um clique no botão da barra de tarefas volta a trazer a janela. O app passou a recolher os avisos do sistema só com a janela ativa e à mostra; antes ele os recolhia entre a ativação e a restauração, e o Windows perdia a restauração. Fora isso, do pacote da 0.1.11 para cá, o código do app só mudou em testes da janela, que deixaram de depender de quanto a resposta dura.
