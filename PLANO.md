@@ -1804,6 +1804,22 @@ As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `152`
 
 Não feito nem visto: a mesma linha da conversa com o bot do Claude Code, que pede outra ferramenta depois da vencida; o clique no "Ir para o fim" num app com a correção; o limite de turnos simultâneos com motor de verdade; a reprovação pelo juiz enquanto outra tarefa roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
+### O clique no botão destacado com o pedido de uma tarefa, no tema claro (2026-12-08)
+
+Na rodada seguinte, o app da máquina virtual, na 0.1.12, foi conduzido por dentro dela como nas anteriores. O alvo eram dois itens que a rodada do clique na 0.1.12 deixou em aberto: a janela maximizada antes de minimizar e o pedido vindo de uma tarefa do quadro, não de uma conversa. A tarefa, "Pedido de tarefa com a janela minimizada", foi para o bot do Codex, no ambiente "prova-motor-real", sem template: "Grave o arquivo barra-de-tarefas.txt na sua pasta, com a palavra ok dentro. Use a ferramenta de escrita." Ninguém aprovou nem negou o pedido.
+
+| Passo | Na máquina virtual | No servidor (UTC) |
+|---|---|---|
+| "Pôr na fila" no quadro, com a janela maximizada, e o app minimizado meio segundo depois | Nas cinco primeiras capturas, de segundo em segundo, o botão do app na barra sem destaque. Na sexta, o botão vermelho, destacado, e a faixa do aviso "awikabot · Teste pede aprovação · Abra o awikabot para ver o pedido e decidir.", que ficou na tela até o clique, uns sete segundos depois | Rodando às 06:40:37,2; o pedido de `Write` às 06:40:44,1, 6,9 s depois |
+| Um clique no botão destacado | Um segundo depois, a janela de volta, maximizada, no quadro em que estava, com o cartão em Rodando com "espera aprovação" e "Parar", e "aguardando aprovação" no bot e no ambiente da lateral; o botão ainda vermelho. Três segundos depois, o botão no azul do app ativo | Nada mudou |
+| "Parar" no cartão | A tarefa em Falhou com "parada" e "Mandar de novo" | Falhou às 06:41:27,4, com `turno_parado`; o pedido `expirada` no mesmo instante, sem autor; o arquivo não existe |
+
+O clique no botão da barra devolve a janela onde ela estava: no quadro, não na tarefa. O clique na faixa, visto na décima primeira rodada, abria a tarefa. O pedido de uma tarefa destacou o botão e levantou a faixa como o pedido de uma conversa.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `156` a `159`. A tarefa ficou em Falhou, sem arquivar.
+
+Não feito nem visto: o clique no botão destacado com outra janela na frente do app, em vez de minimizado; o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular, porque os bots não se apagam pelo app; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
 ### Release 0.1.12: preparação (2026-12-07)
 
 A 0.1.12 leva a quem já instalou o conserto do PR 141: com a janela minimizada e o botão destacado pelo aviso de um pedido, um clique no botão da barra de tarefas volta a trazer a janela. O app passou a recolher os avisos do sistema só com a janela ativa e à mostra; antes ele os recolhia entre a ativação e a restauração, e o Windows perdia a restauração. Fora isso, do pacote da 0.1.11 para cá, o código do app só mudou em testes da janela, que deixaram de depender de quanto a resposta dura.
@@ -1850,7 +1866,7 @@ Pedido do titular, logo depois da publicação: ver na máquina virtual o clique
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `127` a `132`. Na 0.1.11, na mesma máquina, o mesmo clique precisou de dois cliques duas vezes (seção "O clique na faixa, o Codex e o botão destacado na barra de tarefas, no tema claro").
 
-Não feito nem visto: o clique no botão destacado com a janela maximizada antes de minimizar, e com o pedido vindo de uma tarefa do quadro em vez de uma conversa; o atualizador do próprio app na máquina virtual, que não mostrou o aviso da versão nova antes da troca.
+Não feito nem visto: o clique no botão destacado com a janela maximizada antes de minimizar, e com o pedido vindo de uma tarefa do quadro em vez de uma conversa (vistos depois, ver "O clique no botão destacado com o pedido de uma tarefa, no tema claro"); o atualizador do próprio app na máquina virtual, que não mostrou o aviso da versão nova antes da troca.
 
 ### Decisões que são do titular
 
