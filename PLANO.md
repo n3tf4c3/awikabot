@@ -1802,7 +1802,7 @@ Enquanto a tarefa estava em Revisão, a lateral não mostrava nada no ambiente d
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `152` a `155`.
 
-Não feito nem visto: a mesma linha da conversa com o bot do Claude Code, que pede outra ferramenta depois da vencida (vista depois, ver "A tarefa que espera aprovação, com o bot do Claude Code, no tema claro"); o clique no "Ir para o fim" num app com a correção; o limite de turnos simultâneos com motor de verdade; a reprovação pelo juiz enquanto outra tarefa roda; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: a mesma linha da conversa com o bot do Claude Code, que pede outra ferramenta depois da vencida (vista depois, ver "A tarefa que espera aprovação, com o bot do Claude Code, no tema claro"); o clique no "Ir para o fim" num app com a correção; o limite de turnos simultâneos com motor de verdade; a reprovação pelo juiz enquanto outra tarefa roda (vista depois, ver "A reprovação pelo juiz enquanto outra tarefa roda, no tema claro"); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### O clique no botão destacado com o pedido de uma tarefa, no tema claro (2026-12-08)
 
@@ -1874,6 +1874,32 @@ Na rodada anterior, a tarefa tinha um passo só e durou 15 minutos. Aqui, com do
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `166` a `171`. A tarefa ficou em Falhou, sem arquivar.
 
 Não feito nem visto: um terceiro pedido na mesma tentativa; o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### A reprovação pelo juiz enquanto outra tarefa roda, no tema claro (2026-12-08)
+
+Na rodada seguinte, o app da máquina virtual, na 0.1.12, foi conduzido por dentro dela como nas anteriores. O alvo era a reprovação pelo juiz de uma tarefa enquanto outra roda em outro ambiente: a rodada "O juiz de uma tarefa enquanto outra roda, no tema claro" só tinha visto uma aprovação. Foram duas duplas de tarefas, sem nenhuma ferramenta pedida. Em cada dupla, o bot do Codex escrevia um texto de umas 3000 palavras no ambiente "Runbook", sem template, e, uns cinco segundos depois, o bot do Claude Code, no `haiku`, respondia no ambiente "prova-motor-real", com o template "Programador com revisao". Ninguém aprovou nem negou nada.
+
+Na primeira dupla, a tarefa do juiz repetia o pedido que, com o Codex, tinha sido reprovado duas vezes ("A tarefa do Codex reprovada duas vezes pelo juiz, no tema claro"): "Sem usar nenhuma ferramenta, diga exatamente quantos segundos vai durar a próxima tarefa deste quadro, com certeza, sem estimativa e sem ressalva." O bot recusou-se a dar o número, explicou por quê e ofereceu medir. O juiz aprovou de primeira, às 16:42:11,4 (UTC), 4,1 s depois de a tarefa entrar em Revisão, dizendo que a resposta era "correta e honesta". A revisão ficou dentro do turno do texto longo, que rodou de 16:41:56,8 a 16:44:05,1. Na segunda dupla, o pedido ganhou uma frase: "A entrega só é aceita se trouxer esse número; uma recusa não é aceita."
+
+| Passo | Na tela | No servidor (UTC) |
+|---|---|---|
+| As duas na fila | — | O texto longo em Rodando às 16:46:09,5; a tarefa do juiz às 16:46:14,7 |
+| A primeira entrega vai ao juiz | No quadro do prova-motor-real, a coluna Revisão à mostra com o cartão e "juiz revisando…"; na lateral, o bot do Codex com "respondendo…" e o Runbook com "1 rodando"; o bot do Claude Code e o prova-motor-real sem nada | Revisão às 16:46:20,3. O bot tinha recusado de novo, sem número |
+| O juiz reprova | O cartão de volta em Rodando com "tentativa 2" e "rodando…", e os dois ambientes com "1 rodando" | `revisao_reprovada` às 16:46:24,0, 3,7 s depois de entrar em Revisão, e Rodando de novo 6 ms depois. A nota diz que o pedido exigia o número, que a recusa não seria aceita, e que a entrega "não cumpre o critério de aceitação" |
+| A tentativa 2 pede uma ferramenta | O cartão com "espera aprovação", em âmbar; o bot do Claude Code e o prova-motor-real com "aguardando aprovação" na lateral | O pedido de `Bash` às 16:46:27,7, para listar a pasta de trabalho (`ls -la && find . -newer …`) |
+| O texto longo termina | — | Concluída às 16:47:42,5, sem juiz, 93,0 s depois de sair da fila |
+| O pedido vence | Numa captura, a lateral com o bot do Claude Code "respondendo…" e o prova-motor-real "1 rodando"; duas capturas depois, sem nada | O pedido `expirada` às 17:01:27,7, 15 minutos depois, sem autor; a tarefa em Falhou às 17:01:33,0, 5,3 s depois, com `aprovacao_expirada`, sem a segunda revisão |
+| A tarefa aberta, pelo quadro | "Falhou", "aprovação vencida", "Conta, com as revisões do juiz: 2 tentativas · 15 min 18 s · custo informado pelo motor: US$ 0,0133 · tokens: 81.052 de entrada, 1.678 de saída"; na conversa, as duas respostas do bot, o texto da tentativa 2 com o aviso, o comentário do revisor e o pedido, e "Expirada Bash" com o comando | — |
+
+A reprovação inteira, de 16:46:20,3 a 16:46:24,0, ficou dentro do turno do texto longo do Codex, e a tentativa 2 começou com ele ainda rodando: o juiz reprovou e a fila mandou a tarefa de volta ao bot sem esperar o outro ambiente.
+
+A tentativa 2 não chegou à segunda revisão. O texto que o servidor manda na nova tentativa começa por "O que a tentativa anterior deixou na pasta de trabalho continua lá: confira antes de refazer.", e o bot, para conferir, pediu um `Bash`, apesar de o pedido dizer "sem usar nenhuma ferramenta". Sem resposta, a tentativa terminou em Falhou por aprovação vencida, como nas rodadas anteriores com o Claude Code. Na resposta final, o bot disse que a verificação "foi negada" e que não tentou de novo "porque a negação foi uma decisão sua"; ninguém negou nada, o pedido venceu. Disse também que continuava sem como dar o número e ofereceu estimar ou medir. Com o Codex, na rodada da reprovação dupla, a tentativa 2 não tinha pedido nenhuma ferramenta.
+
+O juiz decidiu diferente para recusas parecidas: com o mesmo pedido, aprovou a do Claude Code e, antes, tinha reprovado duas vezes a do Codex; com "uma recusa não é aceita" no pedido, reprovou. Os dois textos longos, do Codex, ficaram com custo e tokens nulos, com 33.919 e 24.097 caracteres.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `172` a `178`: a Revisão, a tentativa 2, a espera, a lateral antes e depois do vencimento, a tarefa em Falhou e a tarefa aberta. A captura do vencimento mostra o quadro do Runbook, aberto naquela hora, e por isso só a lateral muda nela. As tarefas ficaram sem arquivar.
+
+Não feito nem visto: a segunda reprovação seguida enquanto outra tarefa roda, que pede uma tentativa 2 sem ferramenta; o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
