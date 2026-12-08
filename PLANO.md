@@ -1853,7 +1853,27 @@ Em 06/12, a tarefa era outra: tinha o template com juiz, e o bot começou por um
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `163` a `165`. A tarefa ficou em Falhou, sem arquivar.
 
-Não feito nem visto: a linha com um segundo pedido na mesma tentativa, depois do primeiro vencido; o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: a linha com um segundo pedido na mesma tentativa, depois do primeiro vencido (vista na rodada seguinte, ver "Dois pedidos na mesma tentativa, com o bot do Claude Code, no tema claro"); o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### Dois pedidos na mesma tentativa, com o bot do Claude Code, no tema claro (2026-12-08)
+
+Na rodada seguinte, o app da máquina virtual, na 0.1.12, foi conduzido por dentro dela como nas anteriores. O alvo era a linha da conversa quando um pedido vence e o bot faz outro na mesma tentativa, o que a rodada anterior não viu, porque o bot parou no primeiro. A tarefa, "Dois pedidos com o Claude Code", foi para o bot do Claude Code no `haiku`, no ambiente "prova-motor-real", sem template, com dois passos ditos no pedido: "Primeiro rode o comando echo ok com a ferramenta Bash. Depois, qualquer que seja o resultado do comando, grave o arquivo dois-pedidos.txt na sua pasta, com a palavra ok dentro, usando a ferramenta de escrita." Ninguém aprovou nem negou os pedidos.
+
+| Passo | Na tela | No servidor (UTC) |
+|---|---|---|
+| A tarefa na fila e a conversa do bot aberta | "Este bot está rodando a tarefa «Dois pedidos com o Claude Code» e espera a sua aprovação.", com a borda âmbar e o "Abrir a tarefa" em azul; o bot e o ambiente com "aguardando aprovação" na lateral | Rodando às 11:25:14,5; o pedido de `Bash`, `echo ok`, às 11:25:18,1 |
+| O primeiro pedido vence | Numa captura, a linha só com "Este bot está rodando a tarefa «Dois pedidos com o Claude Code».", de borda cinza e com o "Abrir a tarefa" sem destaque, o bot "respondendo…" e o ambiente "1 rodando" | O pedido `expirada` às 11:40:18,1, 15 min e 4 ms depois de criado, sem autor; a tarefa segue em Rodando |
+| O segundo pedido | Na captura seguinte, uns três segundos depois, a linha de novo com a espera, a borda âmbar e o "Abrir a tarefa" em azul; a lateral de novo em "aguardando aprovação". A linha não sumiu entre os dois pedidos | O pedido de `Write`, com o caminho e o conteúdo, às 11:40:21,7, 3,6 s depois de o primeiro vencer |
+| O segundo pedido vence | Em duas capturas seguidas, a linha sem a espera, de borda cinza; na terceira, a linha tinha sumido e o "Enviar" tinha voltado | O pedido `expirada` às 11:55:21,7, sem autor; a tarefa em Falhou às 11:55:25,8, com `aprovacao_expirada`, sem juiz; o arquivo não existe |
+| A tarefa aberta, pelo quadro | "Falhou", "aprovação vencida", a conta, o histórico terminado em "Falhou · o pedido de aprovação venceu" e, na conversa, a resposta do bot e os dois pedidos, "Expirada Bash echo ok" e "Expirada Write", com o caminho e o conteúdo | — |
+
+Entre os dois pedidos, o bot escreveu que o comando "falhou", citando o texto do gancho, que não ia repetir a chamada e que, "como você pediu", ia gravar o arquivo assim mesmo. No fim, disse que não concluiu nenhum dos dois passos, que não tentou contornar o gancho gravando o arquivo pelo comando, e pediu para autorizar de novo as duas ferramentas, se o prazo tivesse esgotado. A conta ficou em uma tentativa, 30 min 11 s, US$ 0,0042, 77.772 tokens de entrada e 1.097 de saída. Na tarefa aberta, a resposta aparece como o bot a escreveu, com os asteriscos e as crases do markdown, porque a conversa mostra texto puro.
+
+Na rodada anterior, a tarefa tinha um passo só e durou 15 minutos. Aqui, com dois passos ditos no pedido e "qualquer que seja o resultado", o bot fez os dois pedidos e a tentativa durou dois prazos. Quantos pedidos cabem numa tarefa sem resposta da pessoa depende do que o pedido manda e do que o bot tenta, cada um com 15 minutos.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `166` a `171`. A tarefa ficou em Falhou, sem arquivar.
+
+Não feito nem visto: um terceiro pedido na mesma tentativa; o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
