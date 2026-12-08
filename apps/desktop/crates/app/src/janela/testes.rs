@@ -1714,6 +1714,12 @@ pub(super) fn aviso_da_sessao(janela: &Janela) -> Option<String> {
     aberta(janela).and_then(|sessao| sessao.aviso.as_ref()).map(ToString::to_string)
 }
 
+/// A recusa do último envio ao bot selecionado, que fica embaixo da conversa dele.
+fn aviso_do_envio(janela: &Janela) -> Option<String> {
+    let sessao = aberta(janela)?;
+    sessao.avisos_de_envio.get(sessao.selecionado.as_deref()?).map(ToString::to_string)
+}
+
 fn selecionado(janela: &Janela) -> Option<&str> {
     aberta(janela).and_then(|sessao| sessao.selecionado.as_deref())
 }
@@ -1741,8 +1747,8 @@ fn envio_recusado_pelo_servidor_deixa_o_texto_no_campo_e_so_o_aceite_o_tira(cx: 
     // Enter com o bot ainda respondendo: o servidor responde 409, e o texto não pode sumir.
     cx.simulate_input("não me perca");
     cx.simulate_keystrokes("enter");
-    esperar(&mut cx, &janela, "aviso da recusa", |janela| aviso_da_sessao(janela).is_some());
-    janela.read_with(&cx, |janela, _| assert_eq!(aviso_da_sessao(janela).as_deref(), Some("O bot ainda está respondendo.")));
+    esperar(&mut cx, &janela, "aviso da recusa", |janela| aviso_do_envio(janela).is_some());
+    janela.read_with(&cx, |janela, _| assert_eq!(aviso_do_envio(janela).as_deref(), Some("O bot ainda está respondendo.")));
     assert_eq!(texto_do_campo(&janela, &mut cx), "não me perca", "recusado o envio, o texto fica no campo");
     assert_eq!(enviadas_ao_servidor(&guardada.credencial(), &bot).len(), 1, "a mensagem recusada não entrou na conversa");
 
@@ -1756,7 +1762,7 @@ fn envio_recusado_pelo_servidor_deixa_o_texto_no_campo_e_so_o_aceite_o_tira(cx: 
         resposta_completa(janela) && ultima_mensagem(janela).is_some_and(|ultima| ultima.texto == "Você disse: não me perca")
     });
     assert_eq!(texto_do_campo(&janela, &mut cx), "");
-    janela.read_with(&cx, |janela, _| assert_eq!(aviso_da_sessao(janela), None));
+    janela.read_with(&cx, |janela, _| assert_eq!((aviso_do_envio(janela), aviso_da_sessao(janela)), (None, None)));
 }
 
 #[gpui::test]
@@ -1766,9 +1772,9 @@ fn falha_de_rede_no_envio_pelo_botao_deixa_o_texto_no_campo(cx: &mut TestAppCont
     // O servidor sai do ar antes do clique.
     drop(servidor);
     clicar(&mut cx, "enviar");
-    esperar(&mut cx, &janela, "aviso da falha de rede", |janela| aviso_da_sessao(janela).is_some());
+    esperar(&mut cx, &janela, "aviso da falha de rede", |janela| aviso_do_envio(janela).is_some());
     janela.read_with(&cx, |janela, _| {
-        assert_eq!(aviso_da_sessao(janela).as_deref(), Some("Sem resposta do servidor. Confira o endereço e a rede."));
+        assert_eq!(aviso_do_envio(janela).as_deref(), Some("Sem resposta do servidor. Confira o endereço e a rede."));
         assert!(aberta(janela).is_some_and(|sessao| sessao.conversa.mensagens.is_empty()), "nada entrou na conversa");
     });
     assert_eq!(texto_do_campo(&janela, &mut cx), "ainda estou aqui", "sem resposta do servidor, o texto fica no campo");
@@ -1779,6 +1785,11 @@ fn falha_de_rede_no_envio_pelo_botao_deixa_o_texto_no_campo(cx: &mut TestAppCont
         let sessao = aberta(janela).expect("sessão");
         assert!(!sessao.rascunhos.enviando(sessao.selecionado.as_deref().expect("bot selecionado")), "o envio que falhou já voltou");
     });
+    // O aviso vale enquanto o texto recusado está no campo: apagado o texto, ele sai.
+    cx.simulate_keystrokes("secondary-a backspace");
+    assert_eq!(texto_do_campo(&janela, &mut cx), "");
+    janela.read_with(&cx, |janela, _| assert_eq!(aviso_do_envio(janela), None));
+    assert!(!na_tela(&mut cx, "aviso-do-envio"));
 }
 
 #[gpui::test]
@@ -1909,13 +1920,80 @@ fn envio_sem_resposta_no_prazo_deixa_o_texto_avisa_e_busca_a_conversa(cx: &mut T
         resposta_completa(janela) && aberta(janela).is_some_and(|sessao| sessao.conversa.mensagens.len() == 2)
     });
     janela.read_with(&cx, |janela, _| {
-        assert_eq!(aviso_da_sessao(janela).as_deref(), Some(AVISO_SEM_CONFIRMACAO));
+        assert_eq!(aviso_do_envio(janela).as_deref(), Some(AVISO_SEM_CONFIRMACAO));
         let sessao = aberta(janela).expect("sessão");
         assert!(!sessao.rascunhos.enviando(&bot.id), "o envio sem confirmação já voltou");
     });
     // Uma mensagem igual na conversa não confirma o envio: pode ter vindo de outro aparelho. O
     // texto fica, e quem decide se manda de novo é a pessoa.
     assert_eq!(texto_do_campo(&janela, &mut cx), "chegou?");
+}
+
+#[gpui::test]
+fn a_recusa_pelo_limite_de_turnos_fica_so_na_conversa_do_bot_recusado(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    // Uma vaga só: com o Scout respondendo, o servidor recusa o envio ao Vigia com 429
+    // `limite_de_turnos`, como no Pi com quatro bots respondendo e um quinto.
+    let servidor = ServidorDeTeste::subir_com(&[("AWIKA_TURNOS_SIMULTANEOS", "1")]);
+    let guardada = parear_pela_api(&servidor, "Computador de teste");
+    let scout = criar_bot_pela_api(&guardada, "Scout");
+    let vigia = criar_bot_pela_api(&guardada, "Vigia");
+    let (janela, mut cx) = abrir(&cofre_com(&guardada), cx);
+    esperar(&mut cx, &janela, "sessão conectada, com os dois bots", |janela| {
+        pronta_com_bot(janela) && aberta(janela).is_some_and(|sessao| sessao.bots.len() == 2)
+    });
+    janela.read_with(&cx, |janela, _| assert_eq!(selecionado(janela), Some(scout.id.as_str())));
+
+    // O Scout ocupa a vaga com uma resposta que não termina sozinha.
+    cx.simulate_input("!demora um instante");
+    cx.simulate_keystrokes("enter");
+    esperar(&mut cx, &janela, "resposta do Scout chegando", |janela| {
+        ultima_mensagem(janela).is_some_and(|ultima| ultima.estado == MensagemEstado::EmAndamento && !ultima.texto.is_empty())
+    });
+
+    // O envio ao Vigia é recusado pelo limite: o aviso aparece na conversa dele, e o texto fica.
+    clicar(&mut cx, "bot-1");
+    esperar(&mut cx, &janela, "conversa do Vigia aberta", |janela| selecionado(janela) == Some(vigia.id.as_str()));
+    cx.simulate_input("para o Vigia");
+    cx.simulate_keystrokes("enter");
+    esperar(&mut cx, &janela, "envio ao Vigia de volta", |janela| {
+        aberta(janela).is_some_and(|sessao| !sessao.rascunhos.enviando(&vigia.id))
+    });
+    assert!(na_tela(&mut cx, "aviso-do-envio"), "a recusa aparece na conversa do Vigia");
+    janela.read_with(&cx, |janela, _| {
+        assert_eq!(aviso_do_envio(janela).as_deref(), Some("O servidor já está com o máximo de respostas em andamento."));
+        assert_eq!(aviso_da_sessao(janela), None);
+    });
+    assert_eq!(texto_do_campo(&janela, &mut cx), "para o Vigia", "recusado o envio, o texto fica no campo");
+    assert_eq!(enviadas_ao_servidor(&guardada.credencial(), &vigia), Vec::<String>::new(), "nada chegou ao Vigia");
+
+    // Na conversa do Scout, cuja mensagem foi aceita, a recusa do Vigia não aparece.
+    clicar(&mut cx, "bot-0");
+    esperar(&mut cx, &janela, "conversa do Scout aberta", |janela| selecionado(janela) == Some(scout.id.as_str()));
+    assert!(!na_tela(&mut cx, "aviso-da-sessao"), "a recusa do Vigia não é aviso da sessão");
+    assert!(!na_tela(&mut cx, "aviso-do-envio"), "a recusa do Vigia não aparece na conversa do Scout");
+
+    // De volta ao Vigia, com o texto ainda no campo, o aviso continua lá.
+    clicar(&mut cx, "bot-1");
+    esperar(&mut cx, &janela, "conversa do Vigia aberta de novo", |janela| selecionado(janela) == Some(vigia.id.as_str()));
+    assert_eq!(texto_do_campo(&janela, &mut cx), "para o Vigia");
+    assert!(na_tela(&mut cx, "aviso-do-envio"), "de volta ao Vigia, a recusa continua à vista");
+
+    // Liberada a vaga, o mesmo texto vai ao Vigia com outro Enter, e o aviso sai.
+    clicar(&mut cx, "bot-0");
+    esperar(&mut cx, &janela, "conversa do Scout aberta", |janela| selecionado(janela) == Some(scout.id.as_str()));
+    clicar(&mut cx, "parar");
+    esperar(&mut cx, &janela, "resposta do Scout interrompida", |janela| {
+        ultima_mensagem(janela).is_some_and(|ultima| ultima.estado == MensagemEstado::Parada)
+    });
+    clicar(&mut cx, "bot-1");
+    esperar(&mut cx, &janela, "conversa do Vigia aberta", |janela| selecionado(janela) == Some(vigia.id.as_str()));
+    cx.simulate_keystrokes("enter");
+    esperar(&mut cx, &janela, "resposta do Vigia", |janela| {
+        resposta_completa(janela) && ultima_mensagem(janela).is_some_and(|ultima| ultima.texto == "Você disse: para o Vigia")
+    });
+    assert_eq!(texto_do_campo(&janela, &mut cx), "");
+    assert!(!na_tela(&mut cx, "aviso-do-envio"), "aceito o envio, o aviso da recusa sai");
 }
 
 // --- Rascunhos guardados entre uma abertura e outra -----------------------------
@@ -2130,8 +2208,8 @@ fn a_conversa_no_fim_continua_nele_quando_a_area_dela_encolhe_e_o_botao_de_desce
     // A conversa continua no fim, sem o botão de descer, que ficaria por cima do "Abrir a tarefa".
     cx.simulate_input("ainda aí?");
     cx.simulate_keystrokes("enter");
-    esperar(&mut cx, &janela, "aviso da recusa", |janela| aviso_da_sessao(janela).is_some());
-    assert!(na_tela(&mut cx, "aviso-da-sessao"));
+    esperar(&mut cx, &janela, "aviso da recusa", |janela| aviso_do_envio(janela).is_some());
+    assert!(na_tela(&mut cx, "aviso-do-envio"));
     assert!(rolagem_no_fim(&janela, &mut cx), "o aviso não tira a conversa do fim");
     assert!(!na_tela(&mut cx, "descer"), "no fim, não há botão de descer");
     let (lista, linha) = (cx.debug_bounds("mensagens").expect("lista"), cx.debug_bounds("tarefa-do-bot").expect("linha da tarefa"));

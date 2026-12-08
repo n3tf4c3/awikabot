@@ -266,7 +266,12 @@ struct SessaoAberta {
     catalogo: Option<Catalogo>,
     compositor: Entity<CampoDeTexto>,
     conexao: Option<Conexao>,
+    /// O aviso que vale em qualquer conversa: o ambiente apagado em outro aparelho, a falha ao
+    /// acompanhar o servidor, o pedido que já tinha sido resolvido.
     aviso: Option<SharedString>,
+    /// A recusa do último envio de cada bot, pelo id dele: só aparece na conversa desse bot. Sai
+    /// quando um envio novo a ele começa ou quando o campo dele fica vazio.
+    avisos_de_envio: HashMap<String, SharedString>,
     /// Onde a pessoa está na leitura da conversa do bot selecionado.
     leitura: Leitura,
     _assinaturas: [Subscription; 2],
@@ -514,6 +519,7 @@ impl Janela {
             compositor,
             conexao: None,
             aviso: iniciada.is_err().then(|| "Não foi possível acompanhar o servidor em tempo real.".into()),
+            avisos_de_envio: HashMap::new(),
             leitura: Leitura::nova(),
             _assinaturas: assinaturas,
             _fluxo: FluxoAtivo { parar, _escuta: escuta },
@@ -652,7 +658,13 @@ impl Janela {
     fn guardar_rascunho(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         let Some(bot_id) = sessao.selecionado.as_deref() else { return };
-        sessao.rascunhos_por_gravar |= sessao.rascunhos.editar(bot_id, sessao.compositor.read(cx).texto());
+        let texto = sessao.compositor.read(cx).texto();
+        // A recusa vale enquanto o texto recusado estiver no campo.
+        let sem_recusa = texto.is_empty() && sessao.avisos_de_envio.remove(bot_id).is_some();
+        sessao.rascunhos_por_gravar |= sessao.rascunhos.editar(bot_id, texto);
+        if sem_recusa {
+            cx.notify();
+        }
         self.agendar_gravacao_dos_rascunhos(cx);
     }
 
@@ -811,6 +823,7 @@ impl Janela {
         sessao.rascunhos.editar(&bot_id, sessao.compositor.read(cx).texto());
         let envio = sessao.rascunhos.comecar_envio(&bot_id)?;
         sessao.aviso = None;
+        sessao.avisos_de_envio.remove(&bot_id);
         cx.notify();
         Some((sessao.credencial.clone(), envio))
     }
@@ -827,21 +840,33 @@ impl Janela {
     }
 
     /// A resposta de um envio. Recusa e falha de rede deixam o texto no campo, com o aviso do
-    /// motivo. No aceite, sai do campo só o que foi enviado: o que a pessoa digitou depois fica.
+    /// motivo embaixo da conversa do bot do envio, e só dela. No aceite, sai do campo só o que foi
+    /// enviado: o que a pessoa digitou depois fica.
     fn ao_enviar(&mut self, credencial: &Credencial, envio: &Envio, resposta: Result<RespostaTurno, ErroApi>, cx: &mut Context<Self>) {
         let sem_confirmacao = matches!(resposta, Err(ErroApi::Prazo));
         // O servidor sabe de um turno que o app não via: a lista de bots conserta o "respondendo".
         let turno_que_nao_se_via = matches!(&resposta, Err(ErroApi::Servidor { codigo, .. }) if codigo == "turno_em_andamento");
-        let aceito = self.conferir(credencial, resposta, cx);
+        // A recusa é do bot que recebeu o envio, não da sessão: a do limite de turnos, por exemplo,
+        // não pode aparecer na conversa de outro bot, cuja mensagem foi aceita. Só a recusa do
+        // token segue o caminho de todos os pedidos.
+        let (aceito, recusa) = match resposta {
+            Err(erro) if !matches!(erro, ErroApi::NaoAutenticado) => {
+                (None, Some(if sem_confirmacao { AVISO_SEM_CONFIRMACAO.into() } else { mensagem_do_erro(&erro) }))
+            }
+            resposta => (self.conferir(credencial, resposta, cx), None),
+        };
         let Some(sessao) = self.sessao_de(credencial) else { return };
         let Some(turno) = aceito else {
             sessao.rascunhos.recusar(envio);
+            if let Some(recusa) = recusa {
+                sessao.avisos_de_envio.insert(envio.bot_id().to_owned(), recusa);
+                cx.notify();
+            }
             if sem_confirmacao {
                 // A resposta não chegou a tempo, mas o servidor pode ter criado o turno: a conversa é
                 // buscada de novo, para a pessoa ver o que chegou. Uma mensagem igual nela não
                 // confirma o envio, porque pode ter vindo de outro aparelho: o texto fica no campo,
                 // e quem decide se manda de novo é a pessoa. A mesma regra do app de celular.
-                sessao.aviso = Some(AVISO_SEM_CONFIRMACAO.into());
                 let bot_id = envio.bot_id().to_owned();
                 if sessao.selecionado.as_deref() == Some(bot_id.as_str()) {
                     self.carregar_mensagens(credencial, bot_id, cx);

@@ -23,13 +23,18 @@ fn porta_livre() -> u16 {
 
 impl ServidorDeTeste {
     pub fn subir() -> Self {
+        Self::subir_com(&[])
+    }
+
+    /// Sobe o servidor com variáveis de ambiente a mais, como `AWIKA_TURNOS_SIMULTANEOS`.
+    pub fn subir_com(extras: &[(&'static str, &str)]) -> Self {
         let pacote = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../server/dist/server.mjs");
         assert!(pacote.exists(), "falta o pacote do servidor; rode `pnpm server:build` na raiz do repositório");
 
         // Entre achar uma porta livre e o servidor passar a ouvi-la, outro teste rodando ao lado
         // pode pegá-la. O servidor então sai na partida, e a saída é tentar de novo com outras portas.
         for _ in 0..5 {
-            if let Some(servidor) = Self::tentar_subir(&pacote) {
+            if let Some(servidor) = Self::tentar_subir(&pacote, extras) {
                 return servidor;
             }
         }
@@ -37,11 +42,11 @@ impl ServidorDeTeste {
     }
 
     /// Sobe o servidor em duas portas livres. `None` se o processo saiu antes de responder.
-    fn tentar_subir(pacote: &Path) -> Option<Self> {
+    fn tentar_subir(pacote: &Path, extras: &[(&'static str, &str)]) -> Option<Self> {
         let porta = porta_livre();
         let dados = std::env::temp_dir().join(format!("awikabot-teste-rust-{}-{porta}", std::process::id()));
         std::fs::create_dir_all(&dados).expect("pasta de dados do teste");
-        let ambiente = vec![
+        let mut ambiente = vec![
             ("NODE_ENV", "test".to_owned()),
             ("AWIKA_HOST", "127.0.0.1".to_owned()),
             ("AWIKA_PORTA", porta.to_string()),
@@ -49,6 +54,7 @@ impl ServidorDeTeste {
             ("AWIKA_DADOS", dados.display().to_string()),
             ("AWIKA_MOTOR", "simulado".to_owned()),
         ];
+        ambiente.extend(extras.iter().map(|&(nome, valor)| (nome, valor.to_owned())));
         let processo = Command::new("node")
             .arg(pacote)
             .envs(ambiente.iter().cloned())
