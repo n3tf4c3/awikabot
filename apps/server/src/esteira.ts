@@ -1,4 +1,4 @@
-import type { Esteira as EstadoDaEsteira } from '@awikabot/core';
+import { pendenciaDaTarefa, TIPOS_DE_PENDENCIA, type Esteira as EstadoDaEsteira, type Tarefa } from '@awikabot/core';
 import { pastaDoAmbiente } from './ambientes';
 import type { Banco } from './banco';
 import { obterBot } from './bots';
@@ -34,9 +34,14 @@ import type { GestorDeTurnos } from './turnos';
  *
  * Depois de uma partida do servidor, nada começa sozinho: havendo tarefa em Pronta, a esteira
  * começa parada, e só a pessoa a retoma. O estado é só de memória, refeito a cada partida.
+ *
+ * A revisão que para na pessoa é dita a quem pediu para saber (`aoPararNaPessoa`): é de onde sai o
+ * aviso de que uma tarefa espera a revisão dela.
  */
 export class Esteira {
   private andando: boolean;
+  /** Desde quando a esteira está parada à espera da pessoa; `null` enquanto anda. */
+  private paradaEm: number | null;
   /** Uma rodada em curso: a fila é percorrida por uma chamada de cada vez. */
   private despachando = false;
   /** Pediram outra rodada durante esta: ela é feita em seguida, com a fila lida de novo. */
@@ -55,13 +60,16 @@ export class Esteira {
   private readonly raiz: string;
   private readonly juiz: Decisor | null;
   private readonly relogio: () => number;
+  private readonly aoPararNaPessoa: ((tarefa: Tarefa) => void) | null;
 
   /**
    * Criada na partida, depois de as tarefas que rodavam virarem falha e de as que esperavam o juiz
    * passarem a esperar a pessoa. `raiz` é a pasta `trabalho`, onde mora a pasta de cada ambiente.
    * `juiz` é quem revisa a entrega das tarefas cujo template pede revisão; sem ele, toda revisão vai
    * à pessoa. `relogio` mede quanto a revisão durou, em milissegundos; o padrão é o do processo, que
-   * só anda para a frente.
+   * só anda para a frente. `aoPararNaPessoa` é chamada com a tarefa cuja revisão acabou de parar na
+   * pessoa, depois de a mudança ser gravada e avisada aos apps; a que já esperava a pessoa antes da
+   * partida não passa por ela. `agora` é o relógio de parede, para o momento em que a esteira parou.
    */
   constructor(deps: {
     banco: Banco;
@@ -70,6 +78,8 @@ export class Esteira {
     raiz: string;
     juiz?: Decisor | null;
     relogio?: () => number;
+    aoPararNaPessoa?: (tarefa: Tarefa) => void;
+    agora?: () => number;
   }) {
     this.banco = deps.banco;
     this.turnos = deps.turnos;
@@ -77,19 +87,27 @@ export class Esteira {
     this.raiz = deps.raiz;
     this.juiz = deps.juiz ?? null;
     this.relogio = deps.relogio ?? (() => performance.now());
+    this.aoPararNaPessoa = deps.aoPararNaPessoa ?? null;
     // A tarefa que espera em Pronta foi posta lá antes desta partida: pode ser de antes de uma
     // queda, ou de um backup restaurado. Quem decide se ela roda agora é a pessoa.
     this.andando = !haTarefaPronta(this.banco);
+    this.paradaEm = this.andando ? null : (deps.agora ?? Date.now)();
   }
 
   estado(): EstadoDaEsteira {
     return { andando: this.andando };
   }
 
+  /** Desde quando a esteira espera a pessoa para andar; `null` se ela anda. É uma das pendências. */
+  paradaDesde(): number | null {
+    return this.paradaEm;
+  }
+
   /** A pessoa manda a esteira andar de novo. Chamar com ela já andando só olha a fila. */
   retomar(): EstadoDaEsteira {
     if (!this.andando) {
       this.andando = true;
+      this.paradaEm = null;
       this.barramento.publicar({ tipo: 'esteira_mudou', andando: true });
     }
     this.despachar();
@@ -256,6 +274,17 @@ export class Esteira {
     const salva = aplicarRevisao(this.banco, tarefaId, veredito, gasto);
     if (!salva) return;
     if (veredito.tipo === 'sem_decisao') console.warn(`esteira: revisão sem decisão: ${veredito.nota}`);
-    this.barramento.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(salva) });
+    const tarefa = tarefaParaContrato(salva);
+    this.barramento.publicar({ tipo: 'tarefa_salva', tarefa });
+    // A revisão parou na pessoa: sem decisão do juiz, ou reprovada vezes demais. A aprovada e a
+    // reprovada que volta à fila não esperam ninguém.
+    if (this.aoPararNaPessoa && pendenciaDaTarefa(tarefa) === TIPOS_DE_PENDENCIA.revisao) {
+      try {
+        this.aoPararNaPessoa(tarefa);
+      } catch (erro) {
+        // O aviso é melhor esforço: a tarefa já está gravada e na lista de pendências.
+        console.error(`esteira: o aviso da revisão falhou: ${erro instanceof Error ? erro.name : 'erro desconhecido'}`);
+      }
+    }
   }
 }

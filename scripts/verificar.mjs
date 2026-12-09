@@ -10,7 +10,8 @@
 // está no ar, com o motor real, e um código de pareamento gerado nele. Gasta
 // uso da conta do motor e deixa um bot, um ambiente e uma tarefa de teste no
 // banco desse servidor. Da esteira (F8), só roda a tarefa simples: se a esteira
-// desse servidor estiver parada, a tarefa fica em Pronta e o passo falha.
+// desse servidor estiver parada, a tarefa fica em Pronta e o passo falha. Do que
+// espera a pessoa (F9), só confere a rota, com e sem token.
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -466,6 +467,21 @@ try {
       const ultimaDaConversa = async () => (await pedir(`/v1/bots/${botId}/mensagens`, { token })).corpo?.mensagens?.at(-1)?.id;
       const palavras = (quantas) => Array.from({ length: quantas }, (_, i) => `palavra${i}`).join(' ');
 
+      // F9: o que espera a pessoa. A lista só leva o tipo, o momento e ids; quem a monta é o servidor,
+      // a cada pedido, do que já está gravado.
+      const CAMPOS_DA_PENDENCIA = 'ambienteId, aprovacaoId, botId, desde, tarefaId, tipo';
+      const lerPendencias = async () => (await pedir('/v1/pendencias', { token })).corpo?.pendencias ?? [];
+      const soIds = (lista) => lista.every((pendencia) => Object.keys(pendencia).sort().join(', ') === CAMPOS_DA_PENDENCIA && Number.isInteger(pendencia.desde));
+      /** Como a tarefa aparece na lista: os tipos das pendências dela, ou "fora". */
+      const comoPendencia = (lista, tarefaId) => lista.filter((pendencia) => pendencia.tarefaId === tarefaId).map((pendencia) => pendencia.tipo).join(', ') || 'fora';
+      const pendenciasSemToken = await pedir('/v1/pendencias');
+      const pendenciasNoInicio = await pedir('/v1/pendencias', { token });
+      registrar('F9', 'a lista do que espera a pessoa exige token',
+        pendenciasSemToken.status === 401 && pendenciasSemToken.corpo?.pendencias === undefined
+          && pendenciasNoInicio.status === 200 && Array.isArray(pendenciasNoInicio.corpo?.pendencias) && pendenciasNoInicio.corpo?.temMais === false
+          && soIds(pendenciasNoInicio.corpo.pendencias) && (motorReal || pendenciasNoInicio.corpo.pendencias.length === 0),
+        `sem token: status ${pendenciasSemToken.status}; com token: status ${pendenciasNoInicio.status}, ${pendenciasNoInicio.corpo?.pendencias?.length} pendência(s), tem mais: ${pendenciasNoInicio.corpo?.temMais}`);
+
       const esteiraNoInicio = await pedir('/v1/esteira', { token });
       const ambiente = await pedir('/v1/ambientes', { token, corpo: { nome: 'Runbook' } });
       const ambienteId = ambiente.corpo?.id;
@@ -526,7 +542,9 @@ try {
         await fluxo.esperarEvento((e) => e.tipo === 'aprovacao_pedida' && e.aprovacao.tarefaId === comPedido?.id);
         const pedido = fluxo.eventos.find((e) => e.tipo === 'aprovacao_pedida' && e.aprovacao.tarefaId === comPedido?.id)?.aprovacao;
         const pendentes = (await pedir('/v1/aprovacoes', { token })).corpo?.aprovacoes ?? [];
+        const pendenciasComPedido = await lerPendencias();
         const decisaoDoPedido = await pedir(`/v1/aprovacoes/${pedido?.id}`, { token, corpo: { decisao: 'aprovar' } });
+        const pendenciasComPedidoDecidido = await lerPendencias();
         const comPedidoTerminou = await tarefaChegouA(comPedido?.id, 'concluida');
         const respostaComPedido = (await mensagensDaTarefa(comPedido?.id))[1];
         registrar('F8', 'pedido de aprovação de uma tarefa',
@@ -536,6 +554,15 @@ try {
             && respostaComPedido?.texto === 'Comando permitido: echo esteira',
           `pedido de ${pedido?.ferramenta} com a tarefa e o bot: ${pedido?.tarefaId === comPedido?.id && pedido?.botId === botId}; ${pendentes.length} pendente(s) na lista; `
           + `decisão: status ${decisaoDoPedido.status}; resposta da tarefa "${respostaComPedido?.texto}"`);
+        const pendenciaDoPedido = pendenciasComPedido[0];
+        registrar('F9', 'o pedido de aprovação entra na lista e sai quando decidido',
+          pendenciasComPedido.length === 1 && soIds(pendenciasComPedido) && pendenciaDoPedido?.tipo === 'aprovacao' && pendenciaDoPedido?.aprovacaoId === pedido?.id
+            && pendenciaDoPedido?.botId === botId && pendenciaDoPedido?.tarefaId === comPedido?.id && pendenciaDoPedido?.ambienteId === ambienteId
+            && pendenciaDoPedido?.desde === pedido?.criadaEm && !JSON.stringify(pendenciasComPedido).includes('echo')
+            && pendenciasComPedidoDecidido.length === 0 && (await lerPendencias()).length === 0,
+          `com o pedido pendente: ${pendenciasComPedido.length} pendência(s), tipo ${pendenciaDoPedido?.tipo}, com o pedido, o bot, a tarefa e o ambiente: `
+          + `${pendenciaDoPedido?.aprovacaoId === pedido?.id && pendenciaDoPedido?.botId === botId && pendenciaDoPedido?.tarefaId === comPedido?.id && pendenciaDoPedido?.ambienteId === ambienteId}; `
+          + `campos: ${Object.keys(pendenciaDoPedido ?? {}).sort().join(', ')}; decidido: ${pendenciasComPedidoDecidido.length} pendência(s)`);
 
         // Parar a tarefa: a tentativa acaba em Falhou, com o que já tinha chegado, e não volta sozinha.
         const longa = (await criarTarefa(ambienteId, { botId, titulo: 'Tarefa longa', descricao: palavras(600) })).corpo;
@@ -551,6 +578,19 @@ try {
             && respostaDaLonga?.estado === 'parada' && String(respostaDaLonga?.texto).startsWith('Você disse: Tarefa longa')
             && paradaDeNovo.status === 409 && paradaDeNovo.corpo?.erro === 'sem_turno_ativo',
           `parar: status ${parada.status}; coluna ${longaNoFim?.coluna}, desfecho ${longaNoFim?.desfecho}; resposta (${respostaDaLonga?.estado}) com ${String(respostaDaLonga?.texto).length} caracteres; parar de novo: status ${paradaDeNovo.status}`);
+        // F9: a tarefa em Falhou espera a pessoa; devolvida ao Backlog, deixa de esperar.
+        const pendenciasComFalha = await lerPendencias();
+        const pendenciaDaFalha = pendenciasComFalha.find((pendencia) => pendencia.tarefaId === longa?.id);
+        const passagemDaFalha = ((await pedir(`/v1/tarefas/${longa?.id}/passagens`, { token })).corpo?.passagens ?? []).at(-1);
+        const longaDevolvida = await pedir(`/v1/tarefas/${longa?.id}/mover`, { token, corpo: { para: 'backlog' } });
+        const pendenciasSemAFalha = await lerPendencias();
+        registrar('F9', 'a tarefa em Falhou entra na lista e sai quando a pessoa a devolve ao Backlog',
+          pendenciasComFalha.length === 1 && soIds(pendenciasComFalha) && pendenciaDaFalha?.tipo === 'falhou' && pendenciaDaFalha?.botId === botId
+            && pendenciaDaFalha?.ambienteId === ambienteId && pendenciaDaFalha?.aprovacaoId === null
+            && passagemDaFalha?.para === 'falhou' && pendenciaDaFalha?.desde === passagemDaFalha?.criadaEm
+            && longaDevolvida.status === 200 && longaDevolvida.corpo?.coluna === 'backlog' && pendenciasSemAFalha.length === 0,
+          `em Falhou: ${comoPendencia(pendenciasComFalha, longa?.id)}, desde o momento da passagem: ${pendenciaDaFalha?.desde === passagemDaFalha?.criadaEm}; `
+          + `devolvida ao Backlog: status ${longaDevolvida.status}; depois: ${comoPendencia(pendenciasSemAFalha, longa?.id)}, ${pendenciasSemAFalha.length} pendência(s)`);
 
         // A revisão da entrega: o template pede o juiz, e a tarefa só chega a Concluída depois dele. O
         // juiz do motor simulado aprova, a não ser que o que ele lê traga a marca "!juiz <resposta>".
@@ -581,8 +621,14 @@ try {
         // Reprovada, a tarefa volta à fila uma vez, com o comentário do juiz no pedido; reprovada de
         // novo, para em Revisão à espera da pessoa, que a aprova.
         const ruim = (await criarTarefa(ambienteId, { botId, templateId, titulo: 'Entrega ruim', descricao: '!juiz reprovada' })).corpo;
+        // F9: o aparelho deixa o endereço de aviso de novo, para a revisão que para na pessoa avisar.
+        const enderecoParaARevisao = 'ExponentPushToken[verificarrevisaoverifi]';
+        const registroParaARevisao = await pedir('/v1/dispositivo/aviso', { metodo: 'PUT', corpo: { endereco: enderecoParaARevisao }, token });
+        const avisosAntesDaRevisao = avisosRecebidos.length;
         await moverParaPronta(ruim?.id);
         const ruimParou = await parouNaPessoa(ruim?.id, 'revisao_sem_acordo');
+        await esperar(() => avisosRecebidos.length > avisosAntesDaRevisao, 5000);
+        const pendenciasComARevisao = await lerPendencias();
         const ruimParada = await lerTarefa(ruim?.id);
         const passagensDaRuim = await passagensDe(ruim?.id);
         const daRuim = await mensagensDaTarefa(ruim?.id);
@@ -591,6 +637,10 @@ try {
         const ruimMeioSegundoDepois = await lerTarefa(ruim?.id);
         const aprovadaPelaPessoa = await pedir(`/v1/tarefas/${ruim?.id}/mover`, { token, corpo: { para: 'concluida' } });
         const passagemDaPessoa = (await passagensDe(ruim?.id)).at(-1);
+        const pendenciasComARevisaoAprovada = await lerPendencias();
+        // Meio segundo depois de parar na pessoa, e já aprovada: o aviso saiu uma vez só.
+        const avisosDaRevisao = avisosRecebidos.slice(avisosAntesDaRevisao);
+        await pedir('/v1/dispositivo/aviso', { metodo: 'DELETE', token });
         registrar('F8', 'revisão pelo juiz: reprovada duas vezes, para na pessoa, que aprova',
           ruimParou && ruimParada?.coluna === 'revisao' && ruimParada?.desfecho === 'revisao_sem_acordo' && ruimParada?.tentativas === 2
             && caminhoDe(passagensDaRuim) === 'backlog (criada), pronta (pessoa), rodando (fila), revisao (turno_completo), pronta (revisao_reprovada), '
@@ -604,6 +654,26 @@ try {
           `parou em ${ruimParada?.coluna}, desfecho ${ruimParada?.desfecho}, com ${ruimParada?.tentativas} tentativa(s); passagens: ${caminhoDe(passagensDaRuim)}; `
           + `a segunda tentativa leu o comentário do juiz: ${segundoPedido.includes(`Comentário do revisor:\n${NOTA_DO_SIMULADO}`)}; meio segundo depois, em ${ruimMeioSegundoDepois?.coluna} `
           + `com ${ruimMeioSegundoDepois?.tentativas} tentativa(s); a pessoa aprova: status ${aprovadaPelaPessoa.status}, coluna ${aprovadaPelaPessoa.corpo?.coluna} (${passagemDaPessoa?.causa})`);
+        const pendenciaDaRevisao = pendenciasComARevisao.find((pendencia) => pendencia.tarefaId === ruim?.id);
+        registrar('F9', 'a tarefa cuja revisão para na pessoa entra na lista e sai quando a pessoa aprova',
+          pendenciasComARevisao.length === 1 && soIds(pendenciasComARevisao) && pendenciaDaRevisao?.tipo === 'revisao' && pendenciaDaRevisao?.botId === botId
+            && pendenciaDaRevisao?.ambienteId === ambienteId && pendenciaDaRevisao?.aprovacaoId === null
+            && pendenciaDaRevisao?.desde === passagensDaRuim.at(-1)?.criadaEm
+            // Enquanto esperava o juiz e enquanto rodava de novo, a tarefa não esteve na lista: só entrou ao parar na pessoa.
+            && pendenciasComARevisaoAprovada.length === 0,
+          `parada na pessoa: ${comoPendencia(pendenciasComARevisao, ruim?.id)}, ${pendenciasComARevisao.length} pendência(s), desde o momento da passagem: ${pendenciaDaRevisao?.desde === passagensDaRuim.at(-1)?.criadaEm}; `
+          + `aprovada pela pessoa: ${comoPendencia(pendenciasComARevisaoAprovada, ruim?.id)}, ${pendenciasComARevisaoAprovada.length} pendência(s)`);
+        const avisoDaRevisao = avisosDaRevisao[0];
+        const textoDoAvisoDaRevisao = JSON.stringify(avisoDaRevisao ?? null);
+        const semATarefa = avisoDaRevisao !== undefined
+          && ['Entrega ruim', '!juiz', 'reprovada', NOTA_DO_SIMULADO, 'Runbook', 'revisao_sem_acordo'].every((conteudo) => !textoDoAvisoDaRevisao.includes(conteudo));
+        registrar('F9', 'a revisão que para na pessoa vira aviso push, uma vez, sem o título nem o conteúdo da tarefa',
+          registroParaARevisao.status === 204 && avisosDaRevisao.length === 1 && avisoDaRevisao?.to === enderecoParaARevisao
+            && /espera a sua revisão$/.test(String(avisoDaRevisao?.title)) && avisoDaRevisao?.body === 'Abra o awikabot para ver a entrega e decidir.'
+            && Object.keys(avisoDaRevisao?.data ?? {}).sort().join(', ') === 'botId, tarefaId'
+            && avisoDaRevisao?.data?.botId === botId && avisoDaRevisao?.data?.tarefaId === ruim?.id && semATarefa,
+          `registro: status ${registroParaARevisao.status}; ${avisosDaRevisao.length} aviso(s) nas duas reprovações: "${avisoDaRevisao?.title}"; `
+          + `dados: ${Object.keys(avisoDaRevisao?.data ?? {}).sort().join(', ')}; sem a tarefa: ${semATarefa}`);
 
         // O gasto da tarefa: a soma do que cada tentativa e cada turno do juiz gastou. O motor simulado
         // informa o mesmo uso em todo turno que termina completo (`USO_SIMULADO`, em `motor-simulado.ts`),
@@ -748,6 +818,7 @@ try {
           `antes da queda: ${comOJuizAntes?.coluna}, desfecho ${comOJuizAntes?.desfecho}; depois: ${semOJuiz?.coluna}, desfecho ${semOJuiz?.desfecho}, `
           + `causa ${ultimaDaSemOJuiz?.causa}, nota "${ultimaDaSemOJuiz?.nota}"`);
         const esteiraNaPartida = await pedir('/v1/esteira', { token });
+        const pendenciasNaPartida = await lerPendencias();
         await new Promise((ok) => { setTimeout(ok, 1000); });
         const esperando = await lerTarefa(naFila?.id);
         const ocupadosNaEspera = (await pedir('/v1/bots', { token })).corpo?.bots?.filter((bot) => bot.turnoAtivo).length;
@@ -761,6 +832,23 @@ try {
           retomada.status === 200 && retomada.corpo?.andando === true && andou && respostaDaFila?.texto === 'Você disse: Tarefa na fila'
             && (await lerTarefa(naQueda?.id))?.coluna === 'falhou',
           `retomar: status ${retomada.status}, andando ${retomada.corpo?.andando}; a tarefa da fila ${andou ? 'concluiu' : 'não concluiu'}, resposta "${respostaDaFila?.texto}"; a que caiu continua em Falhou`);
+        // F9: depois da queda, a lista é refeita do banco: a esteira parada, a tarefa que caiu e a que
+        // esperava o juiz esperam a pessoa; o pedido que expirou na partida, não. Retomada a esteira, ela sai.
+        const pendenciasDepoisDeRetomar = await lerPendencias();
+        const esteiraParada = pendenciasNaPartida.filter((pendencia) => pendencia.tipo === 'esteira_parada');
+        const tiposNaPartida = [...new Set(pendenciasNaPartida.map((pendencia) => pendencia.tipo))].join(', ');
+        registrar('F9', 'depois da queda, a esteira parada e as tarefas que esperam a pessoa estão na lista; retomada, a esteira sai',
+          soIds(pendenciasNaPartida) && esteiraParada.length === 1 && esteiraParada[0].desde >= inicio && esteiraParada[0].desde <= Date.now()
+            && esteiraParada[0].botId === null && esteiraParada[0].tarefaId === null && esteiraParada[0].ambienteId === null && esteiraParada[0].aprovacaoId === null
+            && comoPendencia(pendenciasNaPartida, naQueda?.id) === 'falhou' && comoPendencia(pendenciasNaPartida, comOJuiz?.id) === 'revisao' && comoPendencia(pendenciasNaPartida, naFila?.id) === 'fora'
+            && pendenciasNaPartida.every((pendencia) => pendencia.tipo !== 'aprovacao')
+            && tiposNaPartida === 'esteira_parada, revisao, falhou'
+            && pendenciasDepoisDeRetomar.every((pendencia) => pendencia.tipo !== 'esteira_parada')
+            && comoPendencia(pendenciasDepoisDeRetomar, naQueda?.id) === 'falhou' && comoPendencia(pendenciasDepoisDeRetomar, comOJuiz?.id) === 'revisao'
+            && pendenciasDepoisDeRetomar.length === pendenciasNaPartida.length - 1,
+          `na partida: ${pendenciasNaPartida.length} pendência(s), tipos na ordem: ${tiposNaPartida}; a tarefa que caiu: ${comoPendencia(pendenciasNaPartida, naQueda?.id)}; `
+          + `a que esperava o juiz: ${comoPendencia(pendenciasNaPartida, comOJuiz?.id)}; a da fila: ${comoPendencia(pendenciasNaPartida, naFila?.id)}; `
+          + `retomada: ${pendenciasDepoisDeRetomar.length} pendência(s), esteira parada na lista: ${pendenciasDepoisDeRetomar.some((pendencia) => pendencia.tipo === 'esteira_parada')}`);
 
         fluxo = await abrirEventos(token);
         const deVolta = await pedir(`/v1/bots/${botId}/turnos`, { token, corpo: { texto: 'de volta' } });
@@ -890,6 +978,6 @@ if (local) {
 const falhas = resultados.filter((resultado) => !resultado.passou);
 console.log(`\n${resultados.length - falhas.length} de ${resultados.length} verificações passaram em ${((Date.now() - inicio) / 1000).toFixed(1)}s, com o motor ${motorReal ? `real (${MOTOR})` : 'simulado'}.`);
 console.log(motorReal
-  ? 'Não verificado por este comando: o app no aparelho; o aviso push; da esteira (F8), a prioridade, o pedido de aprovação e a parada de uma tarefa, a revisão da entrega pelo juiz, o gasto de uma tarefa, o limite de turnos e a partida com tarefa na fila; a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
-  : 'Não verificado por este comando: o app no aparelho; o motor real, e com ele o juiz de verdade na revisão das tarefas e o custo e os tokens que um motor de verdade informa; o aviso push entregue pela Expo a um aparelho; o reinício do contêiner pelo Docker e a vigia derrubando um servidor travado.');
+  ? 'Não verificado por este comando: o app no aparelho; o aviso push; da esteira (F8), a prioridade, o pedido de aprovação e a parada de uma tarefa, a revisão da entrega pelo juiz, o gasto de uma tarefa, o limite de turnos e a partida com tarefa na fila; do que espera a pessoa (F9), tudo menos a rota com e sem token; a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
+  : 'Não verificado por este comando: o app no aparelho; o motor real, e com ele o juiz de verdade na revisão das tarefas e o custo e os tokens que um motor de verdade informa; o aviso push entregue pela Expo a um aparelho; a lista do que espera a pessoa num app, que nenhum mostra ainda; o reinício do contêiner pelo Docker e a vigia derrubando um servidor travado.');
 process.exit(falhas.length === 0 ? 0 : 1);

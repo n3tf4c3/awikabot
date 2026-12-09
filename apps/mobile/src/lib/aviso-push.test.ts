@@ -141,6 +141,11 @@ describe('destinoDoAviso', () => {
     expect(destinoDoAviso({ botId: BOT }, ['outroboto0000001', BOT])).toEqual({ tipo: 'abrir', botId: BOT });
   });
 
+  it('o aviso de uma tarefa que espera a revisão traz também a tarefa, e abre a conversa do bot: o celular não tem tela de tarefa', () => {
+    expect(destinoDoAviso({ botId: BOT, tarefaId: 'tarefa0000000001' }, [BOT])).toEqual({ tipo: 'abrir', botId: BOT });
+    expect(destinoDoAviso({ tarefaId: 'tarefa0000000001' }, [BOT])).toEqual({ tipo: 'ignorar' });
+  });
+
   it('o aviso de um bot que a sessão atual não conhece, como o de outro servidor, não abre nada e avisa', () => {
     expect(destinoDoAviso({ botId: BOT }, ['outroboto0000001'])).toEqual({ tipo: 'indisponivel' });
     expect(destinoDoAviso({ botId: BOT }, [])).toEqual({ tipo: 'indisponivel' });

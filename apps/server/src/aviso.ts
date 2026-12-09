@@ -1,13 +1,20 @@
-import { ESPERA_APROVACAO_MS, type Aprovacao } from '@awikabot/core';
+import { ESPERA_APROVACAO_MS, type Aprovacao, type Tarefa } from '@awikabot/core';
 import type { Banco } from './banco';
 import { obterBot } from './bots';
 import { enderecosDeAviso, esquecerEnderecoDeAviso } from './dispositivos';
+import { tarefaEsperaAPessoaNaRevisao } from './pendencias';
 
 /** Onde o serviço de push da Expo recebe os avisos, que ele entrega à Apple e ao Google. */
 export const ENDERECO_DO_SERVICO_DA_EXPO = 'https://exp.host/--/api/v2/push/send';
 
 /** O canal de avisos do Android que o app cria; um aviso sem canal cai no padrão, mais discreto. */
 export const CANAL_DE_APROVACOES = 'aprovacoes';
+
+/**
+ * Por quanto tempo o serviço de push tenta entregar o aviso de uma revisão. A tarefa espera a pessoa
+ * sem prazo; passado um dia, quem a mostra é a lista de pendências, com o app aberto.
+ */
+export const VALIDADE_DO_AVISO_DA_REVISAO_MS = 24 * 60 * 60_000;
 
 /** Quanto o servidor espera o serviço de push responder. O aviso é melhor esforço: nada espera por ele. */
 const PRAZO_DO_SERVICO_MS = 10_000;
@@ -29,7 +36,8 @@ export interface MensagemDeAviso {
   to: string;
   title: string;
   body: string;
-  data: { botId: string };
+  /** Só ids: o do bot, para o toque abrir a conversa dele, e o da tarefa, no aviso de uma revisão. */
+  data: { botId: string; tarefaId?: string };
   sound: 'default';
   priority: 'high';
   channelId: string;
@@ -37,20 +45,25 @@ export interface MensagemDeAviso {
   ttl: number;
 }
 
+/** O que muda de um aviso para outro: o resto é igual em todos. */
+type TextoDoAviso = Pick<MensagemDeAviso, 'title' | 'body' | 'data' | 'ttl'>;
+
 export type Buscar = (endereco: string, pedido: RequestInit) => Promise<Response>;
 
 /**
- * Avisa os aparelhos pareados de que um bot pede aprovação, pelo serviço de push da Expo, para o
- * aviso chegar com o app fechado. O aviso vai a um terceiro e aparece na tela de bloqueio: leva só
- * o nome do bot e o id dele, para o toque abrir a conversa. O pedido, a ferramenta e o comando
- * ficam no servidor; quem decide lê o pedido inteiro no cartão.
+ * Avisa os aparelhos pareados de que um bot pede aprovação, ou de que uma tarefa espera a revisão
+ * da pessoa, pelo serviço de push da Expo, para o aviso chegar com o app fechado. O aviso vai a um
+ * terceiro e aparece na tela de bloqueio: leva só o nome do bot e ids, para o toque abrir a
+ * conversa. O pedido, a ferramenta e o comando ficam no servidor, e também o título da tarefa, a
+ * entrega e o que o juiz disse; quem decide lê tudo no cartão ou na tarefa.
  *
  * É melhor esforço: uma falha do serviço não muda nada no pedido, que segue à espera no app.
  * O endereço que o serviço diz não existir mais é esquecido.
  *
- * Os pedidos passam por uma fila só: no máximo `ENVIOS_SIMULTANEOS` avisados ao mesmo tempo e
- * `ESPERA_MAXIMA` esperando. Com o serviço lento, os pedidos não abrem pedidos sem teto a ele; o que
- * venceu enquanto esperava não é avisado, porque já não há o que aprovar.
+ * Os avisos passam por uma fila só: no máximo `ENVIOS_SIMULTANEOS` saindo ao mesmo tempo e
+ * `ESPERA_MAXIMA` esperando. Com o serviço lento, os avisos não abrem pedidos sem teto a ele; o do
+ * pedido que venceu enquanto esperava não sai, porque já não há o que aprovar, nem o da tarefa que
+ * deixou de esperar a pessoa.
  */
 export class AvisoPush {
   private readonly banco: Banco;
@@ -85,15 +98,49 @@ export class AvisoPush {
 
   /** Nunca rejeita. Devolve quantos avisos o serviço aceitou, para o teste e o log. */
   async avisarPedido(aprovacao: Aprovacao): Promise<number> {
+    return this.avisar(
+      aprovacao.botId,
+      (nome) => ({
+        title: `${nome} pede aprovação`,
+        body: 'Abra o awikabot para ver o pedido e decidir.',
+        data: { botId: aprovacao.botId },
+        ttl: Math.floor(ESPERA_APROVACAO_MS / 1000),
+      }),
+      // O pedido que venceu enquanto esperava a vez já não tem o que aprovar.
+      (esperou) => !esperou || this.agora() < aprovacao.criadaEm + ESPERA_APROVACAO_MS,
+    );
+  }
+
+  /**
+   * Avisa que a revisão de uma tarefa parou na pessoa. Como o do pedido: nunca rejeita, e leva só o
+   * nome do bot que a executou e os ids do bot e da tarefa. O título da tarefa, a entrega e o que o
+   * juiz disse não saem do servidor.
+   */
+  async avisarRevisao(tarefa: Pick<Tarefa, 'id' | 'botId'>): Promise<number> {
+    return this.avisar(
+      tarefa.botId,
+      (nome) => ({
+        title: `${nome} espera a sua revisão`,
+        body: 'Abra o awikabot para ver a entrega e decidir.',
+        data: { botId: tarefa.botId, tarefaId: tarefa.id },
+        ttl: Math.floor(VALIDADE_DO_AVISO_DA_REVISAO_MS / 1000),
+      }),
+      // A tarefa que a pessoa já moveu ou arquivou, ou que nem chegou a ser gravada, não espera ninguém.
+      () => tarefaEsperaAPessoaNaRevisao(this.banco, tarefa.id),
+    );
+  }
+
+  /** A fila comum aos avisos: espera a vez, confere se o aviso ainda vale e o manda. */
+  private async avisar(botId: string, texto: (nomeDoBot: string) => TextoDoAviso, aindaVale: (esperou: boolean) => boolean): Promise<number> {
     const vez = await this.vez();
     if (vez === 'fila_cheia') {
-      console.error('aviso push: a fila de avisos está cheia; o aviso deste pedido foi descartado');
+      console.error('aviso push: a fila de avisos está cheia; um aviso foi descartado');
       return 0;
     }
     try {
-      // O pedido que venceu enquanto esperava a vez já não tem o que aprovar.
-      if (vez === 'esperou' && this.agora() >= aprovacao.criadaEm + ESPERA_APROVACAO_MS) return 0;
-      return await this.avisarAgora(aprovacao);
+      // Com o servidor saindo, o banco pode já ter fechado: nada mais sai.
+      if (!this.banco.isOpen || !aindaVale(vez === 'esperou')) return 0;
+      return await this.avisarAgora(botId, texto);
     } finally {
       this.liberar();
     }
@@ -117,19 +164,21 @@ export class AvisoPush {
     else this.emAndamento -= 1;
   }
 
-  private async avisarAgora(aprovacao: Aprovacao): Promise<number> {
+  private async avisarAgora(botId: string, texto: (nomeDoBot: string) => TextoDoAviso): Promise<number> {
     const destinos = enderecosDeAviso(this.banco);
     if (destinos.length === 0) return 0;
-    const nome = obterBot(this.banco, aprovacao.botId)?.nome ?? 'Um bot';
+    const doAviso = texto(obterBot(this.banco, botId)?.nome ?? 'Um bot');
+    // O canal é o mesmo nos dois avisos: é o único que o app cria, e um canal que ele não conhece
+    // cairia no padrão do Android, mais discreto.
     const mensagem = (destino: { endereco: string }): MensagemDeAviso => ({
       to: destino.endereco,
-      title: `${nome} pede aprovação`,
-      body: 'Abra o awikabot para ver o pedido e decidir.',
-      data: { botId: aprovacao.botId },
+      title: doAviso.title,
+      body: doAviso.body,
+      data: doAviso.data,
       sound: 'default',
       priority: 'high',
       channelId: CANAL_DE_APROVACOES,
-      ttl: Math.floor(ESPERA_APROVACAO_MS / 1000),
+      ttl: doAviso.ttl,
     });
     let aceitos = 0;
     for (let inicio = 0; inicio < destinos.length; inicio += AVISOS_POR_PEDIDO) {

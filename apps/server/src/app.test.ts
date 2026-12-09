@@ -376,6 +376,7 @@ describe('autenticação', () => {
       ['GET', '/v1/tarefas/abcdefgh12345678/mensagens'],
       ['GET', '/v1/esteira'],
       ['POST', '/v1/esteira/retomar'],
+      ['GET', '/v1/pendencias'],
       ['GET', '/v1/eventos'],
       ['GET', '/v1/rota-que-nao-existe'],
     ];
