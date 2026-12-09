@@ -2029,7 +2029,21 @@ Antes disso, a rodada levou três tentativas. As respostas longas terminam em um
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `199` a `237`: da atualização às duas recusas, com os outros bots sem aviso. As tarefas ficaram sem arquivar.
 
-Não feito nem visto: o caso do "O bot ainda está respondendo.", com o "Ir para o fim" e o "Abrir a tarefa", refeito na 0.1.13; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; o macOS e o celular.
+Não feito nem visto: o caso do "O bot ainda está respondendo.", com o "Ir para o fim" e o "Abrir a tarefa", refeito na 0.1.13 (visto depois, na seção seguinte); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; o macOS e o celular.
+
+### O aviso do bot respondendo, na 0.1.13 da máquina virtual (2026-12-09)
+
+Ainda em 09/12, depois que a máquina virtual voltou, o caso que tinha ficado de fora da rodada acima foi refeito no mesmo app 0.1.13, com o bot Teste, do Codex. É o caso da rodada em que o defeito do PR 154 apareceu: a conversa de um bot que roda uma tarefa, colada no fim, e o Enter no campo dela. Conduzido por dentro da máquina. Ninguém aprovou nem negou nada, e o botão ao lado do campo, que nesse momento é o "Parar", não foi clicado: a mensagem saiu pelo Enter.
+
+| Passo | Na tela | No servidor |
+|---|---|---|
+| A tarefa | "0.1.13: aviso do bot respondendo", um texto longo sem ferramentas, criada no ambiente Runbook e posta na fila | Rodando, na primeira tentativa |
+| A conversa | Na conversa do Teste, colada no fim, a última resposta dele à vista, "Este bot está rodando a tarefa «0.1.13: aviso do bot respondendo»." com "Abrir a tarefa", e o "Parar" no lugar do "Enviar" | — |
+| O Enter | "O bot ainda está respondendo.", em âmbar, entre a caixa da tarefa e o campo, que manteve o texto. A conversa continuou no fim: a última linha da resposta seguiu à vista logo acima da caixa, o "Ir para o fim" não apareceu e o "Abrir a tarefa" continuou à vista. Quatro segundos depois, igual | Nenhuma mensagem gravada com o texto |
+
+Com isso, o conserto do PR 154 foi visto no app instalado também no caso em que o defeito apareceu.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `238` a `241`. A tarefa ficou sem arquivar.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
