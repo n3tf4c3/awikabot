@@ -40,6 +40,10 @@ const RESPOSTAS: Record<string, ZodType> = {
   Esteira: core.EsquemaEsteira,
   Pendencia: core.EsquemaPendencia,
   ListaPendencias: core.EsquemaListaPendencias,
+  Rotina: core.EsquemaRotina,
+  ListaRotinas: core.EsquemaListaRotinas,
+  ExecucaoDeRotina: core.EsquemaExecucaoDeRotina,
+  ListaExecucoes: core.EsquemaListaExecucoes,
   Evento: core.EsquemaEvento,
 };
 
@@ -57,6 +61,9 @@ const PEDIDOS: Record<string, ZodType> = {
   TarefaEntrada: core.EsquemaTarefaEntrada,
   TarefaEdicao: core.EsquemaTarefaEdicao,
   MovimentoDaTarefa: core.EsquemaMovimentoDaTarefa,
+  FrequenciaDeRotina: core.EsquemaFrequenciaDeRotina,
+  RotinaEntrada: core.EsquemaRotinaEntrada,
+  RotinaEdicao: core.EsquemaRotinaEdicao,
   PedidoTurno: core.EsquemaPedidoTurno,
   DecisaoAprovacao: core.EsquemaDecisaoAprovacao,
   AvisoDoDispositivo: core.EsquemaAvisoDoDispositivo,

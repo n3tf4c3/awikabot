@@ -169,6 +169,11 @@ case "$sub" in
           [ "$falha" != revogar ] || { echo "erro de mentira ao revogar" >&2; exit 1; }
           echo "1 aparelho(s) revogado(s)."
           ;;
+        desligar-rotinas)
+          if [ -e "$pasta_de_dados/awikabot.db" ]; then anotar "run desligar-rotinas em=$onde banco=sim"; else anotar "run desligar-rotinas em=$onde banco=nao"; fi
+          [ "$falha" != desligar-rotinas ] || { echo "erro de mentira ao desligar" >&2; exit 1; }
+          echo "1 rotina(s) desligada(s)."
+          ;;
         *) echo "docker de mentira: comando do servidor desconhecido: ${1:-}" >&2; exit 125 ;;
       esac
     else

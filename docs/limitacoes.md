@@ -52,6 +52,12 @@ O que o awikabot ainda não faz, o que só foi provado em parte e o que nunca fo
 - O backup diário roda no Pi e sai cifrado para este computador. Uma falha, ou uma rotina que não rodou, só vira aviso quando o batimento passa do prazo: umas duas horas depois do horário, no backup, e dias depois, na cópia, que espera este computador ligar. Com o Pi fora do ar, nada avisa, nem do backup. Nenhuma rotina decifra o que sai, porque a chave privada fica fora do Pi e deste computador; conferir decifrando é um ensaio à mão. O ensaio de restauração no Pi, de 01/12, só tinha o banco para conferir: a instância estava sem bots nem conversas.
 - Ninguém é avisado se o Pi inteiro sair do ar: a vigia mora dentro do contêiner, e não há monitor de fora do Pi, por decisão do titular (01/12).
 - Os casos de `deploy/testes/testar.sh` só rodam onde há um `sh` no PATH: sem ele, o teste de `deploy.test.ts` se pula e a suíte passa. As conferências do candidato de um release, rodadas num PowerShell sem as ferramentas do Git, passaram assim em 05/12; os casos rodaram à parte e na CI.
+- As rotinas ainda não têm tela: só a API as cria e liga, e os dois apps recebem os eventos delas sem fazer nada (passo 5 da etapa 9).
+- O horário de uma rotina que passou com o servidor fora não roda depois: fica no histórico como `perdida`. A agenda confia no relógio do sistema: se a placa voltar de uma queda de energia com a hora errada, uma rotina dispara fora de hora ou é dada como perdida. Um disparo pode atrasar até um minuto, a espera máxima da agenda.
+- A rotina que pede aprovação num horário em que ninguém olha falha em 15 minutos, com o pedido vencido, enquanto o aviso push não chega a um aparelho.
+- Não há total de gasto por rotina: o gasto aparece em cada tarefa que ela criou.
+- Apagar uma rotina anula a referência no banco, nas tarefas que ela criou, mas não publica `tarefa_salva`: um app aberto guarda o `rotinaId` velho até buscar as tarefas de novo.
+- O fuso no arm64 foi conferido na imagem base do servidor, por emulação num PC; não no Pi. As regras de horário de verão vêm da base de fusos do Node da imagem: uma mudança de regra num país só chega com uma imagem nova.
 
 ## Aviso push e celular
 

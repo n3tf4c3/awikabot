@@ -64,7 +64,7 @@ const turnos = new GestorDeTurnos({
 });
 const esteira = new Esteira({ banco, turnos, barramento, raiz: pasta });
 fila.esteira = esteira;
-const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, aprovacoes, limitador: new LimitadorDeTentativas(), acessos, intervaloPingMs: 50 });
+const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, agenda: { agora: Date.now, reprogramar: () => undefined }, aprovacoes, limitador: new LimitadorDeTentativas(), acessos, intervaloPingMs: 50 });
 
 const buscar: Buscar = (url, pedido) => fetch(url, pedido);
 const buscarFluxo: BuscarFluxo = (url, pedido) => fetch(url, pedido) as unknown as ReturnType<BuscarFluxo>;

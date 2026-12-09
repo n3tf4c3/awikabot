@@ -163,6 +163,11 @@ no_volume server conferir-banco "/data/$area/awikabot.db" </dev/null \
 no_volume -e "AWIKA_DADOS=/data/$area" server revogar-todos </dev/null \
   || recusar "não foi possível revogar os aparelhos do backup, e o volume ficou como estava"
 
+# As rotinas também saem desligadas: um banco restaurado noutro lugar, num ensaio, dispararia as
+# tarefas da produção. Quem religa é a pessoa, pelo app, depois de parear de novo.
+no_volume -e "AWIKA_DADOS=/data/$area" server desligar-rotinas </dev/null \
+  || recusar "não foi possível desligar as rotinas do backup, e o volume ficou como estava"
+
 # A troca para o lugar é só de nome, dentro do mesmo volume, com o banco por último. Se um item
 # não puder ir, os que já foram voltam para a pasta à parte.
 # shellcheck disable=SC2016

@@ -32,7 +32,7 @@ spike/          provas descartáveis; não é código do produto
 - **Motor simulado** (`AWIKA_MOTOR=simulado`): só para teste e para o `pnpm verificar`. Em produção ele derruba a partida.
 - **Desktop em Rust**: `apps/desktop` tem o próprio `Cargo.toml`, `Cargo.lock` e `rust-toolchain.toml`; o pnpm não enxerga essa pasta. A GPUI vem do repositório do Zed, fixada num commit (`docs/desktop.md`).
 - **Cargo em worktree**: teste de contrato do desktop que falha com "falta o pacote do servidor" se conserta com `cargo clean -p awikabot-cliente -p awikabot-desktop`. O motivo está em `docs/desktop.md`.
-- **Comandos do servidor**: `node dist/server.mjs servir | parear | dispositivos | revogar <id> | revogar-todos | backup <arquivo> | conferir-banco <arquivo> | saude | julgar [--motor=<id>] [--modelo=<m>] [--esforco=<e>] | configuracao-do-motor | configuracao-do-codex <configuracao|requisitos>`. O que cada um faz está em `docs/servidor.md`. O `julgar` gasta uso da conta do motor.
+- **Comandos do servidor**: `node dist/server.mjs servir | parear | dispositivos | revogar <id> | revogar-todos | desligar-rotinas | backup <arquivo> | conferir-banco <arquivo> | saude | julgar [--motor=<id>] [--modelo=<m>] [--esforco=<e>] | configuracao-do-motor | configuracao-do-codex <configuracao|requisitos>`. O que cada um faz está em `docs/servidor.md`. O `julgar` gasta uso da conta do motor.
 
 ## Comandos (da raiz)
 
@@ -111,6 +111,7 @@ Regra nova de uma área entra no doc da área, não aqui. Aqui só entra o que v
 - **O motor não herda o ambiente do servidor**: `ambienteDoMotor`, em `env.ts`, passa só uma lista de nomes e os prefixos do motor do turno. Segredo novo no ambiente do servidor não chega aos bots sem entrar nessa lista, com teste em `env.test.ts` (`docs/motores.md`).
 - **Acesso de cada motor e de cada bot: assinatura ou chave de API**: rotas em `/v1/motores` e campo `bots.acesso`, guarda em `<AWIKA_DADOS>/acessos` fora do banco e do backup (`acessos.ts`). Bot na chave sem chave guardada falha, nunca cai para a assinatura; nenhuma resposta, erro ou log devolve a chave (`docs/motores.md`).
 - **Templates e esteira de tarefas**: recursos `/v1/templates`, `/v1/ambientes`, `/v1/tarefas` e `/v1/esteira` (`templates.ts`, `ambientes.ts`, `tarefas.ts`, `esteira.ts`). Cada bot roda um turno por vez (conversa ou tarefa), cada ambiente roda uma tarefa por vez na pasta `trabalho/amb-<id>`, e na partida a fila espera `POST /v1/esteira/retomar` se houver tarefa pronta (`docs/servidor.md`).
+- **Rotinas criam tarefa, não rodam turno**: `/v1/rotinas` (`rotinas.ts`, `agenda.ts`, `horario.ts`). Nascem desligadas e só a pessoa liga; o disparo cria a tarefa em Pronta e a esteira faz o resto. A agenda é o único relógio: a fila continua sem relógio (`docs/servidor.md`).
 - **Loopback por padrão**: o servidor ouve em `127.0.0.1` se nada for dito. Só a imagem abre para a rede do contêiner, e o compose publica a porta só em loopback. Acesso de fora entra por túnel.
 - **Porta do gancho só em loopback** (`AWIKA_PORTA_GANCHO`): nunca publicar no compose nem passar pelo túnel.
 - **O túnel só alcança a porta da API**: uma rota só, para `server:8790`, e o token em `deploy/.env`, fora do Git (`docs/tunel.md`, `docs/servidor.md`).
@@ -143,9 +144,9 @@ Regra nova de uma área entra no doc da área, não aqui. Aqui só entra o que v
 ### Banco, turnos e backup
 
 - **Gravações que só valem juntas entram numa transação**: `emTransacao`, em `banco.ts`. O pareamento gasta o código e grava o aparelho numa gravação só, e o token só sai depois dela (`docs/servidor.md`).
-- **Queda não apaga o que já chegou**: o texto de uma resposta em andamento vai para o banco no máximo um segundo depois de chegar (`marcarGravacao`, em `apps/server/src/turnos.ts`). Na partida, todo turno que ficou pela metade vira `falhou`, toda tarefa em Rodando vira Falhou (`interrompida`) e todo pedido pendente expira; nada volta a rodar sozinho (`docs/servidor.md`).
+- **Queda não apaga o que já chegou**: o texto de uma resposta em andamento vai para o banco no máximo um segundo depois de chegar (`marcarGravacao`, em `apps/server/src/turnos.ts`). Na partida, todo turno que ficou pela metade vira `falhou`, toda tarefa em Rodando vira Falhou (`interrompida`), todo pedido pendente expira e todo horário de rotina que passou vira `perdida`; nada volta a rodar sozinho (`docs/servidor.md`).
 - **Backup nunca escreve por cima e nunca leva o login**: o comando `backup` recusa um destino que já existe. O `deploy/backup.sh` junta o banco, as pastas dos bots e dos ambientes (`trabalho/amb-<id>`) e as conversas dos motores (`claude/projects` e `codex/sessions`); `claude/.credentials.json`, `codex/auth.json` e a pasta `acessos/`, com as chaves de API, ficam de fora.
-- **Restaurar revoga todos os aparelhos**: o `restaurar.sh` roda `revogar-todos` sobre o banco extraído, antes de ele ir para o lugar. Quem restaura um banco à mão roda o `revogar-todos` antes de subir o servidor (`docs/backup-e-restauracao.md`).
+- **Restaurar revoga todos os aparelhos e desliga as rotinas**: o `restaurar.sh` roda `revogar-todos` e `desligar-rotinas` sobre o banco extraído, antes de ele ir para o lugar. Quem restaura um banco à mão roda os dois antes de subir o servidor (`docs/backup-e-restauracao.md`).
 - **Do backup diário, só o cifrado sai do host**: a chave privada não mora no host nem neste computador, e o endereço do host, a conta, a chave SSH e os nomes das instâncias ficam fora do repositório (`docs/backup-e-restauracao.md`).
 
 ### Desktop: pacote, atualização e dados

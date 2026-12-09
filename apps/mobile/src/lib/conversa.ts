@@ -230,6 +230,8 @@ export function aplicarEvento(estado: EstadoConversa, botId: string, evento: Eve
     case 'tarefa_texto':
     case 'tarefa_turno_terminado':
     case 'esteira_mudou':
+    case 'rotina_salva':
+    case 'rotina_apagada':
       return estado;
   }
 }

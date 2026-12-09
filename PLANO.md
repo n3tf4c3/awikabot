@@ -101,7 +101,7 @@ Um bot executa comandos, então o servidor equivale a um terminal remoto no Pi.
    Verificar: um pedido feito a uma equipe, no aparelho, com dois motores diferentes, cada ação aprovada pela pessoa e a entrega conferida por um decisor.
 8. Esteira de tarefas, pedida em 02/12: ambientes com mais de um bot, templates, tarefas que andam por colunas e o acesso (assinatura ou chave de API) escolhido em cada bot. Ver "Etapa 8: plano da esteira de tarefas". Em 02/12 foram feitos os passos 1 e 2, no servidor, por teste: ver "Etapa 8, passo 1: resultado do acesso por bot e dos templates" e "Etapa 8, passo 2: resultado do ambiente e das tarefas no servidor". O passo 3 está feito no desktop, com o quadro (ver "Etapa 8, passo 3: resultado do quadro no desktop"); o celular ainda não tem quadro, e nenhum turno de tarefa rodou com motor real.
    Verificar: num ambiente com dois bots, uma tarefa criada no quadro, rodada por um bot, revisada e concluída, com cada ação aprovada pela pessoa.
-9. "Precisa de você" e rotinas agendadas, pedidas em 09/12, depois da leitura do Orca: uma lista só com tudo o que espera a pessoa, em todos os bots e ambientes, com aviso também para a tarefa que para na Revisão; e rotinas que criam uma tarefa na esteira em horário marcado. Em 09/12 foi feito o passo 1, no servidor, por teste: a lista e o aviso push da Revisão, que nenhum app mostra ainda. Em 09/12 foi feito também o passo 2, no desktop: a lista "Precisa de você", calculada no app, e o aviso do sistema da Revisão, vistos pela prova visual do Windows; a do macOS só roda na CI. Ver "Etapa 9: plano do 'Precisa de você' e das rotinas agendadas", "Etapa 9, passo 1: resultado das pendências no servidor", "Etapa 9, passo 2: estratégia do 'Precisa de você' no desktop" e "Etapa 9, passo 2: resultado do 'Precisa de você' no desktop".
+9. "Precisa de você" e rotinas agendadas, pedidas em 09/12, depois da leitura do Orca: uma lista só com tudo o que espera a pessoa, em todos os bots e ambientes, com aviso também para a tarefa que para na Revisão; e rotinas que criam uma tarefa na esteira em horário marcado. Em 09/12 foi feito o passo 1, no servidor, por teste: a lista e o aviso push da Revisão, que nenhum app mostra ainda. Em 09/12 foi feito também o passo 2, no desktop: a lista "Precisa de você", calculada no app, e o aviso do sistema da Revisão, vistos pela prova visual do Windows; a do macOS só roda na CI. Em 09/12 foram feitos ainda o passo 3, no celular, sem aparelho, e o passo 4, no servidor, por teste e pelo `pnpm verificar`: as rotinas, que nenhum app mostra ainda. Ver "Etapa 9: plano do 'Precisa de você' e das rotinas agendadas", "Etapa 9, passo 1: resultado das pendências no servidor", "Etapa 9, passo 2: estratégia do 'Precisa de você' no desktop", "Etapa 9, passo 2: resultado do 'Precisa de você' no desktop", "Etapa 9, passo 3: resultado do 'Precisa de você' no celular" e "Etapa 9, passo 4: resultado das rotinas no servidor".
    Verificar: com os apps fechados, uma rotina dispara no horário, a tarefa roda, para na Revisão, o aviso chega e a pessoa a encontra na lista e decide.
 
 ## Etapa 0: resultado (2026-11-23)
@@ -3177,6 +3177,7 @@ As pendências do começo:
    Feito em 09/12, sem aparelho: o pedido que chega com o app aberto entrando na lista e o destino do toque foram provados pelo teste de contrato contra o servidor de verdade; a tela não foi aberta num aparelho. Ver "Etapa 9, passo 3: resultado do "Precisa de você" no celular".
 4. **Rotinas no servidor**: as tabelas, as rotas, a agenda com o relógio dela, o histórico, o "rodar agora" e o desligar na restauração.
    Verificar: por teste, com relógio de mentira: o disparo cria a tarefa em Pronta e a esteira a pega; com a anterior viva, o disparo é `pulada`; o horário que passou com o servidor fora vira `perdida` e nada roda na partida; a rotina desligada não dispara; o horário de verão e a virada do dia noutro fuso, por tabela de casos; o teto. E o fuso resolvido na imagem arm64. Fluxo novo no `docs/fluxos.md` e no `pnpm verificar`.
+   Feito em 09/12, por teste e pelo `pnpm verificar`, com o motor simulado; o fuso, na imagem base arm64, por emulação. Ver "Etapa 9, passo 4: resultado das rotinas no servidor".
 5. **Rotinas no desktop**: a tela, aberta pelo cabeçalho do quadro, como a dos templates; o formulário; ligar e desligar; "rodar agora"; o histórico.
    Verificar: teste que clica nos botões novos e a prova visual.
 6. **Com motor de verdade no Pi**: uma rotina de um bot, com o servidor publicado e o app instalado.
@@ -3425,6 +3426,35 @@ Verificado em 09/12, neste computador, com o motor simulado:
 Ligar o `tarefa_salva` ao nada, de propósito, foi acusado pelo teste de contrato e por um teste de unidade; o arquivo voltou ao que era. A suíte passou inteira: 234 testes no `core`, 1.197 no celular (30 novos) e 968 no servidor, com `pnpm lint` e `pnpm typecheck`. O `pnpm verificar` passou com 55 de 55; ele não abre o app.
 
 Não coberto: a tela num aparelho, a entrada com a contagem e o toque de verdade, que não têm teste; a esteira parada no teste de contrato, como no desktop; a lista com motor de verdade. O resto está em `docs/limitacoes.md`.
+
+## Etapa 9, passo 4: resultado das rotinas no servidor (2026-12-09)
+
+O servidor ganhou as rotinas, e o contrato, o que os apps vão precisar para mostrá-las. Nenhuma tela mudou: o desktop e o celular só foram ajustados para compilar com o contrato novo e ignorar os eventos novos.
+
+- **Contrato** (`packages/core`): `EsquemaRotinaEntrada`, `EsquemaRotinaEdicao`, `EsquemaRotina` e `EsquemaExecucaoDeRotina`, com as listas; `rotinaId` na tarefa, nulo na de um servidor anterior ao campo; os eventos `rotina_salva` e `rotina_apagada`; e os tetos `LIMITES.rotinas` (50), `LIMITES.execucoesPorRotina` (100) e `LIMITES.fuso` (64). A entrada tem a tabela `casos/rotina-entrada.json`, para o formulário do desktop no passo 5. O contrato em Rust foi gerado de novo.
+- **Banco**: a migração 13 cria `rotinas` e `rotina_execucoes` e acrescenta `tarefas.rotina_id`, que vira nulo quando a rotina é apagada. O ambiente e o template de uma rotina não se apagam enquanto ela existe.
+- **Horário** (`horario.ts`): o próximo disparo na hora da parede do fuso, pelo `Intl` do processo, sem biblioteca nova.
+- **Agenda** (`agenda.ts`): o único relógio, que dorme até o horário mais próximo e nunca mais que um minuto; dispara, registra a perdida e chama a esteira.
+- **Rotas e comando**: `/v1/rotinas`, com `rodar` e `execucoes`, e o comando `desligar-rotinas`, que o `restaurar.sh` roda logo depois do `revogar-todos`.
+
+As duas decisões do titular continuam como o plano assumiu: o aviso sobre o acesso do bot fica para o formulário, no passo 5, e a tarefa concluída de uma rotina fica no quadro até a pessoa arquivar.
+
+Verificado em 09/12, neste computador, com o motor simulado:
+
+| O que o passo pedia | Onde foi visto |
+|---|---|
+| O disparo cria a tarefa em Pronta e a esteira a pega | `rotinas.test.ts`, "no horário, cria a tarefa em Pronta, com a rotina, e a esteira a pega", com relógio de mentira; no `pnpm verificar`, pelo "rodar agora", até a tarefa concluída. |
+| Com a anterior viva, o disparo é `pulada` | "com a tarefa anterior viva, o disparo é pulada; com ela concluída, volta a criar" e "com a esteira parada, a tarefa do disparo espera em Pronta, e o disparo seguinte pula". |
+| O horário que passou com o servidor fora vira `perdida`, e nada roda na partida | "o horário que passou com o servidor fora vira perdida, e nada roda na partida", e no `pnpm verificar`, na queda do F5. Também o atraso além da tolerância e o relógio que volta. |
+| A rotina desligada não dispara | "a rotina desligada não dispara". |
+| Horário de verão e virada do dia noutro fuso, por tabela | `horario.test.ts`: o salto e a volta em Nova York, a virada do dia em São Paulo e Tóquio, Kolkata, dias úteis, semanal e um ano de disparos. |
+| O teto | "para no teto de rotinas do servidor", e o histórico de 100 execuções. |
+| O fuso na imagem arm64 | A imagem base do servidor, no digest do `Dockerfile`, rodou em arm64 por emulação no Docker de um PC: ICU 78.3 e base de fusos 2026e, iguais às do Windows, e o `horario.ts` empacotado deu os mesmos 2.472 disparos nas duas arquiteturas. Não no Pi. |
+| Fluxo novo | F10 em `docs/fluxos.md`, e no `pnpm verificar`: 59 de 59, com quatro linhas novas. |
+
+A regra de não acumular, a hora que não existe no horário de verão e o desligar da restauração foram quebrados de propósito, um por vez: os testes acusaram os três, e os arquivos voltaram ao que eram. A suíte passou inteira: 293 testes no `core` (59 novos), 1.197 no celular e 1.023 no servidor (55 novos), com `pnpm lint`, `pnpm typecheck` e os casos de `deploy/testes/testar.sh`. No desktop, rustfmt, clippy e os testes do workspace passaram.
+
+Não coberto: um horário chegando com o servidor de verdade no ar, fora dos testes com relógio de mentira; a tela, que é o passo 5; o fuso no Pi e o motor de verdade, que são o passo 6. O resto está em `docs/limitacoes.md`.
 
 ## Riscos
 

@@ -72,13 +72,14 @@ export function editarAmbiente(banco: Banco, id: string, edicao: AmbienteEdicao,
 
 /**
  * Só o ambiente sem tarefa nenhuma se apaga, e as arquivadas contam: tarefa não se apaga, e a
- * arquivada continua no banco, com o histórico dela, apontando para o ambiente. A pasta fica no
- * disco.
+ * arquivada continua no banco, com o histórico dela, apontando para o ambiente. A rotina que cria
+ * tarefas nele também o segura. A pasta fica no disco.
  */
-export function apagarAmbiente(banco: Banco, id: string): 'apagado' | 'nao_encontrado' | 'ambiente_com_tarefas' {
+export function apagarAmbiente(banco: Banco, id: string): 'apagado' | 'nao_encontrado' | 'ambiente_com_tarefas' | 'ambiente_com_rotinas' {
   return emTransacao(banco, () => {
     if (!obterAmbiente(banco, id)) return 'nao_encontrado';
     if (banco.prepare('SELECT 1 FROM tarefas WHERE ambiente_id = ? LIMIT 1').get(id)) return 'ambiente_com_tarefas';
+    if (banco.prepare('SELECT 1 FROM rotinas WHERE ambiente_id = ? LIMIT 1').get(id)) return 'ambiente_com_rotinas';
     banco.prepare('DELETE FROM ambientes WHERE id = ?').run(id);
     return 'apagado';
   });

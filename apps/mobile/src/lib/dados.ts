@@ -142,7 +142,9 @@ function aplicarEventoAosDados(estado: EstadoDados, evento: Evento): EstadoDados
     case 'esteira_mudou':
       // A fila que para é buscada de novo por quem recebe o evento: ele não diz desde quando.
       return evento.andando ? { ...estado, pendencias: aplicarEsteiraAndando(estado.pendencias) } : estado;
-    // Sem tela de templates nem quadro de tarefas: o evento chega e não muda nada.
+    // Sem tela de templates, de rotinas nem quadro de tarefas: o evento chega e não muda nada.
+    case 'rotina_salva':
+    case 'rotina_apagada':
     case 'template_salvo':
     case 'template_apagado':
     case 'ambiente_salvo':

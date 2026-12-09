@@ -387,7 +387,16 @@ describe('tarefas', () => {
     arquivadaEm: null,
     criadaEm: 1,
     atualizadaEm: 1,
+    rotinaId: null,
   };
+
+  it('a tarefa diz a rotina que a criou; a de um servidor anterior ao campo não é de rotina nenhuma', () => {
+    expect(EsquemaTarefa.parse({ ...tarefa, rotinaId: 'rotina0000000001' }).rotinaId).toBe('rotina0000000001');
+    const antiga: Record<string, unknown> = { ...tarefa };
+    delete antiga.rotinaId;
+    expect(EsquemaTarefa.parse(antiga)).toEqual(tarefa);
+    expect(EsquemaTarefa.safeParse({ ...tarefa, rotinaId: 'curto' }).success).toBe(false);
+  });
 
   it('a entrada preenche o template, a descrição e a prioridade que não vêm', () => {
     expect(EsquemaTarefaEntrada.parse({ botId: id, titulo: ' Trocar o rodapé ' })).toEqual({

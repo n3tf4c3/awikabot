@@ -6,6 +6,7 @@ import { serve } from '@hono/node-server';
 import { EsquemaBotEntrada, MOTOR_PADRAO } from '@awikabot/core';
 import pacote from '../package.json' with { type: 'json' };
 import { AcessosDosMotores } from './acessos';
+import { Agenda } from './agenda';
 import { criarApp } from './app';
 import { expirarPendentesNaPartida, GestorDeAprovacoes } from './aprovacoes';
 import { AvisoPush } from './aviso';
@@ -28,6 +29,7 @@ import { criarMotorAntigravity } from './motor-antigravity';
 import { criarMotorClaudeCode } from './motor-claude-code';
 import { criarMotorCodex } from './motor-codex';
 import { criarMotorSimulado } from './motor-simulado';
+import { desligarTodas } from './rotinas';
 import { conferirSaude, registrarProcesso } from './saude';
 import { marcarRevisoesInterrompidas, marcarTarefasInterrompidas } from './tarefas';
 import { GestorDeTurnos } from './turnos';
@@ -174,12 +176,19 @@ function servir(env: Env, banco: Banco): void {
     },
   });
   const esteiraParada = !esteira.estado().andando;
+  // A agenda das rotinas. O horário que passou com o servidor fora fica como perdido: nada dispara
+  // na partida. A tarefa que um disparo cria em Pronta é despachada pela esteira, que pode estar
+  // parada desde a partida, como com a que a pessoa põe lá.
+  const daAgenda = esteira;
+  const agenda = new Agenda({ banco, publicar: (evento) => barramento.publicar(evento), despachar: () => daAgenda.despachar() });
+  agenda.iniciar();
   const app = criarApp({
     versao: pacote.version,
     banco,
     barramento,
     turnos,
     esteira,
+    agenda,
     aprovacoes,
     limitador: new LimitadorDeTentativas(),
     acessos,
@@ -210,6 +219,8 @@ function servir(env: Env, banco: Banco): void {
   const encerrar = (): void => {
     if (encerrando) return;
     encerrando = true;
+    // Nenhum disparo depois daqui: a tarefa criada agora só iria a Falhou na partida seguinte.
+    agenda.parar();
     // Primeiro os turnos: cada resposta é gravada como parada, com o que já tinha chegado. O turno
     // do juiz para junto, e o que ele devolver daqui em diante não é gravado.
     void turnos.pararTodos().then(() => {
@@ -294,7 +305,7 @@ async function julgar(env: Env, opcoes: string[]): Promise<void> {
 const formatarInstante =(instante: number | null): string => (instante === null ? '-' : new Date(instante).toISOString());
 
 const USO =
-  'Uso: servir | parear | dispositivos | revogar <id> | revogar-todos | backup <arquivo> | conferir-banco <arquivo> | saude | julgar [opções] | configuracao-do-motor | configuracao-do-codex <configuracao|requisitos>';
+  'Uso: servir | parear | dispositivos | revogar <id> | revogar-todos | desligar-rotinas | backup <arquivo> | conferir-banco <arquivo> | saude | julgar [opções] | configuracao-do-motor | configuracao-do-codex <configuracao|requisitos>';
 
 function copiarBanco(banco: Banco, destino: string | undefined): void {
   if (!destino) {
@@ -360,6 +371,13 @@ function administrar(env: Env, comando: string, argumento: string | undefined): 
       // Rodado pelo `deploy/restaurar.sh`, com o servidor parado, antes de o banco restaurado atender alguém.
       const revogados = revogarTodos(banco);
       console.log(`${revogados} aparelho(s) revogado(s). Nenhum aparelho entra até parear de novo (comando "parear").`);
+      break;
+    }
+    case 'desligar-rotinas': {
+      // Rodado pelo `deploy/restaurar.sh`, logo depois do `revogar-todos`: um banco restaurado
+      // noutro lugar não dispara as tarefas de produção.
+      const desligadas = desligarTodas(banco);
+      console.log(`${desligadas} rotina(s) desligada(s). Quem as liga de novo é a pessoa, pelo app.`);
       break;
     }
     case 'backup':

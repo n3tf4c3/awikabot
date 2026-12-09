@@ -200,11 +200,13 @@ restaurar() {
 linha_de() {
   grep -n "^$1\$" "$FALSO_REGISTRO" | head -n 1 | cut -d: -f1
 }
-# A ordem que protege o volume: extrair à parte, conferir o banco, revogar ainda à parte, e só então pôr no lugar.
+# A ordem que protege o volume: extrair à parte, conferir o banco, revogar e desligar as rotinas
+# ainda à parte, e só então pôr no lugar.
 na_ordem() {
   [ "$(linha_de 'run extrair')" -lt "$(linha_de 'run conferir-banco')" ] \
     && [ "$(linha_de 'run conferir-banco')" -lt "$(linha_de 'run revogar-todos em=pasta-a-parte banco=sim')" ] \
-    && [ "$(linha_de 'run revogar-todos em=pasta-a-parte banco=sim')" -lt "$(linha_de 'run promover')" ]
+    && [ "$(linha_de 'run revogar-todos em=pasta-a-parte banco=sim')" -lt "$(linha_de 'run desligar-rotinas em=pasta-a-parte banco=sim')" ] \
+    && [ "$(linha_de 'run desligar-rotinas em=pasta-a-parte banco=sim')" -lt "$(linha_de 'run promover')" ]
 }
 restaurado() {
   [ "$(cat "$dados/awikabot.db")" = "banco de mentira" ] && [ -f "$dados/trabalho/bot1/notas.txt" ] && [ -f "$dados/claude/projects/p1/conversa.jsonl" ]
@@ -247,6 +249,11 @@ novo_destino_de_restauracao
 restaurar revogar
 conferir "a revogação falha: sai com erro, o banco não chega ao lugar e não diz \"Restaurado\"" \
   "$(todas "$(se [ "$estado" -ne 0 ])" "$(se volume_como_estava)" "$(se grep -q 'revogar os aparelhos' "$raiz/saida")" "$(se nao grep -q '^Restaurado' "$raiz/saida")")"
+
+novo_destino_de_restauracao
+restaurar desligar-rotinas
+conferir "desligar as rotinas falha: sai com erro, o banco não chega ao lugar e não diz \"Restaurado\"" \
+  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se volume_como_estava)" "$(se grep -q 'desligar as rotinas' "$raiz/saida")" "$(se nao grep -q '^Restaurado' "$raiz/saida")")"
 
 novo_destino_de_restauracao
 restaurar promocao-em-conflito
@@ -339,7 +346,7 @@ novo_destino_de_restauracao
 echo "banco que já estava lá" >"$dados/awikabot.db"
 restaurar ''
 conferir "volume com dados: recusa, não troca o banco, não extrai nem revoga nada" \
-  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se [ "$(cat "$dados/awikabot.db")" = "banco que já estava lá" ])" "$(se nao grep -q 'revogar-todos\|run extrair\|run tar' "$FALSO_REGISTRO")" "$(se sem_pasta_a_parte)")"
+  "$(todas "$(se [ "$estado" -ne 0 ])" "$(se [ "$(cat "$dados/awikabot.db")" = "banco que já estava lá" ])" "$(se nao grep -q 'revogar-todos\|desligar-rotinas\|run extrair\|run tar' "$FALSO_REGISTRO")" "$(se sem_pasta_a_parte)")"
 
 novo_destino_de_restauracao
 restaurar trava

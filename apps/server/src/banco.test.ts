@@ -324,7 +324,7 @@ describe('banco da versão atual a que falta um objeto do esquema', () => {
     [
       'a tabela das tarefas',
       'DROP TABLE tarefas',
-      ['tarefas', 'tarefas_por_ambiente', 'tarefas_da_fila', 'tarefa_rodando_por_ambiente', 'tarefa_rodando_por_bot'],
+      ['tarefas', 'tarefas_por_ambiente', 'tarefas_da_fila', 'tarefa_rodando_por_ambiente', 'tarefa_rodando_por_bot', 'tarefas_por_rotina'],
     ],
     ['a tabela das passagens', 'DROP TABLE tarefa_passagens', ['tarefa_passagens']],
     ['o índice das tarefas do ambiente', 'DROP INDEX tarefas_por_ambiente', ['tarefas_por_ambiente']],
@@ -332,6 +332,11 @@ describe('banco da versão atual a que falta um objeto do esquema', () => {
     ['a trava de uma tarefa rodando por ambiente', 'DROP INDEX tarefa_rodando_por_ambiente', ['tarefa_rodando_por_ambiente']],
     ['a trava de uma tarefa rodando por bot', 'DROP INDEX tarefa_rodando_por_bot', ['tarefa_rodando_por_bot']],
     ['o índice das mensagens de uma tarefa', 'DROP INDEX mensagens_por_tarefa', ['mensagens_por_tarefa']],
+    ['a tabela das rotinas', 'DROP TABLE rotina_execucoes; DROP TABLE rotinas', ['rotinas', 'rotina_execucoes', 'execucoes_por_rotina']],
+    // Sem a tabela das execuções, falta junto o índice dela.
+    ['a tabela das execuções', 'DROP TABLE rotina_execucoes', ['rotina_execucoes', 'execucoes_por_rotina']],
+    ['o índice do histórico de uma rotina', 'DROP INDEX execucoes_por_rotina', ['execucoes_por_rotina']],
+    ['o índice das tarefas de uma rotina', 'DROP INDEX tarefas_por_rotina', ['tarefas_por_rotina']],
   ])('sem %s, é recusado na abertura e diz o que falta', (_tipo, remover, nomes) => {
     const arquivo = path.join(pasta, `sem-${nomes[0]}.db`);
     const banco = abrirBanco(arquivo);
@@ -392,9 +397,13 @@ describe('banco de antes da revisão', () => {
     const antigo = abrirBanco(arquivo, VERSAO_SEM_A_REVISAO);
     const colunas = (banco: ReturnType<typeof abrirBanco>, tabela: string): string[] =>
       (banco.prepare(`PRAGMA table_info(${tabela})`).all() as { name: string }[]).map((coluna) => coluna.name);
-    /** Onde cada tabela e cada índice mora no arquivo. Uma tabela recriada ganharia outra página, e os índices dela também. */
+    /**
+     * Onde cada tabela e cada índice mora no arquivo. Uma tabela recriada ganharia outra página, e os
+     * índices dela também. O índice das tarefas de uma rotina nasce depois, com a migração das
+     * rotinas, e fica fora da conta, aqui e nos casos abaixo.
+     */
     const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
-      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('templates', 'tarefas', 'tarefa_passagens') ORDER BY name").all();
+      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('templates', 'tarefas', 'tarefa_passagens') AND name <> 'tarefas_por_rotina' ORDER BY name").all();
     expect(colunas(antigo, 'templates')).not.toContain('revisao');
     expect(colunas(antigo, 'tarefas')).not.toContain('reprovacoes');
     expect(colunas(antigo, 'tarefas')).not.toContain('nota_da_revisao');
@@ -438,15 +447,25 @@ describe('banco de antes da revisão', () => {
         bots,
         templates!.map((linha) => ({ ...linha, revisao: 'nenhuma' })),
         ambientes,
-        // As colunas do gasto vieram depois, com a migração seguinte.
-        tarefas!.map((linha) => ({ ...linha, reprovacoes: 0, nota_da_revisao: null, duracao_ms: 0, custo_usd: null, tokens_entrada: null, tokens_saida: null })),
+        // As colunas do gasto e a da rotina vieram depois, com as migrações seguintes.
+        tarefas!.map((linha) => ({
+          ...linha,
+          reprovacoes: 0,
+          nota_da_revisao: null,
+          duracao_ms: 0,
+          custo_usd: null,
+          tokens_entrada: null,
+          tokens_saida: null,
+          rotina_id: null,
+        })),
         mensagens,
         passagens!.map((linha) => ({ ...linha, nota: null })),
       ]);
       // As tabelas não foram recriadas: cada uma, e cada índice dela, continua na mesma página do arquivo.
       expect(raizes(banco)).toEqual(raizesAntes);
       expect(colunas(banco, 'templates').at(-1)).toBe('revisao');
-      expect(colunas(banco, 'tarefas').slice(-6, -4)).toEqual(['reprovacoes', 'nota_da_revisao']);
+      const daRevisao = colunas(banco, 'tarefas').indexOf('reprovacoes');
+      expect(colunas(banco, 'tarefas').slice(daRevisao, daRevisao + 2)).toEqual(['reprovacoes', 'nota_da_revisao']);
       expect(colunas(banco, 'tarefa_passagens').at(-1)).toBe('nota');
 
       // O que o servidor lê do banco migrado está no contrato de agora.
@@ -504,7 +523,7 @@ describe('banco de antes do gasto', () => {
     const colunas = (banco: ReturnType<typeof abrirBanco>): string[] =>
       (banco.prepare('PRAGMA table_info(tarefas)').all() as { name: string }[]).map((coluna) => coluna.name);
     const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
-      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('tarefas', 'tarefa_passagens') ORDER BY name").all();
+      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('tarefas', 'tarefa_passagens') AND name <> 'tarefas_por_rotina' ORDER BY name").all();
     const NOVAS = ['duracao_ms', 'custo_usd', 'tokens_entrada', 'tokens_saida'];
     for (const coluna of NOVAS) expect(colunas(antigo)).not.toContain(coluna);
 
@@ -547,12 +566,14 @@ describe('banco de antes do gasto', () => {
         bots,
         templates,
         ambientes,
-        tarefas!.map((linha) => ({ ...linha, duracao_ms: 0, custo_usd: null, tokens_entrada: null, tokens_saida: null })),
+        // A coluna da rotina veio depois, com a migração seguinte.
+        tarefas!.map((linha) => ({ ...linha, duracao_ms: 0, custo_usd: null, tokens_entrada: null, tokens_saida: null, rotina_id: null })),
         mensagens,
         passagens,
       ]);
       expect(raizes(banco)).toEqual(raizesAntes);
-      expect(colunas(banco).slice(-4)).toEqual(NOVAS);
+      const doGasto = colunas(banco).indexOf(NOVAS[0]!);
+      expect(colunas(banco).slice(doGasto, doGasto + 4)).toEqual(NOVAS);
 
       // O que o servidor lê do banco migrado está no contrato de agora.
       const lidas = [...listarTarefas(banco, 'ambiente00000011'), ...listarTarefas(banco, 'ambiente00000012')];
@@ -600,6 +621,52 @@ describe('banco de antes do gasto', () => {
       });
     } finally {
       deNovo.close();
+    }
+  });
+});
+
+describe('banco de antes das rotinas', () => {
+  it('ganha as tabelas das rotinas e a coluna da rotina na tarefa, sem recriar a tabela das tarefas, e a tarefa de antes não é de rotina nenhuma', () => {
+    const arquivo = path.join(pasta, 'sem-rotinas.db');
+    const VERSAO_SEM_AS_ROTINAS = 12;
+    const antigo = abrirBanco(arquivo, VERSAO_SEM_AS_ROTINAS);
+    const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
+      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('tarefas', 'tarefa_passagens') AND name <> 'tarefas_por_rotina' ORDER BY name").all();
+    antigo.exec(`
+      INSERT INTO bots (id, nome, instrucoes, modelo, sessao_motor, motor, esforco, acesso, criado_em, atualizado_em)
+        VALUES ('botdaversao00012', 'Scout', '', NULL, NULL, 'claude-code', NULL, NULL, 1, 2);
+      INSERT INTO ambientes (id, nome, criado_em, atualizado_em) VALUES ('ambiente00000021', 'Site', 5, 5);
+      INSERT INTO tarefas (id, ambiente_id, bot_id, template_id, titulo, descricao, prioridade, coluna, pronta_em, criada_em, atualizada_em) VALUES
+        ('tarefa0000000021', 'ambiente00000021', 'botdaversao00012', NULL, 'Na fila', '', 1, 'pronta', 12, 10, 12);
+    `);
+    const tarefasAntes = antigo.prepare('SELECT * FROM tarefas ORDER BY id').all();
+    const raizesAntes = raizes(antigo);
+    antigo.close();
+
+    const banco = abrirBanco(arquivo);
+    try {
+      expect((banco.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(VERSAO_DO_ESQUEMA);
+      expect(banco.prepare('SELECT * FROM tarefas ORDER BY id').all()).toEqual(tarefasAntes.map((linha) => ({ ...linha, rotina_id: null })));
+      expect(raizes(banco)).toEqual(raizesAntes);
+      expect(banco.prepare('SELECT COUNT(*) AS total FROM rotinas').get()).toEqual({ total: 0 });
+      expect(obterTarefa(banco, 'tarefa0000000021')?.rotinaId).toBeNull();
+      const noContrato = tarefaParaContrato(obterTarefa(banco, 'tarefa0000000021')!);
+      expect(EsquemaTarefa.parse(noContrato)).toEqual(noContrato);
+
+      // As travas da tabela nova: a rotina ligada sempre sabe o próximo horário, e o horário fica no relógio.
+      const inserir = (ligada: number, proximo: number | null, hora = 9): void => {
+        banco
+          .prepare(
+            `INSERT INTO rotinas (id, ambiente_id, bot_id, template_id, titulo, descricao, prioridade, frequencia, hora, minuto, dia_da_semana, fuso, ligada, proximo_disparo, criada_em, atualizada_em)
+             VALUES (?, 'ambiente00000021', 'botdaversao00012', NULL, 'Rotina', '', 1, 'todo_dia', ?, 0, NULL, 'UTC', ?, ?, 1, 1)`,
+          )
+          .run(`rotina${String(ligada)}${String(hora).padStart(2, '0')}000000000`.slice(0, 16), hora, ligada, proximo);
+      };
+      expect(() => inserir(1, null)).toThrow(/CHECK constraint failed/);
+      expect(() => inserir(0, null, 24)).toThrow(/CHECK constraint failed/);
+      expect(() => inserir(1, 1000)).not.toThrow();
+    } finally {
+      banco.close();
     }
   });
 });
