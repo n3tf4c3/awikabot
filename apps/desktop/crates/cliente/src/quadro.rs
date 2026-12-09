@@ -1,5 +1,5 @@
-//! O quadro de tarefas na memória do app: os ambientes, as tarefas de cada um, os templates e a
-//! esteira. Regra de tela sem tela: a interface só desenha o que está aqui.
+//! O quadro de tarefas na memória do app: os ambientes, as tarefas de cada um, os templates, as
+//! rotinas e a esteira. Regra de tela sem tela: a interface só desenha o que está aqui.
 //!
 //! Três fontes mudam o quadro, cada uma chegando quando chega: o fluxo de eventos, a resposta de
 //! um pedido do próprio app e a foto, que é a busca de tudo de uma vez. As regras de quem vence:
@@ -18,7 +18,7 @@
 //!   mesma revisão guardada.
 //! - **R5.** `esteira_mudou` sempre vale; a resposta de ler ou de retomar a esteira só vale se a
 //!   revisão da esteira não mudou desde o pedido.
-//! - **R6.** Ambiente e template seguem R2 e R3 (`lista_viva.rs`).
+//! - **R6.** Ambiente, template e rotina seguem R2 e R3 (`lista_viva.rs`).
 //!
 //! Com `tentativas` igual, vale a ordem do fluxo. A resposta descartada nunca é reaplicada.
 //!
@@ -33,7 +33,9 @@ use std::collections::HashSet;
 
 use crate::api::{Api, Credencial, ErroApi};
 use crate::aprovacoes::Aprovacoes;
-use crate::contrato::{Ambiente, ColunaDaTarefa, Esteira, Evento, MovimentoDaTarefaPara, PassagemDaTarefa, Tarefa, Template, limites};
+use crate::contrato::{
+    Ambiente, ColunaDaTarefa, Esteira, Evento, MovimentoDaTarefaPara, PassagemDaTarefa, Rotina, Tarefa, Template, limites,
+};
 use crate::formulario_tarefa::{PRIORIDADE_PADRAO, PRIORIDADES};
 use crate::lista_viva::ListaViva;
 
@@ -63,6 +65,8 @@ pub enum Foto {
         /// As tarefas de todos os ambientes, sem as arquivadas.
         tarefas: Vec<Tarefa>,
         templates: Vec<Template>,
+        /// `None` num servidor que tem o quadro mas é anterior às rotinas.
+        rotinas: Option<Vec<Rotina>>,
         esteira: Esteira,
     },
 }
@@ -98,8 +102,15 @@ pub fn buscar_foto(api: &Api, credencial: &Credencial) -> Result<Foto, ErroApi> 
         }
     }
     let templates = api.listar_templates(credencial)?.templates;
+    // As rotinas vieram depois do quadro: o servidor que não as tem responde 404 `nao_encontrado`,
+    // e o quadro segue sem elas. Qualquer outro erro falha a foto, como nos outros pedidos.
+    let rotinas = match api.listar_rotinas(credencial) {
+        Ok(lista) => Some(lista.rotinas),
+        Err(erro) if nao_encontrado(&erro) => None,
+        Err(erro) => return Err(erro),
+    };
     let esteira = api.esteira(credencial)?;
-    Ok(Foto::Pronta { ambientes: presentes, tarefas, templates, esteira })
+    Ok(Foto::Pronta { ambientes: presentes, tarefas, templates, rotinas, esteira })
 }
 
 /// O que a interface precisa saber depois de um evento do fluxo.
@@ -212,6 +223,9 @@ pub struct Quadro {
     /// De todos os ambientes, sem as arquivadas.
     tarefas: ListaViva<Tarefa>,
     templates: ListaViva<Template>,
+    rotinas: ListaViva<Rotina>,
+    /// Se o servidor tem as rotinas; `None` até a primeira foto dizer.
+    tem_rotinas: Option<bool>,
     /// `None` até a foto ou um evento dizer.
     andando: Option<bool>,
     /// Sobe a cada `esteira_mudou` e a cada resposta da esteira aceita.
@@ -257,6 +271,20 @@ impl Quadro {
         self.templates.obter(template_id)
     }
 
+    /// Da mais antiga para a mais nova, como o servidor as lista, e as que chegaram depois no fim.
+    pub fn rotinas(&self) -> &[Rotina] {
+        self.rotinas.itens()
+    }
+
+    pub fn rotina(&self, rotina_id: &str) -> Option<&Rotina> {
+        self.rotinas.obter(rotina_id)
+    }
+
+    /// Se o servidor tem as rotinas: `Some(false)` no anterior a elas, `None` até a foto dizer.
+    pub fn tem_rotinas(&self) -> Option<bool> {
+        self.tem_rotinas
+    }
+
     /// Se a esteira anda; parada, nenhuma tarefa em Pronta começa. `None`: ainda não se sabe.
     pub fn andando(&self) -> Option<bool> {
         self.andando
@@ -264,17 +292,17 @@ impl Quadro {
 
     // --- A foto (R3) ------------------------------------------------------------------------
 
-    /// A revisão geral, que quem busca a foto guarda antes do pedido: a soma das três listas e da
+    /// A revisão geral, que quem busca a foto guarda antes do pedido: a soma das quatro listas e da
     /// esteira. Cada parcela só sobe, então a soma só fica igual se nenhuma mudou.
     pub fn revisao(&self) -> u64 {
-        self.ambientes.revisao() + self.tarefas.revisao() + self.templates.revisao() + self.revisao_da_esteira
+        self.ambientes.revisao() + self.tarefas.revisao() + self.templates.revisao() + self.rotinas.revisao() + self.revisao_da_esteira
     }
 
     /// Aplica a foto. `revisao_no_pedido` é a `revisao` de antes do pedido. Devolve `true` se a
     /// foto estava em dia e tomou o lugar de tudo; com `false`, ela só acrescentou o que o app não
     /// conhecia, e quem chamou busca de novo.
     pub fn aplicar_foto(&mut self, foto: Foto, revisao_no_pedido: u64) -> bool {
-        let Foto::Pronta { ambientes, tarefas, templates, esteira } = foto else {
+        let Foto::Pronta { ambientes, tarefas, templates, rotinas, esteira } = foto else {
             self.suporte = Suporte::ServidorAnterior;
             return true;
         };
@@ -283,6 +311,9 @@ impl Quadro {
         self.ambientes.por_lista(ambientes, em_dia);
         self.tarefas.por_lista(tarefas.into_iter().filter(|tarefa| tarefa.arquivada_em.is_none()).collect(), em_dia);
         self.templates.por_lista(templates, em_dia);
+        // Do servidor sem rotinas fica a lista vazia; um evento de rotina não chega dele.
+        self.tem_rotinas = Some(rotinas.is_some());
+        self.rotinas.por_lista(rotinas.unwrap_or_default(), em_dia);
         if em_dia {
             self.andando = Some(esteira.andando);
             let tarefas = &self.tarefas;
@@ -311,6 +342,16 @@ impl Quadro {
             }
             Evento::TemplateApagado { template_id } => {
                 self.templates.tirar(template_id);
+                EfeitoNoQuadro::Mudou
+            }
+            Evento::RotinaSalva { rotina } => {
+                self.rotinas.guardar(rotina.clone());
+                // Quem manda o evento tem as rotinas, ainda que a foto não tenha chegado.
+                self.tem_rotinas = Some(true);
+                EfeitoNoQuadro::Mudou
+            }
+            Evento::RotinaApagada { rotina_id } => {
+                self.rotinas.tirar(rotina_id);
                 EfeitoNoQuadro::Mudou
             }
             Evento::EsteiraMudou { andando } => {
@@ -407,6 +448,21 @@ impl Quadro {
     /// O servidor aceitou apagar o template.
     pub fn tirar_template(&mut self, template_id: &str) {
         self.templates.tirar(template_id);
+    }
+
+    pub fn revisao_da_rotina(&self, rotina_id: &str) -> u64 {
+        self.rotinas.revisao_de(rotina_id)
+    }
+
+    /// A rotina que o servidor devolveu a criar, editar, ligar ou desligar.
+    pub fn aplicar_resposta_da_rotina(&mut self, rotina: Rotina, revisao_no_pedido: u64) -> bool {
+        self.rotinas.guardar_da_resposta(rotina, revisao_no_pedido)
+    }
+
+    /// O servidor aceitou apagar a rotina. O evento `rotina_apagada` diz o mesmo; quem chegar
+    /// primeiro tira.
+    pub fn tirar_rotina(&mut self, rotina_id: &str) {
+        self.rotinas.tirar(rotina_id);
     }
 
     /// A revisão que o app guarda antes de ler ou de retomar a esteira.
@@ -821,7 +877,11 @@ pub fn mensagem_da_recusa(erro: &ErroApi) -> String {
             format!("O servidor chegou ao limite de {} templates. Apague um que nenhuma tarefa usa para criar outro.", limites::TEMPLATES)
         }
         "ambiente_com_tarefas" => "Só um ambiente sem tarefas pode ser apagado, e as arquivadas também contam.".to_owned(),
-        "template_em_uso" => "Há tarefa usando este template. Conclua ou arquive a tarefa, ou troque o template dela.".to_owned(),
+        "ambiente_com_rotinas" => "O ambiente tem rotina. Apague a rotina, ou leve-a a outro ambiente, antes de apagar este.".to_owned(),
+        "template_em_uso" => {
+            "Há tarefa ou rotina usando este template. Conclua ou arquive a tarefa, ou troque o template dela ou da rotina.".to_owned()
+        }
+        "limite_de_rotinas" => format!("O servidor chegou ao limite de {} rotinas. Apague uma para criar outra.", limites::ROTINAS),
         "dados_invalidos" => "O servidor não aceitou os dados. Confira os campos e tente de novo.".to_owned(),
         NAO_ENCONTRADO => "O servidor não achou o que foi pedido: pode ter sido apagado em outro aparelho.".to_owned(),
         _ => mensagem_geral(erro),
@@ -907,7 +967,7 @@ mod testes {
     }
 
     fn foto(ambientes: Vec<Ambiente>, tarefas: Vec<Tarefa>, templates: Vec<Template>, andando: bool) -> Foto {
-        Foto::Pronta { ambientes, tarefas, templates, esteira: Esteira { andando } }
+        Foto::Pronta { ambientes, tarefas, templates, rotinas: Some(Vec::new()), esteira: Esteira { andando } }
     }
 
     /// O quadro depois de uma foto em dia com um ambiente e as tarefas dadas.
@@ -1067,6 +1127,7 @@ mod testes {
                 ambientes: self.ambientes().to_vec(),
                 tarefas: self.tarefas.itens().to_vec(),
                 templates: self.templates().to_vec(),
+                rotinas: Some(self.rotinas().to_vec()),
                 esteira: Esteira { andando: self.andando.unwrap_or(true) },
             }
         }
@@ -1427,6 +1488,84 @@ mod testes {
         assert_eq!(nomes_dos_templates(&quadro), ["Editado em outro aparelho", "Pesquisador"]);
         quadro.tirar_template(&template(2, "").id);
         assert_eq!(nomes_dos_templates(&quadro), ["Editado em outro aparelho"]);
+    }
+
+    fn rotina(n: u64, titulo: &str) -> Rotina {
+        Rotina {
+            id: format!("rotina{n:010}"),
+            ambiente_id: AMBIENTE.into(),
+            bot_id: "bot0000000000001".into(),
+            template_id: None,
+            titulo: titulo.into(),
+            descricao: String::new(),
+            prioridade: 1,
+            frequencia: "todo_dia".into(),
+            hora: 9,
+            minuto: 0,
+            dia_da_semana: None,
+            fuso: "America/Sao_Paulo".into(),
+            ligada: false,
+            proximo_disparo: None,
+            criada_em: n,
+            atualizada_em: n,
+        }
+    }
+
+    fn titulos_das_rotinas(quadro: &Quadro) -> Vec<&str> {
+        quadro.rotinas().iter().map(|rotina| rotina.titulo.as_str()).collect()
+    }
+
+    #[test]
+    fn r6_rotina_salva_e_apagada_e_a_resposta_que_chega_depois_do_evento() {
+        let mut quadro = com(Vec::new());
+        assert_eq!(quadro.tem_rotinas(), Some(true));
+        assert_eq!(quadro.aplicar_evento(&Evento::RotinaSalva { rotina: rotina(1, "Conferir") }), EfeitoNoQuadro::Mudou);
+        assert!(quadro.aplicar_resposta_da_rotina(rotina(2, "Resumir"), quadro.revisao_da_rotina(&rotina(2, "").id)));
+        assert_eq!(titulos_das_rotinas(&quadro), ["Conferir", "Resumir"]);
+
+        // Ligada em outro aparelho enquanto o pedido daqui ia: a resposta velha não desfaz o evento.
+        let no_pedido = quadro.revisao_da_rotina(&rotina(1, "").id);
+        let ligada = Rotina { ligada: true, proximo_disparo: Some(10), ..rotina(1, "Conferir") };
+        quadro.aplicar_evento(&Evento::RotinaSalva { rotina: ligada.clone() });
+        assert!(!quadro.aplicar_resposta_da_rotina(rotina(1, "Editada aqui"), no_pedido));
+        assert_eq!(quadro.rotina(&ligada.id), Some(&ligada));
+
+        let foto_no_pedido = quadro.revisao();
+        assert_eq!(quadro.aplicar_evento(&Evento::RotinaApagada { rotina_id: ligada.id.clone() }), EfeitoNoQuadro::Mudou);
+        assert_eq!(quadro.rotina(&ligada.id), None, "o formulário aberto não a acha mais");
+        let velha = Foto::Pronta {
+            ambientes: vec![ambiente(AMBIENTE, "Site")],
+            tarefas: Vec::new(),
+            templates: Vec::new(),
+            rotinas: Some(vec![rotina(1, "Conferir"), rotina(2, "Resumir")]),
+            esteira: Esteira { andando: true },
+        };
+        assert!(!quadro.aplicar_foto(velha, foto_no_pedido), "a foto que saiu antes do evento não traz a rotina de volta");
+        assert_eq!(titulos_das_rotinas(&quadro), ["Resumir"]);
+        quadro.tirar_rotina(&rotina(2, "").id);
+        assert!(quadro.rotinas().is_empty());
+    }
+
+    #[test]
+    fn o_servidor_sem_rotinas_diz_que_nao_tem_e_o_evento_de_um_servidor_novo_corrige() {
+        let mut quadro = Quadro::default();
+        assert_eq!(quadro.tem_rotinas(), None, "antes da primeira foto, não se sabe");
+        let sem_rotinas = Foto::Pronta {
+            ambientes: Vec::new(),
+            tarefas: Vec::new(),
+            templates: Vec::new(),
+            rotinas: None,
+            esteira: Esteira { andando: true },
+        };
+        assert!(quadro.aplicar_foto(sem_rotinas, 0));
+        assert_eq!((quadro.tem_rotinas(), quadro.rotinas().len()), (Some(false), 0));
+        // O servidor foi atualizado enquanto o app estava aberto: o primeiro evento de rotina o mostra.
+        quadro.aplicar_evento(&Evento::RotinaSalva { rotina: rotina(1, "Conferir") });
+        assert_eq!(quadro.tem_rotinas(), Some(true));
+        // Uma mudança de rotina envelhece a foto a caminho, como as outras.
+        let no_pedido = quadro.revisao();
+        quadro.aplicar_evento(&Evento::RotinaApagada { rotina_id: rotina(1, "").id });
+        assert!(quadro.revisao() > no_pedido);
     }
 
     // --- As colunas -------------------------------------------------------------------------
@@ -1839,7 +1978,15 @@ mod testes {
                 "O servidor chegou ao limite de 100 templates. Apague um que nenhuma tarefa usa para criar outro.",
             ),
             (recusa(409, "ambiente_com_tarefas"), "Só um ambiente sem tarefas pode ser apagado, e as arquivadas também contam."),
-            (recusa(409, "template_em_uso"), "Há tarefa usando este template. Conclua ou arquive a tarefa, ou troque o template dela."),
+            (
+                recusa(409, "ambiente_com_rotinas"),
+                "O ambiente tem rotina. Apague a rotina, ou leve-a a outro ambiente, antes de apagar este.",
+            ),
+            (
+                recusa(409, "template_em_uso"),
+                "Há tarefa ou rotina usando este template. Conclua ou arquive a tarefa, ou troque o template dela ou da rotina.",
+            ),
+            (recusa(409, "limite_de_rotinas"), "O servidor chegou ao limite de 50 rotinas. Apague uma para criar outra."),
             (recusa(400, "dados_invalidos"), "O servidor não aceitou os dados. Confira os campos e tente de novo."),
             (recusa(404, "nao_encontrado"), "O servidor não achou o que foi pedido: pode ter sido apagado em outro aparelho."),
         ];

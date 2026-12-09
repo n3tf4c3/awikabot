@@ -17,8 +17,8 @@ use awikabot_cliente::contrato::{
     AcessoDoMotorAssinatura, Ambiente, AmbienteEdicao, AmbienteEntrada, Aprovacao, AprovacaoEstado, Bot, BotEdicao, BotEntrada,
     ColunaDaTarefa, DecisaoAprovacao, DecisaoAprovacaoDecisao, Esteira, Evento, ListaMensagens, MOTOR_PADRAO, Mensagem, MensagemEstado,
     MensagemPapel, ModoDeAcesso, MotorDoCatalogoFamilia, MotorDoCatalogoPapeis, MovimentoDaTarefa, MovimentoDaTarefaPara, PassagemDaTarefa,
-    PedidoPareamento, PedidoTurno, RevisaoDeTemplate, SaudeStatus, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao,
-    TemplateEntrada, VERSAO_PROTOCOLO, limites,
+    PedidoPareamento, PedidoTurno, RevisaoDeTemplate, RotinaEdicao, RotinaEntrada, SaudeStatus, Tarefa, TarefaEdicao, TarefaEntrada,
+    Template, TemplateEdicao, TemplateEntrada, VERSAO_PROTOCOLO, limites,
 };
 use awikabot_cliente::conversa::{Conversa, Efeito};
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
@@ -35,6 +35,10 @@ use awikabot_cliente::quadro::{
     Acao, COMENTARIO_DO_REVISOR, EfeitoNoQuadro, EsperaNaRevisao, Foto, NOTA_DA_REVISAO, NotaDaPassagem, Quadro, ResumoDoAmbiente,
     RevisaoNaTela, Selo, Suporte, buscar_foto, espera_na_revisao, linha_da_passagem, mensagem_da_recusa, revisao_na_tela, rotulo_da_causa,
     rotulo_do_desfecho_da_tarefa,
+};
+use awikabot_cliente::rotinas::{
+    CamposRotina, campos_da_rotina, edicao_da_rotina, edicao_de_ligar, estado_da_rotina, frase_do_horario, linha_da_execucao,
+    validar_rotina,
 };
 use awikabot_cliente::servidor_de_teste::{RespostaFalsa, ServidorDeTeste, ServidorFalso, enviar_direto, obter_direto};
 
@@ -1593,6 +1597,8 @@ fn servidor_com_ambiente_apagado_no_meio(com_templates: bool) -> ServidorFalso {
         "/v1/ambientes/amb0000000000002/tarefas" => RespostaFalsa::json(200, r#"{"tarefas":[]}"#),
         "/v1/templates" if com_templates => RespostaFalsa::json(200, r#"{"templates":[]}"#),
         "/v1/templates" => RespostaFalsa::json(404, NAO_ENCONTRADO),
+        // Um servidor que tem o quadro mas é anterior às rotinas.
+        "/v1/rotinas" => RespostaFalsa::json(404, NAO_ENCONTRADO),
         "/v1/esteira" => RespostaFalsa::json(200, r#"{"andando":false}"#),
         _ => RespostaFalsa::html(500),
     })
@@ -1613,7 +1619,13 @@ fn foto_do_quadro_e_servidor_anterior() {
     let templates = api.listar_templates(credencial).expect("templates").templates;
     assert_eq!(templates.len(), 3);
     let esteira = Esteira { andando: true };
-    let vazia = Foto::Pronta { ambientes: Vec::new(), tarefas: Vec::new(), templates: templates.clone(), esteira: esteira.clone() };
+    let vazia = Foto::Pronta {
+        ambientes: Vec::new(),
+        tarefas: Vec::new(),
+        templates: templates.clone(),
+        rotinas: Some(Vec::new()),
+        esteira: esteira.clone(),
+    };
     assert_eq!(buscar_foto(api, credencial), Ok(vazia));
 
     // Com dois ambientes: as tarefas de todos, na ordem dos ambientes, sem a arquivada.
@@ -1628,6 +1640,7 @@ fn foto_do_quadro_e_servidor_anterior() {
         ambientes: vec![site.clone(), loja.clone()],
         tarefas: vec![do_site.clone(), da_loja.clone()],
         templates: templates.clone(),
+        rotinas: Some(Vec::new()),
         esteira,
     };
     assert_eq!(foto, esperada);
@@ -1661,9 +1674,11 @@ fn foto_do_quadro_e_servidor_anterior() {
     // O ambiente apagado entre a lista e o pedido das tarefas dele fica fora da foto, que segue.
     let no_meio = servidor_com_ambiente_apagado_no_meio(true);
     let foto = buscar_foto(api, &credencial_de(&no_meio)).expect("foto sem o ambiente apagado");
-    let Foto::Pronta { ambientes, tarefas, templates, esteira } = foto else { panic!("a foto de um servidor com ambientes") };
+    let Foto::Pronta { ambientes, tarefas, templates, rotinas, esteira } = foto else { panic!("a foto de um servidor com ambientes") };
     assert_eq!(ambientes.iter().map(|ambiente| ambiente.nome.as_str()).collect::<Vec<_>>(), ["Loja"]);
     assert!(tarefas.is_empty() && templates.is_empty());
+    // O servidor anterior às rotinas tem o quadro: a foto segue, só sem elas.
+    assert_eq!(rotinas, None);
     assert_eq!(esteira, Esteira { andando: false });
     // Um pedido depois do outro, e as tarefas sem as arquivadas.
     let pedidos = [
@@ -1671,6 +1686,7 @@ fn foto_do_quadro_e_servidor_anterior() {
         "GET /v1/ambientes/amb0000000000001/tarefas HTTP/1.1",
         "GET /v1/ambientes/amb0000000000002/tarefas HTTP/1.1",
         "GET /v1/templates HTTP/1.1",
+        "GET /v1/rotinas HTTP/1.1",
         "GET /v1/esteira HTTP/1.1",
     ];
     assert_eq!(linhas_dos_pedidos(&no_meio), pedidos);
@@ -1943,7 +1959,10 @@ fn templates_criados_editados_e_apagados_pelo_cliente() {
     assert_eq!(tarefa.template_id.as_deref(), Some(revisor.id.as_str()));
     let recusada = api.apagar_template(credencial, &revisor.id).expect_err("template em uso");
     assert_eq!(recusada, recusa(409, "template_em_uso"));
-    assert_eq!(mensagem_da_recusa(&recusada), "Há tarefa usando este template. Conclua ou arquive a tarefa, ou troque o template dela.");
+    assert_eq!(
+        mensagem_da_recusa(&recusada),
+        "Há tarefa ou rotina usando este template. Conclua ou arquive a tarefa, ou troque o template dela ou da rotina."
+    );
     assert!(api.listar_templates(credencial).expect("templates").templates.contains(&editado), "a recusa não apagou nada");
     // O template em uso ainda se edita: só apagar é que a tarefa impede.
     assert_eq!(api.editar_template(credencial, &revisor.id, &outro_nome).expect("editar em uso").nome, "Outro");
@@ -2395,4 +2414,132 @@ fn a_lista_calculada_pelo_desktop_e_a_mesma_da_rota_do_servidor() {
     api.mover_tarefa(credencial, &com_pedido.id, PARA_O_BACKLOG).expect("voltar ao Backlog");
     mesa.receber_ate_a_coluna(&aparelho, &com_pedido.id, Backlog);
     assert!(lista_calculada(&mesa, &aparelho).is_empty() && lista_do_servidor(&aparelho).is_empty());
+}
+
+// --- Etapa 9, passo 5: as rotinas pelo cliente ---------------------------------------------------
+
+fn agora_ms() -> u64 {
+    u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("relógio").as_millis()).expect("cabe")
+}
+
+#[test]
+fn rotinas_criadas_ligadas_rodadas_e_apagadas_pelo_cliente() {
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let bot = aparelho.criar_bot("Scout");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let mut mesa = Mesa::aberta(&aparelho);
+    // O servidor de agora tem as rotinas, e nenhuma ainda.
+    assert_eq!((mesa.quadro.tem_rotinas(), mesa.quadro.rotinas().len()), (Some(true), 0));
+
+    // Criar pelo formulário: nasce desligada e sem próximo horário, e a resposta entra com a revisão
+    // zero de quem ainda não existia.
+    let campos = CamposRotina {
+        titulo: "  Conferir o site ".into(),
+        ambiente_id: ambiente.id.clone(),
+        bot_id: bot.id.clone(),
+        ..CamposRotina::default()
+    };
+    let entrada = validar_rotina(&campos).expect("válida");
+    let rotina = api.criar_rotina(credencial, &entrada).expect("criar rotina");
+    assert_eq!((rotina.titulo.as_str(), rotina.ligada, rotina.proximo_disparo), ("Conferir o site", false, None));
+    assert_eq!(
+        (frase_do_horario(&rotina), estado_da_rotina(&rotina, agora_ms())),
+        ("Todo dia às 09:00".to_owned(), "desligada".to_owned())
+    );
+    assert!(mesa.quadro.aplicar_resposta_da_rotina(rotina.clone(), mesa.quadro.revisao_da_rotina(&rotina.id)));
+    mesa.receber_ate(&aparelho, "rotina criada", |evento| matches!(evento, Evento::RotinaSalva { rotina: salva } if salva.id == rotina.id));
+    assert_eq!(mesa.passos.last(), Some(&(Evento::RotinaSalva { rotina: rotina.clone() }, EfeitoNoQuadro::Mudou)));
+    assert_eq!(mesa.quadro.rotinas(), std::slice::from_ref(&rotina));
+    assert_eq!(api.listar_rotinas(credencial).expect("rotinas").rotinas, std::slice::from_ref(&rotina));
+
+    // Ligar é uma edição só com `ligada`: o servidor calcula o próximo horário, no futuro.
+    let no_pedido = mesa.quadro.revisao_da_rotina(&rotina.id);
+    let ligada = api.editar_rotina(credencial, &rotina.id, &edicao_de_ligar(true)).expect("ligar");
+    let proximo = ligada.proximo_disparo.expect("ligada, sabe o próximo horário");
+    assert!(ligada.ligada && proximo > agora_ms() && proximo <= agora_ms() + 86_400_000, "próximo horário: {proximo}");
+    assert!(estado_da_rotina(&ligada, agora_ms()).starts_with("ligada · próxima em "), "{}", estado_da_rotina(&ligada, agora_ms()));
+    // O evento chega antes da resposta: ela vem velha e é descartada, sem desfazer o que o fluxo trouxe.
+    mesa.receber_ate(&aparelho, "rotina ligada", |evento| matches!(evento, Evento::RotinaSalva { rotina: salva } if salva.ligada));
+    assert!(!mesa.quadro.aplicar_resposta_da_rotina(ligada.clone(), no_pedido));
+    assert_eq!(mesa.quadro.rotina(&rotina.id), Some(&ligada));
+
+    // Editar manda só o que mudou: toda semana, na segunda, sem tocar no resto. O próximo horário muda com ele.
+    let semanal = validar_rotina(&CamposRotina { frequencia: "toda_semana".into(), dia_da_semana: Some(1), ..campos_da_rotina(&ligada) })
+        .expect("válida");
+    let edicao = edicao_da_rotina(&ligada, &semanal).expect("o horário mudou");
+    assert!(edicao.frequencia.is_some() && edicao.dia_da_semana == Some(Some(1)) && edicao.titulo.is_none(), "{edicao:?}");
+    let editada = api.editar_rotina(credencial, &rotina.id, &edicao).expect("editar");
+    assert_eq!(
+        (frase_do_horario(&editada), editada.ligada, editada.titulo.as_str()),
+        ("Toda semana, segunda às 09:00".to_owned(), true, "Conferir o site")
+    );
+    assert!(editada.proximo_disparo.is_some_and(|novo| novo > agora_ms() && novo <= agora_ms() + 7 * 86_400_000));
+    assert_eq!(edicao_da_rotina(&editada, &validar_rotina(&campos_da_rotina(&editada)).expect("válida")), None, "sem mudança, sem pedido");
+    mesa.receber_ate(
+        &aparelho,
+        "rotina editada",
+        |evento| matches!(evento, Evento::RotinaSalva { rotina: salva } if salva.frequencia == "toda_semana"),
+    );
+
+    // "Rodar agora": a tarefa nasce em Pronta, com a rotina, e o histórico a registra; o horário não muda.
+    let execucao = api.rodar_rotina(credencial, &rotina.id).expect("rodar agora");
+    assert_eq!((execucao.origem.as_str(), execucao.resultado.as_str(), execucao.causa.as_deref()), ("agora", "criada", None));
+    let tarefa_id = execucao.tarefa_id.clone().expect("a tarefa que nasceu");
+    mesa.receber_ate(&aparelho, "a tarefa da rotina", |evento| matches!(evento, Evento::TarefaSalva { tarefa } if tarefa.id == tarefa_id));
+    let da_rotina = mesa.quadro.tarefa(&tarefa_id).expect("no quadro");
+    assert_eq!((da_rotina.rotina_id.as_deref(), da_rotina.titulo.as_str()), (Some(rotina.id.as_str()), "Conferir o site"));
+    let historico = api.listar_execucoes(credencial, &rotina.id).expect("histórico").execucoes;
+    assert_eq!(historico, std::slice::from_ref(&execucao));
+    assert_eq!(linha_da_execucao(&historico[0], agora_ms()), "agora · rodar agora · a tarefa foi criada");
+    assert_eq!(api.listar_rotinas(credencial).expect("rotinas").rotinas[0].proximo_disparo, editada.proximo_disparo);
+
+    // A foto buscada de novo traz a rotina como o fluxo a deixou.
+    let antes = mesa.quadro.rotinas().to_vec();
+    assert!(mesa.fotografar(&aparelho));
+    assert_eq!(mesa.quadro.rotinas(), antes);
+
+    // As recusas. O fuso no formato que o servidor não conhece é dele recusar.
+    let em_marte = RotinaEntrada { fuso: "Marte/Olimpo".into(), ..entrada.clone() };
+    assert_eq!(api.criar_rotina(credencial, &em_marte), Err(recusa(400, "dados_invalidos")));
+    let so_o_titulo = RotinaEdicao { titulo: Some("Outro".into()), ..edicao_de_ligar(true) };
+    assert_eq!(api.editar_rotina(credencial, ID_QUE_NAO_EXISTE, &so_o_titulo), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.rodar_rotina(credencial, ID_QUE_NAO_EXISTE), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.listar_execucoes(credencial, ID_QUE_NAO_EXISTE), Err(recusa(404, "nao_encontrado")));
+    for errado in [
+        api.editar_rotina(credencial, "id-que-nao-e-id", &so_o_titulo).map(|_| ()),
+        api.rodar_rotina(credencial, "id-que-nao-e-id").map(|_| ()),
+        api.listar_execucoes(credencial, "id-que-nao-e-id").map(|_| ()),
+        api.apagar_rotina(credencial, "id-que-nao-e-id"),
+    ] {
+        assert_eq!(errado, Err(ErroApi::IdInvalido));
+    }
+    let token_errado = aparelho.token_errado();
+    assert_eq!(api.listar_rotinas(&token_errado), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.rodar_rotina(&token_errado, &rotina.id), Err(ErroApi::NaoAutenticado));
+
+    // O ambiente de uma rotina não se apaga, e a frase diz o que fazer; sem a rotina, ele se apaga.
+    let vazio = api.criar_ambiente(credencial, &ambiente_chamado("Vazio")).expect("criar ambiente");
+    let so_rotina =
+        api.criar_rotina(credencial, &RotinaEntrada { ambiente_id: vazio.id.clone(), ..entrada.clone() }).expect("criar rotina");
+    let recusada = api.apagar_ambiente(credencial, &vazio.id).expect_err("ambiente com rotina");
+    assert_eq!(recusada, recusa(409, "ambiente_com_rotinas"));
+    assert_eq!(mensagem_da_recusa(&recusada), "O ambiente tem rotina. Apague a rotina, ou leve-a a outro ambiente, antes de apagar este.");
+    api.apagar_rotina(credencial, &so_rotina.id).expect("apagar a rotina do ambiente vazio");
+    api.apagar_ambiente(credencial, &vazio.id).expect("o ambiente sem rotina se apaga");
+
+    // Apagar: pela resposta, na hora, e o evento que chega depois só confirma.
+    api.apagar_rotina(credencial, &rotina.id).expect("apagar a rotina");
+    mesa.quadro.tirar_rotina(&rotina.id);
+    assert_eq!(mesa.quadro.rotina(&rotina.id), None);
+    mesa.receber_ate(
+        &aparelho,
+        "rotina apagada",
+        |evento| matches!(evento, Evento::RotinaApagada { rotina_id } if *rotina_id == rotina.id),
+    );
+    assert_eq!(mesa.passos.last(), Some(&(Evento::RotinaApagada { rotina_id: rotina.id.clone() }, EfeitoNoQuadro::Mudou)));
+    assert_eq!(api.apagar_rotina(credencial, &rotina.id), Err(recusa(404, "nao_encontrado")));
+    assert!(mesa.fotografar(&aparelho));
+    assert!(mesa.quadro.rotinas().is_empty());
 }

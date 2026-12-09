@@ -20,6 +20,8 @@ gpui_platform.workspace = true
 raw-window-handle = "0.6"
 # Passo do cursor por caractere como a pessoa o vê (letra com acento à parte, emoji composto).
 unicode-segmentation = "1"
+# O fuso do sistema, como a base de fusos o escreve, para a rotina nova. Já vem com a GPUI, pelo chrono.
+iana-time-zone = "0.1"
 
 # O cofre de credenciais de cada sistema. Só o backend nativo: nada de arquivo nem de serviço à parte.
 [target.'cfg(windows)'.dependencies]

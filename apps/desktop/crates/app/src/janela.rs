@@ -54,7 +54,7 @@ use formulario_bot::Formulario;
 use motores::TelaDeMotores;
 use pareamento::Pareamento;
 use pendencias::TelaDePendencias;
-use quadro::{FormularioDoQuadro, Lugar, TelaDeTemplates};
+use quadro::{FormularioDoQuadro, Lugar, TelaDeRotinas, TelaDeTemplates};
 
 actions!(janela, [ProximoCampo, CampoAnterior, Cancelar, AcionarBotao, FecharAJanela, AlternarBarra]);
 
@@ -1316,6 +1316,10 @@ impl Janela {
                 (None, None, None) if sessao.tela_de_templates().is_some() => {
                     sessao.tela_de_templates().map(TelaDeTemplates::campos).unwrap_or_default()
                 }
+                // A tela de rotinas: os quatro campos de texto do formulário, ou nenhum, na lista.
+                (None, None, None) if sessao.tela_de_rotinas().is_some() => {
+                    sessao.tela_de_rotinas().map(TelaDeRotinas::campos).unwrap_or_default()
+                }
                 (None, None, None) => match sessao.lugar {
                     Lugar::Conversa => vec![&sessao.compositor],
                     // O quadro não tem campo: o campo de mensagem não está na tela.
@@ -1416,6 +1420,8 @@ impl Janela {
             self.fechar_formulario(cx);
         } else if sessao.tela_de_templates().is_some() {
             self.fechar_camada_de_templates(cx);
+        } else if sessao.tela_de_rotinas().is_some() {
+            self.fechar_camada_de_rotinas(cx);
         } else if sessao.formulario_do_quadro.is_some() {
             self.fechar_formulario_do_quadro(cx);
         } else {
@@ -1454,7 +1460,7 @@ impl Janela {
 /// - Na conversa do bot selecionado: os pedidos feitos nela. O de uma tarefa que o bot roda não
 ///   entra: a conversa dele só aponta para a tarefa.
 /// - Na tarefa aberta do quadro, sem a lista de arquivadas por cima: os pedidos daquela tarefa.
-/// - Com um formulário, a tela "Motores" ou a de templates por cima, nas colunas, nas arquivadas, ou
+/// - Com um formulário, a tela "Motores" ou a de templates ou de rotinas por cima, nas colunas, nas arquivadas, ou
 ///   com a decisão a caminho do servidor: nenhum.
 fn cartoes_com_botoes(sessao: &SessaoAberta) -> Vec<String> {
     if sessao.com_algo_por_cima() {

@@ -3180,6 +3180,7 @@ As pendências do começo:
    Feito em 09/12, por teste e pelo `pnpm verificar`, com o motor simulado; o fuso, na imagem base arm64, por emulação. Ver "Etapa 9, passo 4: resultado das rotinas no servidor".
 5. **Rotinas no desktop**: a tela, aberta pelo cabeçalho do quadro, como a dos templates; o formulário; ligar e desligar; "rodar agora"; o histórico.
    Verificar: teste que clica nos botões novos e a prova visual.
+   Feito em 09/12: os testes da janela clicam em cada botão novo, contra o servidor de verdade, e a prova visual passou no Windows. A do macOS ganhou os mesmos passos, que ainda não rodaram. Ver "Etapa 9, passo 5: resultado das rotinas no desktop".
 6. **Com motor de verdade no Pi**: uma rotina de um bot, com o servidor publicado e o app instalado.
    Verificar: um disparo visto do horário à tarefa concluída. Com os apps fechados, depende de o aviso push chegar a um aparelho, o que a etapa 3 ainda deve.
 
@@ -3455,6 +3456,25 @@ Verificado em 09/12, neste computador, com o motor simulado:
 A regra de não acumular, a hora que não existe no horário de verão e o desligar da restauração foram quebrados de propósito, um por vez: os testes acusaram os três, e os arquivos voltaram ao que eram. A suíte passou inteira: 293 testes no `core` (59 novos), 1.197 no celular e 1.023 no servidor (55 novos), com `pnpm lint`, `pnpm typecheck` e os casos de `deploy/testes/testar.sh`. No desktop, rustfmt, clippy e os testes do workspace passaram.
 
 Não coberto: um horário chegando com o servidor de verdade no ar, fora dos testes com relógio de mentira; a tela, que é o passo 5; o fuso no Pi e o motor de verdade, que são o passo 6. O resto está em `docs/limitacoes.md`.
+
+## Etapa 9, passo 5: resultado das rotinas no desktop (2026-12-09)
+
+O desktop ganhou a tela de rotinas, aberta pelo botão "Rotinas" do cabeçalho do quadro, no lugar da de templates: a lista de todas as rotinas, com o estado e "Ligar" ou "Desligar" em cada linha; o formulário, com o molde da tarefa, a frequência, o horário e o fuso; e, na rotina que existe, "Rodar agora" e o histórico. A regra da tela está em `docs/desktop-quadro.md`, seção "Rotinas".
+
+- **Cliente, sem GPUI** (`crates/cliente/src/rotinas.rs`): a validação contra a tabela `packages/core/casos/rotina-entrada.json`, a mesma do `core`; a edição só com o que mudou; as frases do horário, do estado e de cada execução. As rotinas entram na foto do quadro, numa `ListaViva`, com as regras de corrida da lista de bots, e o 404 de um servidor anterior a elas vira "este servidor ainda não tem rotinas".
+- **Janela** (`crates/app/src/janela/quadro/rotinas.rs`): a tela é uma camada, em `com_algo_por_cima`, no Esc e no clique no aviso do sistema. A rotina nova nasce no ambiente aberto, com o bot da lateral e o fuso do sistema, lido pelo crate `iana-time-zone`, que já vinha na árvore pela GPUI e passou a dependência direta do app, sob MIT ou Apache-2.0.
+- **A decisão do titular sobre o acesso**: como o plano assumiu, o formulário avisa e não exige a chave de API. O aviso fica sempre à vista, sob a lista de bots.
+
+Verificado em 09/12, neste computador:
+
+| O que o passo pedia | Onde foi visto |
+|---|---|
+| Teste que clica nos botões novos | `janela/quadro/testes.rs`, contra o servidor de verdade com o motor simulado: "Rotinas", "Nova rotina", cada lista do formulário, "Salvar", "Ligar" e "Desligar" na linha e no formulário, "Rodar agora", "Cancelar", "Apagar rotina" e "Fechar", cada um conferido pelo servidor; o Esc por camada; a rotina de outro aparelho e a apagada; o servidor sem rotinas; o clique no aviso do sistema com a tela aberta. Oito testes novos, e o do cliente em `tests/contrato.rs`. |
+| A prova visual | `scripts/desktop-prova-visual.ps1` passou inteira no Windows, com as capturas 58 a 63 olhadas: a lista vazia, o formulário com o aviso do acesso, a rotina ligada, "Rodar agora" com o histórico, conferido pelo servidor, e a tela no tema claro. `scripts/macos/prova-visual.sh` ganhou os mesmos passos, sem rodar: a máquina macOS não estava disponível. |
+
+Foram quebrados de propósito, um por vez, o Esc da tela, o `stop_propagation` do botão da linha e o fechar da tela no clique do aviso do sistema: os testes acusaram os três, o último depois de ganhar um teste com a tarefa do pedido já aberta por baixo da tela. Os arquivos voltaram ao que eram.
+
+Não coberto: a prova do macOS; o celular, que não tem tela de rotinas; e, na prova visual, editar, apagar e as recusas, que só os testes da janela cobrem. O passo 6, com motor de verdade no Pi, continua esperando o aviso push.
 
 ## Riscos
 

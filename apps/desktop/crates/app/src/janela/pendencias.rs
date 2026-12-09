@@ -71,12 +71,13 @@ impl Janela {
 
     /// Leva a pessoa aonde uma pendência mora: o caminho do clique numa linha da lista e no aviso
     /// do sistema. Fecha antes o que está por cima, a lista, a tela "Motores", o formulário do quadro
-    /// e a tela de templates: com eles, o cartão não estaria à vista.
+    /// e as telas de templates e de rotinas: com eles, o cartão não estaria à vista.
     pub(super) fn ir_ao_destino(&mut self, destino: Destino, cx: &mut Context<Self>) {
         self.fechar_pendencias(cx);
         self.fechar_motores(cx);
         self.fechar_formulario_do_quadro(cx);
         self.fechar_templates(cx);
+        self.fechar_rotinas(cx);
         let Tela::Sessao(sessao) = &self.tela else { return };
         let credencial = sessao.credencial.clone();
         match destino {

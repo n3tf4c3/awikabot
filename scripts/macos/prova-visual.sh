@@ -64,6 +64,11 @@ abrir_tarefa_do_bot=(900 99) # na conversa de um bot sem mensagens, que roda uma
 voltar_ao_quadro=(286 82)    # na tarefa aberta
 arquivar_do_cartao=(899 182) # o botão do primeiro cartão da coluna Concluída
 primeira_arquivada=(500 127) # a primeira linha da lista de arquivadas
+cabecalho_rotinas=(547 27)   # à esquerda do "Templates", no cabeçalho do quadro
+nova_rotina=(841 82)         # na tela de rotinas
+primeira_rotina=(304 152)    # o título da primeira linha da lista de rotinas
+ligar_primeira_rotina=(919 161) # e o "Ligar" dela, no fim da linha
+rodar_rotina=(767 112)       # no formulário da rotina que existe, ao lado do estado dela; medido no Windows em 09/12
 novo_template=(831 82)       # na tela de templates
 salvar_template=(286 500)    # no formulário de template, abaixo da lista "Revisão" e da frase dela; medido no Windows em 05/12
 fechar_templates=(932 82)
@@ -449,6 +454,44 @@ if [ -n "$pid_do_app" ]; then
   capturar 47-template-criado.png
   clicar "${fechar_templates[@]}"
   sleep 1
+
+  anota "--- rotinas: a lista, o formulario, ligar, rodar agora e o historico"
+  clicar "${cabecalho_rotinas[@]}"
+  sleep 1
+  capturar 58-rotinas-vazia.png
+  clicar "${nova_rotina[@]}"
+  sleep 1
+  teclas "Conferir o site"
+  capturar 59-formulario-de-rotina-com-o-aviso-do-acesso.png
+  # Enter no título salva.
+  teclas "<enter>"
+  sleep 1.5
+  confere "rotina criada pelo formulario, desligada" "Conferir o site false" "$(consultar /v1/rotinas | jq -r '.rotinas[0] | "\(.titulo) \(.ligada)"')"
+  anota "fuso da rotina nova: $(consultar /v1/rotinas | jq -r '.rotinas[0].fuso')"
+  clicar "${ligar_primeira_rotina[@]}"
+  sleep 1.5
+  confere "rotina ligada pelo botao da linha" true "$(consultar /v1/rotinas | jq -r '.rotinas[0].ligada')"
+  capturar 60-rotina-ligada.png
+  rotina="$(consultar /v1/rotinas | jq -r '.rotinas[0].id')"
+  clicar "${primeira_rotina[@]}"
+  sleep 1.5
+  clicar "${rodar_rotina[@]}"
+  sleep 2
+  confere "rodar agora no historico da rotina" "agora criada" "$(consultar "/v1/rotinas/$rotina/execucoes" | jq -r '.execucoes[0] | "\(.origem) \(.resultado)"')"
+  # A tarefa da rotina roda e termina antes dos passos seguintes.
+  esperar_coluna "$(consultar "/v1/rotinas/$rotina/execucoes" | jq -r '.execucoes[0].tarefaId')" concluida
+  capturar 61-rotina-aberta-depois-de-rodar.png
+  clicar rolar "${meio_da_conversa[@]}" -20
+  sleep 1
+  capturar 62-historico-da-rotina.png
+  # Esc fecha o formulário; desligada, a rotina não dispara durante a prova; Esc fecha a tela.
+  teclas "<esc>"
+  sleep 0.5
+  clicar "${ligar_primeira_rotina[@]}"
+  sleep 1.5
+  confere "rotina desligada pelo botao da linha" false "$(consultar /v1/rotinas | jq -r '.rotinas[0].ligada')"
+  teclas "<esc>"
+  sleep 0.6
   # Uma última tarefa pede aprovação e fica esperando, para a prova do tema claro ter um cartão.
   t6="$(nova_tarefa_no_servidor "$ambiente" "$relator" '!comando date')"
   mover_tarefa "$t6" pronta
@@ -563,6 +606,11 @@ if [ -n "$pid_do_app" ]; then
   clicar "${cabecalho_templates[@]}"
   sleep 1
   capturar 51-templates-no-tema-claro.png
+  teclas "<esc>"
+  sleep 0.6
+  clicar "${cabecalho_rotinas[@]}"
+  sleep 1
+  capturar 63-rotinas-no-tema-claro.png
   teclas "<esc>"
   sleep 0.6
   clicar "${nova_tarefa[@]}"

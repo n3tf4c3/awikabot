@@ -89,6 +89,8 @@ impl Janela {
     /// cima também da tarefa aberta e das arquivadas, que continuam por baixo.
     pub(super) fn abrir_templates(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
+        // A tela de rotinas mora no mesmo lugar: sai da frente.
+        sessao.sair_da_tela_de_rotinas();
         let Lugar::Quadro(aberto) = &mut sessao.lugar else { return };
         if aberto.templates.is_some() {
             return;

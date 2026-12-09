@@ -9,10 +9,10 @@ use ureq::{Agent, Body, http};
 
 use crate::contrato::{
     AcessoDoMotor, Ambiente, AmbienteEdicao, AmbienteEntrada, Aprovacao, Bot, BotEdicao, BotEntrada, Catalogo, ChaveDoMotor,
-    DecisaoAprovacao, Erro, EscolhaDeAcesso, Esteira, ListaAcessos, ListaAmbientes, ListaAprovacoes, ListaBots, ListaMensagens,
-    ListaPassagens, ListaPendencias, ListaTarefas, ListaTemplates, ModoDeAcesso, MovimentoDaTarefa, MovimentoDaTarefaPara,
-    PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno, Saude, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao,
-    TemplateEntrada,
+    DecisaoAprovacao, Erro, EscolhaDeAcesso, Esteira, ExecucaoDeRotina, ListaAcessos, ListaAmbientes, ListaAprovacoes, ListaBots,
+    ListaExecucoes, ListaMensagens, ListaPassagens, ListaPendencias, ListaRotinas, ListaTarefas, ListaTemplates, ModoDeAcesso,
+    MovimentoDaTarefa, MovimentoDaTarefaPara, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno, Rotina, RotinaEdicao,
+    RotinaEntrada, Saude, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada,
 };
 use crate::formulario_bot::motor_valido;
 
@@ -436,6 +436,43 @@ impl Api {
     pub fn apagar_template(&self, credencial: &Credencial, template_id: &str) -> Result<(), ErroApi> {
         let url = format!("{}{}", credencial.servidor, caminho_com_id("/v1/templates/", template_id, "")?);
         ler_sem_corpo(self.agente.delete(url).header("accept", "application/json").header("authorization", portador(credencial)).call())
+    }
+
+    // --- Rotinas ----------------------------------------------------------------------------
+
+    /// `GET /v1/rotinas`: todas as rotinas do servidor. Um servidor anterior às rotinas responde
+    /// 404 `nao_encontrado`.
+    pub fn listar_rotinas(&self, credencial: &Credencial) -> Result<ListaRotinas, ErroApi> {
+        self.obter(credencial, "/v1/rotinas")
+    }
+
+    /// `POST /v1/rotinas`: a rotina nova, desligada e sem próximo horário. No teto do servidor, 409
+    /// `limite_de_rotinas`.
+    pub fn criar_rotina(&self, credencial: &Credencial, entrada: &RotinaEntrada) -> Result<Rotina, ErroApi> {
+        self.enviar(&credencial.servidor, Some(&credencial.token), "/v1/rotinas", entrada)
+    }
+
+    /// `PATCH /v1/rotinas/:id`: edita a rotina, ligar e desligar inclusive.
+    pub fn editar_rotina(&self, credencial: &Credencial, rotina_id: &str, edicao: &RotinaEdicao) -> Result<Rotina, ErroApi> {
+        self.alterar(credencial, &caminho_com_id("/v1/rotinas/", rotina_id, "")?, edicao)
+    }
+
+    /// `DELETE /v1/rotinas/:id`: responde 204 sem corpo. O histórico vai junto; as tarefas ficam.
+    pub fn apagar_rotina(&self, credencial: &Credencial, rotina_id: &str) -> Result<(), ErroApi> {
+        let url = format!("{}{}", credencial.servidor, caminho_com_id("/v1/rotinas/", rotina_id, "")?);
+        ler_sem_corpo(self.agente.delete(url).header("accept", "application/json").header("authorization", portador(credencial)).call())
+    }
+
+    /// `POST /v1/rotinas/:id/rodar`: o "rodar agora". Responde com a execução, que diz se a tarefa
+    /// nasceu ou por que o disparo pulou; vale também com a rotina desligada.
+    pub fn rodar_rotina(&self, credencial: &Credencial, rotina_id: &str) -> Result<ExecucaoDeRotina, ErroApi> {
+        self.pedir(credencial, &caminho_com_id("/v1/rotinas/", rotina_id, "/rodar")?)
+    }
+
+    /// `GET /v1/rotinas/:id/execucoes`: o histórico da rotina, da execução mais nova para a mais
+    /// antiga, com as últimas que o servidor guarda.
+    pub fn listar_execucoes(&self, credencial: &Credencial, rotina_id: &str) -> Result<ListaExecucoes, ErroApi> {
+        self.obter(credencial, &caminho_com_id("/v1/rotinas/", rotina_id, "/execucoes")?)
     }
 }
 
