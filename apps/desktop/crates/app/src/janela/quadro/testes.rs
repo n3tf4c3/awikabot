@@ -4234,3 +4234,5 @@ fn a_recusa_do_servidor_vira_frase_no_formulario_de_template_e_a_do_token_desfaz
     clicar(&mut cx, "apagar-template");
     esperar(&mut cx, &janela, "de volta ao pareamento", |janela| aberta(janela).is_none());
 }
+
+mod pendencias;

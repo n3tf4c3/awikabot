@@ -216,10 +216,15 @@ impl SessaoAberta {
     }
 
     /// Há uma tela, ou um formulário, por cima do que escolhe os cartões de aprovação com botões e
-    /// da leitura da tarefa aberta: a tela "Motores", o formulário de bot, o do quadro ou a tela de
-    /// templates. O que está por baixo não está na tela, e ninguém decide o que não vê.
+    /// da leitura da tarefa aberta: a lista "Precisa de você", a tela "Motores", o formulário de
+    /// bot, o do quadro ou a tela de templates. O que está por baixo não está na tela, e ninguém
+    /// decide o que não vê.
     pub(super) fn com_algo_por_cima(&self) -> bool {
-        self.formulario.is_some() || self.motores.is_some() || self.formulario_do_quadro.is_some() || self.tela_de_templates().is_some()
+        self.pendencias.is_some()
+            || self.formulario.is_some()
+            || self.motores.is_some()
+            || self.formulario_do_quadro.is_some()
+            || self.tela_de_templates().is_some()
     }
 
     /// A tarefa está aberta e à vista: é a que foi aberta pelo cartão, sem a lista de arquivadas
@@ -323,6 +328,8 @@ impl Janela {
             self.voltar_a_conversa(Some(AVISO_DE_AMBIENTE_APAGADO.into()), cx);
         }
         self.conferir_tarefa_aberta(credencial, false, cx);
+        // A foto não avisa de revisão nenhuma, mas a tarefa que deixou de esperar a pessoa leva o aviso dela.
+        self.recolher_avisos_de_revisao_vencidos(cx);
         cx.notify();
         if !em_dia {
             self.carregar_quadro(credencial, cx);
@@ -348,13 +355,14 @@ impl Janela {
 
     /// O clique num ambiente da lateral: o quadro dele toma o lugar da conversa e fecha o que
     /// estava por cima, o formulário de bot, a tela "Motores" ou um formulário do quadro.
-    fn abrir_quadro(&mut self, credencial: &Credencial, ambiente_id: String, cx: &mut Context<Self>) {
+    pub(super) fn abrir_quadro(&mut self, credencial: &Credencial, ambiente_id: String, cx: &mut Context<Self>) {
         if self.sessao_de(credencial).is_none() {
             return;
         }
         self.fechar_formulario(cx);
         self.fechar_motores(cx);
         self.fechar_formulario_do_quadro(cx);
+        self.fechar_pendencias(cx);
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         if sessao.quadro.ambiente(&ambiente_id).is_none() {
             return;
@@ -382,7 +390,7 @@ impl Janela {
         if aviso.is_some() {
             sessao.aviso = aviso;
         }
-        if sessao.formulario.is_none() && sessao.motores.is_none() && sessao.formulario_do_quadro.is_none() {
+        if sessao.formulario.is_none() && sessao.motores.is_none() && sessao.formulario_do_quadro.is_none() && sessao.pendencias.is_none() {
             self.foco_pendente = Some(sessao.compositor.focus_handle(cx));
         }
         cx.notify();
@@ -488,6 +496,7 @@ impl Janela {
                 // A coluna mudou pela resposta: o evento que disser o mesmo depois já não é uma
                 // mudança de coluna, e não traria o histórico da tarefa aberta.
                 if aceita {
+                    self.recolher_avisos_de_revisao_vencidos(cx);
                     self.conferir_tarefa_aberta(&pedido.credencial, true, cx);
                     self.buscar_historico_da_tarefa_aberta(&pedido.credencial, &pedido.tarefa_id, cx);
                 }

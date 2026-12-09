@@ -10,8 +10,9 @@ use ureq::{Agent, Body, http};
 use crate::contrato::{
     AcessoDoMotor, Ambiente, AmbienteEdicao, AmbienteEntrada, Aprovacao, Bot, BotEdicao, BotEntrada, Catalogo, ChaveDoMotor,
     DecisaoAprovacao, Erro, EscolhaDeAcesso, Esteira, ListaAcessos, ListaAmbientes, ListaAprovacoes, ListaBots, ListaMensagens,
-    ListaPassagens, ListaTarefas, ListaTemplates, ModoDeAcesso, MovimentoDaTarefa, MovimentoDaTarefaPara, PedidoPareamento, PedidoTurno,
-    RespostaPareamento, RespostaTurno, Saude, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada,
+    ListaPassagens, ListaPendencias, ListaTarefas, ListaTemplates, ModoDeAcesso, MovimentoDaTarefa, MovimentoDaTarefaPara,
+    PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno, Saude, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao,
+    TemplateEntrada,
 };
 use crate::formulario_bot::motor_valido;
 
@@ -406,6 +407,13 @@ impl Api {
     /// `POST /v1/esteira/retomar`: com a esteira já andando, só olha a fila.
     pub fn retomar_esteira(&self, credencial: &Credencial) -> Result<Esteira, ErroApi> {
         self.pedir(credencial, "/v1/esteira/retomar")
+    }
+
+    /// `GET /v1/pendencias`: tudo o que espera a pessoa, só com os ids. Um servidor anterior à
+    /// rota responde 404. A janela não a usa: calcula a lista do que já guarda
+    /// (`pendencias::lista`); o teste de contrato compara as duas.
+    pub fn listar_pendencias(&self, credencial: &Credencial) -> Result<ListaPendencias, ErroApi> {
+        self.obter(credencial, "/v1/pendencias")
     }
 
     /// `GET /v1/templates`: do mais antigo para o mais novo.

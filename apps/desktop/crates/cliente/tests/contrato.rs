@@ -30,6 +30,7 @@ use awikabot_cliente::formulario_tarefa::{
 use awikabot_cliente::gasto::{NADA_MEDIDO, conta_da_tarefa, duracao_na_tela};
 use awikabot_cliente::lista_de_bots::ListaDeBots;
 use awikabot_cliente::motores::{Depois, Motores, Operacao};
+use awikabot_cliente::pendencias::{Ids, TipoDePendencia, lista};
 use awikabot_cliente::quadro::{
     Acao, COMENTARIO_DO_REVISOR, EfeitoNoQuadro, EsperaNaRevisao, Foto, NOTA_DA_REVISAO, NotaDaPassagem, Quadro, ResumoDoAmbiente,
     RevisaoNaTela, Selo, Suporte, buscar_foto, espera_na_revisao, linha_da_passagem, mensagem_da_recusa, revisao_na_tela, rotulo_da_causa,
@@ -2293,4 +2294,105 @@ fn enquanto_o_juiz_decide_o_servidor_recusa_a_pessoa_e_o_cliente_nao_oferece_aca
     // Nada mudou: a tarefa segue com o juiz, e não há turno dela para parar.
     assert_eq!(api.obter_tarefa(credencial, &tarefa.id), Ok(com_o_juiz));
     assert_eq!(api.parar_tarefa(credencial, &tarefa.id), Err(recusa(409, "sem_turno_ativo")));
+}
+
+/// A lista que o app calcula, como tipo e ids, na mesma forma da rota.
+fn lista_calculada(mesa: &Mesa, aparelho: &Aparelho) -> Vec<(&'static str, Ids)> {
+    let bots = aparelho.api.listar_bots(&aparelho.credencial).expect("bots").bots;
+    lista(&mesa.aprovacoes, &mesa.quadro, &bots).into_iter().map(|linha| (linha.tipo.valor(), linha.ids)).collect()
+}
+
+/// A lista da rota, sem o tipo que este app não conhece.
+fn lista_do_servidor(aparelho: &Aparelho) -> Vec<(&'static str, Ids)> {
+    let resposta = aparelho.api.listar_pendencias(&aparelho.credencial).expect("pendências");
+    assert!(!resposta.tem_mais);
+    let conhecidas = resposta
+        .pendencias
+        .iter()
+        .filter_map(|pendencia| TipoDePendencia::do_contrato(&pendencia.tipo).map(|tipo| (tipo.valor(), Ids::da_pendencia(pendencia))));
+    conhecidas.collect()
+}
+
+fn ids(bot: &Bot, tarefa: Option<&Tarefa>, aprovacao: Option<&Aprovacao>) -> Ids {
+    Ids {
+        bot_id: Some(bot.id.clone()),
+        tarefa_id: tarefa.map(|tarefa| tarefa.id.clone()),
+        ambiente_id: tarefa.map(|tarefa| tarefa.ambiente_id.clone()),
+        aprovacao_id: aprovacao.map(|aprovacao| aprovacao.id.clone()),
+    }
+}
+
+/// A lista "Precisa de você" que o desktop calcula do que já guarda é a mesma da rota do servidor,
+/// item por item, enquanto as pendências entram e saem pelo fluxo. A fila parada pede um servidor
+/// que reinicie com tarefa em Pronta, que este apoio não faz: fica nos testes de unidade.
+#[test]
+fn a_lista_calculada_pelo_desktop_e_a_mesma_da_rota_do_servidor() {
+    use ColunaDaTarefa::{Backlog, Concluida, Falhou};
+
+    let servidor = ServidorDeTeste::subir();
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    // Cada bot roda um turno por vez, e cada ambiente uma tarefa: um de cada para cada pendência.
+    let (atlas, scout, vigia) = (aparelho.criar_bot("Atlas"), aparelho.criar_bot("Scout"), aparelho.criar_bot("Vigia"));
+    let site = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let docs = api.criar_ambiente(credencial, &ambiente_chamado("Docs")).expect("criar outro ambiente");
+    let template = template_com_revisao(&aparelho);
+    let com_pedido = api.criar_tarefa(credencial, &site.id, &tarefa_de(&scout, "!comando echo oi", "")).expect("criar tarefa");
+    let reprovada = tarefa_com_o_template(&template, &vigia, "Resumir o texto", "Resuma. !juiz reprovada");
+    let reprovada = api.criar_tarefa(credencial, &docs.id, &reprovada).expect("criar tarefa com revisão");
+    let mut mesa = Mesa::aberta(&aparelho);
+    assert!(lista_calculada(&mesa, &aparelho).is_empty() && lista_do_servidor(&aparelho).is_empty());
+
+    // Um pedido na conversa de um bot, outro numa tarefa, e uma entrega que o juiz reprova duas vezes.
+    aparelho.enviar(&atlas, "!comando echo oi");
+    mesa.receber_ate(
+        &aparelho,
+        "o pedido da conversa",
+        |evento| matches!(evento, Evento::AprovacaoPedida { aprovacao } if aprovacao.bot_id == atlas.id),
+    );
+    api.mover_tarefa(credencial, &com_pedido.id, PARA_A_FILA).expect("pôr na fila");
+    mesa.receber_ate(
+        &aparelho,
+        "o pedido da tarefa",
+        |evento| matches!(evento, Evento::AprovacaoPedida { aprovacao } if aprovacao.tarefa_id.as_deref() == Some(com_pedido.id.as_str())),
+    );
+    api.mover_tarefa(credencial, &reprovada.id, PARA_A_FILA).expect("pôr na fila a que o juiz reprova");
+    receber_ate_a_revisao_com(&mut mesa, &aparelho, &reprovada.id, "revisao_sem_acordo");
+
+    let pendentes = mesa.aprovacoes.pendentes().into_iter().cloned().collect::<Vec<_>>();
+    let (da_conversa, da_tarefa) = (&pendentes[0], &pendentes[1]);
+    let esperada = vec![
+        ("aprovacao", ids(&atlas, None, Some(da_conversa))),
+        ("aprovacao", ids(&scout, Some(&com_pedido), Some(da_tarefa))),
+        ("revisao", ids(&vigia, Some(&reprovada), None)),
+    ];
+    assert_eq!(lista_calculada(&mesa, &aparelho), esperada);
+    assert_eq!(lista_do_servidor(&aparelho), esperada);
+
+    // O pedido da conversa é aprovado, e a tarefa com o pedido é parada: o pedido dela expira, e
+    // ela vai para Falhou.
+    api.decidir_aprovacao(credencial, &da_conversa.id, &APROVAR).expect("aprovar o pedido da conversa");
+    mesa.receber_ate(
+        &aparelho,
+        "o pedido da conversa resolvido",
+        |evento| matches!(evento, Evento::AprovacaoResolvida { aprovacao } if aprovacao.id == da_conversa.id),
+    );
+    api.parar_tarefa(credencial, &com_pedido.id).expect("parar a tarefa com o pedido");
+    mesa.receber_ate(
+        &aparelho,
+        "o pedido da tarefa expirado",
+        |evento| matches!(evento, Evento::AprovacaoResolvida { aprovacao } if aprovacao.id == da_tarefa.id),
+    );
+    mesa.receber_ate_a_coluna(&aparelho, &com_pedido.id, Falhou);
+    let esperada = vec![("revisao", ids(&vigia, Some(&reprovada), None)), ("falhou", ids(&scout, Some(&com_pedido), None))];
+    assert_eq!(lista_calculada(&mesa, &aparelho), esperada);
+    assert_eq!(lista_do_servidor(&aparelho), esperada);
+
+    // A pessoa aprova a entrega e devolve a que falhou ao Backlog: nada mais espera por ela.
+    api.mover_tarefa(credencial, &reprovada.id, MovimentoDaTarefaPara::Concluida).expect("aprovar a entrega");
+    mesa.receber_ate_a_coluna(&aparelho, &reprovada.id, Concluida);
+    assert_eq!(mesa.quadro.tarefa(&reprovada.id).map(|tarefa| tarefa.coluna), Some(Concluida));
+    api.mover_tarefa(credencial, &com_pedido.id, PARA_O_BACKLOG).expect("voltar ao Backlog");
+    mesa.receber_ate_a_coluna(&aparelho, &com_pedido.id, Backlog);
+    assert!(lista_calculada(&mesa, &aparelho).is_empty() && lista_do_servidor(&aparelho).is_empty());
 }

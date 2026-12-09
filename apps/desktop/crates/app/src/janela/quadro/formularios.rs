@@ -133,6 +133,7 @@ impl Janela {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         sessao.formulario = None;
         sessao.motores = None;
+        sessao.pendencias = None;
         // Ele ficaria por baixo da tela de templates, que está por cima de tudo: quem o abriu quer vê-lo.
         sessao.sair_da_tela_de_templates();
         sessao.aberturas_do_quadro += 1;

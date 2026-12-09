@@ -1337,7 +1337,7 @@ fn o_aviso_do_sistema_e_recolhido_quando_o_pedido_e_resolvido_em_outro_aparelho(
     api.enviar_turno(&guardada.credencial(), &bot.id, &PedidoTurno { texto: "!comando uptime".into() }).expect("turno");
     esperar(&mut cx, &janela, "pedido pendente", |janela| estados_dos_pedidos(janela) == [AprovacaoEstado::Pendente]);
     let pedido = janela.read_with(&cx, |janela, _| pedidos(janela)[0].clone());
-    let etiqueta = etiqueta_do_aviso(&pedido.id);
+    let etiqueta = etiqueta_do_pedido(&pedido.id);
     assert_eq!(cx.delivered_system_notifications().iter().map(|aviso| aviso.tag.to_string()).collect::<Vec<_>>(), vec![etiqueta.clone()]);
 
     api.decidir_aprovacao(&guardada.credencial(), &pedido.id, &DecisaoAprovacao { decisao: DecisaoAprovacaoDecisao::Aprovar })

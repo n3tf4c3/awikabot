@@ -6,7 +6,7 @@ O desinstalador, que pede ao app aberto para sair, está em [`desktop-instalador
 
 ## Windows
 
-- **No Windows, fechar a janela deixa o app na bandeja**: `apps/desktop/crates/app/src/bandeja.rs` põe o ícone numa janela invisível do próprio app, na thread da interface, e fechar a janela só a esconde: o app segue conectado, e o pedido de aprovação vira aviso do sistema, cujo clique traz a janela de volta.
+- **No Windows, fechar a janela deixa o app na bandeja**: `apps/desktop/crates/app/src/bandeja.rs` põe o ícone numa janela invisível do próprio app, na thread da interface, e fechar a janela só a esconde: o app segue conectado, e o pedido de aprovação e a revisão que para na pessoa viram aviso do sistema, cujo clique traz a janela de volta.
 
   Quem encerra é o "Sair" do menu do ícone, ou `--sair`, que pede o mesmo ao app aberto.
 

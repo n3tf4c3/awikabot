@@ -6,7 +6,8 @@
 # nova sem puxar a leitura para o fim, percorrer o quadro de tarefas (criar um ambiente e uma tarefa
 # pelos formulários, ver as tarefas mudarem de coluna, abrir uma tarefa pela conversa do bot e
 # aprovar o pedido dela pelo teclado, arquivar, ver as arquivadas e os templates, criar um template
-# que pede a revisão do juiz, aprovar a entrega de uma tarefa que parou em Revisão e ler a conta de
+# que pede a revisão do juiz, receber o aviso do sistema da tarefa que parou em Revisão, abri-la
+# pela lista "Precisa de você", aprovar a entrega dela e ler a conta de
 # uma tarefa, com o que o motor informou e com o que ele não informou), fechar e reabrir
 # com a sessão que estava no cofre do sistema, no tema claro, recolher e abrir a barra dos bots,
 # rever o quadro no tema claro, e desparear com o servidor fora do ar, que deixa um aviso na tela de
@@ -295,9 +296,13 @@ $novoTemplate = @(831, 82)       # na tela de templates
 $fecharTemplates = @(932, 82)
 $templatePeloJuiz = @(396, 401)  # no formulário de template: a segunda opção da lista "Revisão",
 $salvarTemplate = @(286, 500)    # e o "Salvar", abaixo da frase que explica a revisão
-$cartaoRevisao = @(736, 125)     # o título do primeiro cartão da coluna Revisão, a quarta de seis
 $aprovarEntrega = @(300, 238)    # na tarefa aberta que espera a pessoa, o primeiro botão, abaixo da conta e do comentário
 $cartaoFalhou = @(758, 125)      # o título do primeiro cartão da coluna Falhou, a quarta de cinco
+# A lista "Precisa de você": a entrada fica logo acima da seção "Ambientes", e as linhas, de 66
+# pontos com 8 entre elas, começam abaixo do cabeçalho e da frase que explica a lista.
+$precisaDeVoce = @(120, 452)
+$primeiraPendencia = @(576, 148)
+$entrePendencias = 74
 
 try {
     SubirServidor
@@ -542,17 +547,38 @@ try {
 
     # --- A revisão: o juiz reprova duas vezes, a tarefa espera a pessoa, e ela aprova a entrega ---
     # A marca na descrição é o que faz o juiz simulado reprovar. Aprovada, a tarefa sai da coluna
-    # Revisão, que some: os passos seguintes encontram o quadro com as colunas de antes.
+    # Revisão, que some: os passos seguintes encontram o quadro com as colunas de antes. A revisão
+    # para na pessoa com a janela minimizada: o sistema avisa, só com o nome do bot.
+    LimparAvisosDoSistema
+    [JanelaDoApp]::ShowWindowAsync($script:janela, 6) | Out-Null      # minimizar
+    Start-Sleep -Milliseconds 1200
     $t7 = Pedir 'POST' "/v1/ambientes/$($ambiente.id)/tarefas" @{ botId = $scout.id; templateId = $documentador[0].id; titulo = 'Escrever as notas da versao'; descricao = 'Liste o que mudou. !juiz reprovada' } $outro.token
     MoverTarefa $t7.id 'pronta' $outro.token
     EsperarDesfecho $t7.id 'revisao' 'revisao_sem_acordo' $outro.token
-    Start-Sleep -Milliseconds 1000
+    Start-Sleep -Milliseconds 2000
+    $avisos = @(AvisosDoSistema)
+    "avisos do sistema com a revisao parada na pessoa e a janela minimizada: $($avisos.Count)"
+    $avisos | ForEach-Object { "  aviso: $_" }
+    Exigir ($avisos.Count -eq 1 -and $avisos[0] -like 'Scout espera a sua revis*') 'um aviso do sistema, com o nome do bot, para a revisao que parou na pessoa'
+    Exigir (-not ($avisos | Select-String -SimpleMatch 'notas da versao') -and -not ($avisos | Select-String -SimpleMatch 'Liste')) 'o aviso da revisao sem o titulo nem a descricao da tarefa'
+    [JanelaDoApp]::ShowWindowAsync($script:janela, 9) | Out-Null      # restaurar
+    Start-Sleep -Milliseconds 1800
+    "avisos do sistema depois de voltar ao app: $(@(AvisosDoSistema).Count)"
     Capturar '53-quadro-com-a-coluna-revisao.png'
+    # A lista "Precisa de você", na ordem da rota do servidor, e o clique na linha da revisão, que
+    # abre a tarefa como o clique no cartão.
+    $pendencias = @((Pedir 'GET' '/v1/pendencias' $null $outro.token).pendencias)
+    "pendencias no servidor: $(($pendencias | ForEach-Object { $_.tipo }) -join ', ')"
+    $linhaDaRevisao = [array]::IndexOf(@($pendencias | ForEach-Object { $_.tarefaId }), $t7.id)
+    Exigir ($linhaDaRevisao -ge 0 -and $pendencias[$linhaDaRevisao].tipo -eq 'revisao') 'a revisao da tarefa na lista do servidor'
+    Clicar $precisaDeVoce[0] $precisaDeVoce[1]
+    Start-Sleep -Milliseconds 800
+    Capturar '53a-precisa-de-voce.png'
     # A conta que a tarefa aberta mostra: duas tentativas e duas revisões do juiz, quatro turnos do
     # motor simulado, que informa em cada um 0,015625 dólar, 12 tokens de entrada e 8 de saída.
     $gasto = (Pedir 'GET' "/v1/tarefas/$($t7.id)" $null $outro.token).gasto
     Exigir ($gasto.duracaoMs -gt 0 -and $gasto.custoUsd -eq 0.0625 -and $gasto.tokensEntrada -eq 48 -and $gasto.tokensSaida -eq 32) 'a conta da tarefa reprovada duas vezes, com os quatro turnos somados'
-    Clicar $cartaoRevisao[0] $cartaoRevisao[1]
+    Clicar $primeiraPendencia[0] ($primeiraPendencia[1] + $linhaDaRevisao * $entrePendencias)
     Start-Sleep -Milliseconds 1500
     Capturar '54-tarefa-em-revisao-esperando-a-pessoa.png'
     # A tarefa abre no fim da conversa: o histórico, com o comentário de cada revisão, fica no alto.
@@ -606,6 +632,12 @@ try {
     Clicar $abrirBarra[0] $abrirBarra[1]
     Start-Sleep -Milliseconds 800
     Capturar '14c-barra-aberta-de-novo.png'
+    # A lista "Precisa de você" no tema claro, com o pedido da última tarefa; Esc a fecha.
+    Clicar $precisaDeVoce[0] $precisaDeVoce[1]
+    Start-Sleep -Milliseconds 800
+    Capturar '14d-precisa-de-voce-no-tema-claro.png'
+    Tecla 0x1B
+    Start-Sleep -Milliseconds 500
 
     # --- O quadro no tema claro: as colunas, a tarefa com o pedido, os templates e o formulário
     Clicar $primeiroAmbiente[0] $primeiroAmbiente[1]
