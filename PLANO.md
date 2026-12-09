@@ -1970,6 +1970,24 @@ As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `192`
 
 Não feito nem visto: a revisão do juiz esperando vaga, que também ocupa uma (`reservarVaga`), e que não se alcança pela tela (ver `docs/limitacoes.md`); o atualizador do próprio app na máquina virtual; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
+### Release 0.1.13: preparação (2026-12-08)
+
+A 0.1.13 leva a quem já instalou dois consertos da janela, os dois achados no app 0.1.12 instalado, na máquina virtual de teste:
+
+- **PR 154**: a conversa colada no fim continua no fim quando a área dela encolhe, como no aviso "O bot ainda está respondendo.", que entra abaixo dela. Antes, o botão "Ir para o fim" aparecia por cima do último item, que no bot ocupado é a linha da tarefa com o "Abrir a tarefa".
+- **PR 165**: a recusa de um envio, como a do limite de turnos, fica só embaixo da conversa do bot recusado (`avisos_de_envio`). Antes, ela era um aviso da sessão e aparecia na conversa de qualquer bot aberto depois (ver "O limite de turnos com motor de verdade, no tema claro").
+
+Fora isso, do pacote da 0.1.12 para cá, o código do app não mudou; o servidor de teste do cliente ganhou o limite de turnos como opção, só para os testes.
+
+- **Versão 0.1.13** declarada, para o QA partir da 0.1.12 publicada.
+- **Gate de segurança não reemitido**: o de `93d93fb` leu o app até `427b0d2`, e desde então o código do app mudou só em estado e desenho da janela (a regra de quando ela está na frente, na 0.1.12, e agora a rolagem e o aviso da recusa), sem rede, disco, cofre, atualizador ou pacote. O servidor não vai no pacote.
+
+| Verificação | Resultado |
+|---|---|
+| Suíte e `pnpm verificar`, na árvore da versão | `pnpm lint`, `pnpm server:build` e `pnpm typecheck` limpos; `pnpm test` com 212 (core), 1166 (celular) e 933 (servidor) testes, todos passaram, inclusive o que roda `deploy/testes/testar.sh`. `pnpm verificar` com 49 de 49, com o motor simulado. O workspace do Cargo não rodou nesta árvore: só a versão mudou nele, e o lockfile foi conferido com `cargo metadata --locked`; fica com a CI e com as conferências do candidato. |
+
+Segue o roteiro: o merge do PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular. Depois de publicar, os dois consertos são vistos na máquina virtual, que se atualiza pelo próprio app.
+
 ### Release 0.1.12: preparação (2026-12-07)
 
 A 0.1.12 leva a quem já instalou o conserto do PR 141: com a janela minimizada e o botão destacado pelo aviso de um pedido, um clique no botão da barra de tarefas volta a trazer a janela. O app passou a recolher os avisos do sistema só com a janela ativa e à mostra; antes ele os recolhia entre a ativação e a restauração, e o Windows perdia a restauração. Fora isso, do pacote da 0.1.11 para cá, o código do app só mudou em testes da janela, que deixaram de depender de quanto a resposta dura.
