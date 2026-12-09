@@ -66,6 +66,7 @@ impl Janela {
         let credencial = sessao.credencial.clone();
         // O formulário toma o lugar da tela "Motores", se ela estava aberta.
         sessao.motores = None;
+        sessao.pendencias = None;
         sessao.formulario = Some(Formulario {
             bot,
             nome,

@@ -244,6 +244,8 @@ impl Janela {
                     ),
             )
             .child(div().id("lista-de-bots").flex_1().min_h_0().overflow_y_scroll().py_1().children(bots))
+            // Entre os bots e os ambientes: a lista de bots cede o espaço, e o que está embaixo não sai do lugar.
+            .child(self.desenhar_entrada_de_pendencias(sessao, false, cx))
             // Ancorada embaixo: o topo da lateral e o rodapé ficam onde as provas visuais clicam.
             .child(self.desenhar_ambientes(sessao, cx))
             .child(
@@ -362,6 +364,7 @@ impl Janela {
                     .gap_1()
                     .children(bots),
             )
+            .child(div().w_full().py_1().flex().justify_center().child(self.desenhar_entrada_de_pendencias(sessao, true, cx)))
             .child(
                 div()
                     .w_full()

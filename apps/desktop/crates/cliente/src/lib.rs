@@ -24,6 +24,7 @@ pub mod lista_de_bots;
 pub mod lista_viva;
 pub mod motores;
 pub(crate) mod opcional_nulo;
+pub mod pendencias;
 pub mod preferencias;
 pub mod quadro;
 pub mod rascunho;

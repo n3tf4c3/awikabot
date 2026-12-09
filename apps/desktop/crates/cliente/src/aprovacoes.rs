@@ -97,6 +97,14 @@ impl Aprovacoes {
         do_bot
     }
 
+    /// Os pedidos pendentes de todos os bots, da conversa e das tarefas, do mais antigo para o mais
+    /// novo: é a ordem da lista do que espera a pessoa.
+    pub fn pendentes(&self) -> Vec<&Aprovacao> {
+        let mut pendentes: Vec<&Aprovacao> = self.por_id.values().filter(|aprovacao| pendente(aprovacao)).collect();
+        pendentes.sort_by(|a, b| por_criacao(a, b));
+        pendentes
+    }
+
     pub fn tem_pendente(&self, bot_id: &str) -> bool {
         self.por_id.values().any(|aprovacao| aprovacao.bot_id == bot_id && pendente(aprovacao))
     }
