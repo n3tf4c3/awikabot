@@ -1988,6 +1988,25 @@ Fora isso, do pacote da 0.1.12 para cá, o código do app não mudou; o servidor
 
 Segue o roteiro: o merge do PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular. Depois de publicar, os dois consertos são vistos na máquina virtual, que se atualiza pelo próprio app.
 
+### Release 0.1.13: resultado (2026-12-09)
+
+Em 09/12 saiu a versão 0.1.13, de `5200d61` (merge do PR 169). O roteiro de release rodou inteiro pela décima quarta vez.
+
+| Verificação | Resultado |
+|---|---|
+| Conferências do candidato, em `93f5adf` (merge do PR 168) | Reprovadas no `cargo deny`, depois dos testes do workspace Cargo: o `serde` 1.0.229, com o `serde_core` e o `serde_derive` da mesma versão, foi retirado do crates.io. |
+| PR 169 | Só o lockfile: os três para a 1.0.230. Antes do PR, as conferências do candidato rodaram inteiras em ensaio, com a troca ainda sem commit, e passaram; os três jobs da CI aprovados. |
+| Conferências do candidato, em `5200d61` | Aprovadas, sem mudança pendente, na primeira rodada. Rodadas pelo PowerShell, sem `sh` no PATH: o teste que roda `deploy/testes/testar.sh` se pula; ele passou na suíte da árvore da versão, e o PR 169 só mudou o lockfile do desktop. |
+| Pacote assinado | Na primeira tentativa, executável e instalador, com o mesmo certificado da 0.1.12 e o Inno Setup 6.7.3. A sessão do certificado foi aberta pelo titular durante as conferências e não caiu. |
+| Conferência dos artefatos | Aprovada. |
+| Sandbox, pacote assinado, partindo da 0.1.12 publicada, sem rede | 43 de 43 passos, com o Smart App Control ligado, de primeira. O pacote da 0.1.12 não estava mais neste computador: o instalador, o manifesto e o `SHA256SUMS` foram baixados do release dela e conferidos antes. |
+| Sandbox, pacote assinado, partindo da 0.1.12 publicada, com rede e marca de download | 43 de 43 passos, com o Smart App Control ligado, de primeira. As capturas das duas rodadas foram olhadas: o rascunho de volta no campo e a tela de pareamento depois de desparear. |
+| Rascunho no GitHub | Ensaiado antes, sem enviar nada. Criado com os três arquivos, baixado de volta e comparado com os conferidos. O ensaio da aprovação passou. |
+| Publicação | Feita pelo titular em 09/12. A primeira tentativa não publicou: o rascunho seguiu rascunho e o `publicado.json` não saiu, e a segunda, da pasta das evidências, publicou. Lido no GitHub depois: o release é público e o mais recente, a etiqueta `desktop-v0.1.13` aponta para `5200d61`, e o `publicado.json` foi gravado. |
+| Atualização vista num app instalado, com `-Clicar` | 6 de 6 passos, da 0.1.12 para a 0.1.13, em cerca de 22 segundos do aviso ao app reaberto. Saíram e foram olhadas duas das três capturas, o aviso e o pacote conferido. A terceira, do app reaberto, não saiu: 1,5 segundo depois da reabertura o roteiro de dentro não achou a janela, e nesse caso ele não grava nem anota nada (`Fotografar` e `Guardar`, em `ver-atualizacao-dentro.ps1`). O veredito vem do disco e do registro. |
+
+Não coberto, desta versão: os dois consertos num app instalado. O da conversa no fim (PR 154) e o da recusa por bot (PR 165) só têm os testes da janela; o QA no Sandbox não passa por conversa com bot ocupado nem pelo limite de turnos.
+
 ### Release 0.1.12: preparação (2026-12-07)
 
 A 0.1.12 leva a quem já instalou o conserto do PR 141: com a janela minimizada e o botão destacado pelo aviso de um pedido, um clique no botão da barra de tarefas volta a trazer a janela. O app passou a recolher os avisos do sistema só com a janela ativa e à mostra; antes ele os recolhia entre a ativação e a restauração, e o Windows perdia a restauração. Fora isso, do pacote da 0.1.11 para cá, o código do app só mudou em testes da janela, que deixaram de depender de quanto a resposta dura.
