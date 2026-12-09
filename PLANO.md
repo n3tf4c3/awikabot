@@ -101,7 +101,7 @@ Um bot executa comandos, então o servidor equivale a um terminal remoto no Pi.
    Verificar: um pedido feito a uma equipe, no aparelho, com dois motores diferentes, cada ação aprovada pela pessoa e a entrega conferida por um decisor.
 8. Esteira de tarefas, pedida em 02/12: ambientes com mais de um bot, templates, tarefas que andam por colunas e o acesso (assinatura ou chave de API) escolhido em cada bot. Ver "Etapa 8: plano da esteira de tarefas". Em 02/12 foram feitos os passos 1 e 2, no servidor, por teste: ver "Etapa 8, passo 1: resultado do acesso por bot e dos templates" e "Etapa 8, passo 2: resultado do ambiente e das tarefas no servidor". O passo 3 está feito no desktop, com o quadro (ver "Etapa 8, passo 3: resultado do quadro no desktop"); o celular ainda não tem quadro, e nenhum turno de tarefa rodou com motor real.
    Verificar: num ambiente com dois bots, uma tarefa criada no quadro, rodada por um bot, revisada e concluída, com cada ação aprovada pela pessoa.
-9. "Precisa de você" e rotinas agendadas, pedidas em 09/12, depois da leitura do Orca: uma lista só com tudo o que espera a pessoa, em todos os bots e ambientes, com aviso também para a tarefa que para na Revisão; e rotinas que criam uma tarefa na esteira em horário marcado. Em 09/12 foi feito o passo 1, no servidor, por teste: a lista e o aviso push da Revisão, que nenhum app mostra ainda. Ver "Etapa 9: plano do 'Precisa de você' e das rotinas agendadas" e "Etapa 9, passo 1: resultado das pendências no servidor".
+9. "Precisa de você" e rotinas agendadas, pedidas em 09/12, depois da leitura do Orca: uma lista só com tudo o que espera a pessoa, em todos os bots e ambientes, com aviso também para a tarefa que para na Revisão; e rotinas que criam uma tarefa na esteira em horário marcado. Em 09/12 foi feito o passo 1, no servidor, por teste: a lista e o aviso push da Revisão, que nenhum app mostra ainda. Em 09/12 foi feito também o passo 2, no desktop: a lista "Precisa de você", calculada no app, e o aviso do sistema da Revisão, vistos pela prova visual do Windows; a do macOS só roda na CI. Ver "Etapa 9: plano do 'Precisa de você' e das rotinas agendadas", "Etapa 9, passo 1: resultado das pendências no servidor", "Etapa 9, passo 2: estratégia do 'Precisa de você' no desktop" e "Etapa 9, passo 2: resultado do 'Precisa de você' no desktop".
    Verificar: com os apps fechados, uma rotina dispara no horário, a tarefa roda, para na Revisão, o aviso chega e a pessoa a encontra na lista e decide.
 
 ## Etapa 0: resultado (2026-11-23)
@@ -3250,6 +3250,147 @@ Decisões tomadas neste passo, que o titular pode rever:
 5. **A lista não tem página**, só o teto e o `temMais`. A consulta das tarefas percorre a tabela `tarefas` inteira, as arquivadas inclusive, sem índice próprio. O servidor guarda até 200 ambientes, com até 200 tarefas vivas em cada um, e as arquivadas não têm teto; um índice parcial pede migração, e fica para quando a tabela pesar.
 
 O que ficou registrado como limitação está em `docs/limitacoes.md`, e a regra da área, em `docs/servidor.md` e `docs/aviso-push.md`.
+
+## Etapa 9, passo 2: estratégia do "Precisa de você" no desktop (2026-12-09)
+
+Escrita antes do trabalho; o que foi feito está em "Etapa 9, passo 2: resultado", logo abaixo. Foi escrita depois da leitura de `docs/desktop.md`, `docs/desktop-quadro.md`, `docs/desktop-bandeja.md`, da janela (`janela.rs`, `janela/quadro.rs`, `janela/quadro/tarefa.rs`, `janela/desenho.rs`, `janela/motores.rs`), do estado no cliente (`quadro.rs`, `aprovacoes.rs`, `api.rs`) e das duas provas visuais. Quem executa lê esses docs antes, como o `AGENTS.md` pede. O branch `etapa-9-passo-2-pendencias-desktop` existe, sai de `cfc8c85` e só tem este texto; o PR 172, do passo 1, entrou na `main` em 09/12.
+
+### O que o passo entrega
+
+1. Na lateral, a entrada "Precisa de você", com a contagem do que espera a pessoa.
+2. A lista, no lugar da conversa ou do quadro: uma linha por pendência.
+3. O clique na linha, que leva à conversa do bot, à tarefa ou ao quadro. A lista não decide nada.
+4. O aviso do sistema para a tarefa que passa a esperar a pessoa em Revisão.
+
+### Decisão central: a lista é calculada no app, não buscada
+
+O desktop já guarda tudo o que a lista junta: todos os pedidos pendentes (`Aprovacoes`), todas as tarefas não arquivadas de todos os ambientes e o estado da esteira (`Quadro`). A lista é uma função desses dois, calculada a cada desenho, sem estado próprio.
+
+| Motivo | Base |
+|---|---|
+| Não diverge do que o quadro e a conversa mostram. | É a premissa do plano para o servidor ("a lista é uma leitura, não uma tabela"), aplicada ao app. Uma cópia buscada pediria regras de corrida novas, como as R1 a R6 do quadro. |
+| Funciona com o servidor publicado. | O servidor do Pi é anterior ao passo 1 e não tem `GET /v1/pendencias`. Uma lista buscada ficaria vazia nele, ou pediria um ramo de "servidor anterior". |
+| Não custa pedido nenhum. | Os eventos que já chegam mantêm `Aprovacoes` e `Quadro`; a lista os acompanha de graça. |
+
+A rota do passo 1 continua sendo a fonte do celular, que não guarda tarefas. No desktop, ela entra no cliente (`Api::listar_pendencias`) e é usada pelo teste de contrato, que compara a lista calculada com a do servidor de verdade: é a guarda da regra repetida. O app em si não a chama. Isto muda o que o plano da etapa dizia ("o app busca a lista de novo" no `ressincronizar`): com a lista calculada, o `ressincronizar` já refaz as duas fontes dela. O titular pode rever; a alternativa é buscar a rota e manter a cópia pelos eventos.
+
+Consequência aceita: a lista não mostra há quanto tempo cada item espera. O `desde` exato da tarefa (a última passagem) e o da esteira parada (a partida) só o servidor sabe. A ordem é a do servidor, por tipo (pedidos, esteira parada, Revisão, Falhou) e, em cada tipo, do mais antigo em diante, com `criada_em` no pedido e `atualizada_em` na tarefa; o id desempata. A tarefa em Falhou que for editada muda de posição, porque a edição mexe em `atualizada_em`. Entra em `docs/limitacoes.md`.
+
+### Cliente, sem GPUI: `crates/cliente/src/pendencias.rs`
+
+Módulo novo, registrado em `lib.rs`. Tudo o que não é desenho fica aqui, com teste.
+
+- **A regra**: `pendencia_da_tarefa(&Tarefa)`, que devolve Revisão, Falhou ou nada. A parte da Revisão chama `espera_na_revisao`, de `quadro.rs`, que continua a fonte única de quem a tarefa espera. Teste contra `packages/core/casos/pendencia-da-tarefa.json` (campos `caso`, `coluna`, `desfecho`, `arquivada`, `pendencia`), lida com `include_str!` como em `formulario_tarefa.rs`. É a pendência que o passo 1 deixou.
+- **O tipo**: um enum dos quatro tipos, com a conversão do texto do contrato que devolve `None` para o tipo desconhecido. Serve ao teste de contrato; o app antigo ignora o tipo novo, e este também.
+- **A lista**: uma função que recebe `&Aprovacoes`, `&Quadro` e os bots e devolve as linhas em ordem. Cada linha tem o tipo, os textos prontos e o destino. `Aprovacoes` não tem leitura de todos os pendentes: entra um método novo para isso.
+- **O destino**, um enum: a conversa de um bot; uma tarefa (com o bot dela e, se veio de um pedido, o id do pedido); o quadro de um ambiente. Para a esteira parada, o ambiente é o da primeira tarefa em Pronta, que é o que está preso; sem nenhuma, o primeiro ambiente; sem ambiente, a linha não leva a lugar nenhum.
+- **Os textos**: o nome do bot (ou "bot desconhecido", como no cartão), o título da tarefa e o nome do ambiente, que o app já guarda e já mostra no quadro. Do pedido, nunca o resumo nem a ferramenta: a ação inteira é do cartão, e a lista não é onde se decide.
+- **A passagem para a Revisão que espera a pessoa**: uma função que aplica o evento ao `Quadro` e diz, além do `EfeitoNoQuadro`, se uma tarefa passou a esperar a pessoa em Revisão ou deixou de esperar. Compara antes e depois do evento; o `tarefa_salva` que a R1 descarta não diz nada, e a tarefa que já esperava e foi salva de novo não avisa outra vez. É o que o aviso do sistema usa.
+
+### Janela
+
+Arquivo novo `crates/app/src/janela/pendencias.rs`, no molde de `motores.rs`. A tela é uma camada da sessão, como a "Motores": um campo em `SessaoAberta` que diz se está aberta, com a rolagem dela.
+
+- **Onde entra, uma a uma**:
+  - o `match` da área central, em `render`;
+  - `com_algo_por_cima`: com a lista aberta, nenhum cartão tem botão;
+  - `cancelar`: o Esc a fecha;
+  - `campos_em_ordem`: ela não tem campo, e o teclado fica na janela (`foco_pendente`), voltando por `foco_do_lugar` ao fechar;
+  - a condição de foco em `voltar_a_conversa`;
+  - `ao_responder_aviso`: o clique num aviso a fecha.
+- **Quem a fecha**: tudo o que troca de lugar. `escolher_na_lista`, `abrir_quadro`, `abrir_motores`, `abrir_formulario` e o formulário de ambiente. E ela, ao abrir, fecha o formulário de bot, a "Motores" e o formulário do quadro, como `abrir_quadro` faz.
+- **O clique na linha e o clique no aviso seguem o mesmo caminho**: uma função só, que recebe o destino, fecha a "Motores", o formulário do quadro, a tela de templates e a lista, e chama `ir_a_tarefa`, `ir_a_conversa_do_bot` ou `abrir_quadro`. `ao_responder_aviso` passa a chamá-la. `ir_a_tarefa` já busca a tarefa que o app não conhece e cai na conversa do bot se ela não vier.
+- **A entrada na lateral**: entre a `lista-de-bots` e a seção "Ambientes". A lista de bots cresce de cima e a seção é ancorada embaixo, então nada do que as provas visuais clicam por coordenada sai do lugar. Mostra o texto, a contagem na cor de aviso quando há o que esperar, e o destaque de selecionado com a lista aberta. Na barra recolhida (`desenhar_trilho`), a mesma entrada com o mesmo nome de teste, só o número, com o nome na dica.
+- **A lista**: cabeçalho com o nome e "Fechar"; uma linha clicável por pendência, com o título e o detalhe; "Nada espera por você." quando vazia; e uma frase de aviso quando `carga_do_quadro` ou `carga_de_aprovacoes` é `Falhou`, porque aí a lista pode estar incompleta.
+- **Nomes de teste** (`debug_selector`): `precisa-de-voce`, `pendencia-<índice>`, `fechar-pendencias`, `pendencias-vazia`, `pendencias-incompleta`.
+- **Cor só de `tema.rs`**. Nenhuma cor literal fora dele.
+
+### Aviso do sistema da Revisão
+
+- **Etiqueta própria**: `revisao:<id da tarefa>`, ao lado de `aprovacao:<id do pedido>`. `avisados` passa a guardar a etiqueta inteira, e os quatro lugares que hoje montam a etiqueta a partir do id do pedido (`ir_ao_pareamento`, `recolher_aviso`, `ao_mudar_de_plano`, `ao_responder_aviso`) passam a usar a guardada.
+- **O texto é o do push**: "<bot> espera a sua revisão" e "Abra o awikabot para ver a entrega e decidir." Sem título da tarefa, entrega, nota do juiz nem nome do ambiente.
+- **Quando sai**: só pelo fluxo, na passagem que o cliente apontar, e só com a janela fora da frente, como o do pedido, com o mesmo `request_attention`. A foto do quadro não avisa: é a regra do servidor ("a partida não avisa") e a do pedido, que só avisa pelo evento.
+- **Quando é recolhido**: a tarefa deixa de esperar a pessoa, por evento, por resposta de um pedido do app ou por uma foto em que ela não espera mais; e a pessoa volta à janela, como hoje.
+- **O clique**: traz a janela e leva à tarefa aberta, pelo caminho comum. A tarefa que o quadro não tem mais só traz a janela.
+
+### Testes
+
+- **Cliente, de unidade** (`pendencias.rs`): a tabela de casos; a ordem e os textos da lista com os quatro tipos misturados; pedido de conversa e pedido de tarefa; bot desconhecido; o destino da esteira parada nos três casos; a passagem para a Revisão (avisa uma vez; não avisa na edição da que já esperava; não avisa no evento descartado; aponta a saída).
+- **Contrato** (`crates/cliente/tests/contrato.rs`): um caso contra o servidor de verdade, com o motor simulado, em que um pedido pendente, uma tarefa que o juiz reprova duas vezes e uma tarefa em Falhou entram na lista calculada e na de `Api::listar_pendencias` com os mesmos tipos e ids, e saem das duas quando resolvidos. Os apoios existem (`template_com_revisao`, `receber_ate_a_revisao_com`). A esteira parada pede o servidor reiniciado: se o apoio de teste não reinicia, fica só no teste de unidade, e é dito como não coberto.
+- **Janela** (`janela/testes.rs` e `janela/quadro/testes.rs`), com os servidores de mentira que já existem (`servidor_com_pedidos`, `foto_de_mentira` com a esteira parada, `em_revisao_de_mentira`, `tarefa_de_mentira`, `pedido_de_tarefa_de_mentira`, `chegar_do_fluxo`):
+  - o clique em cada um dos quatro tipos de linha chega ao lugar certo, e o do pedido de tarefa deixa o cartão dele na tela;
+  - a contagem da lateral sobe e desce com os eventos, na barra aberta e na recolhida;
+  - o Esc e o "Fechar" fecham; com a lista aberta, `pedidos_com_botoes` é vazio; o clique num bot ou num ambiente a fecha;
+  - o aviso da Revisão: não sai com a janela na frente; sai com ela fora, com o texto inteiro conferido e sem o título; não sai na foto; é recolhido quando outro aparelho resolve; o clique abre a tarefa, também com a lista, a "Motores" ou a tela de templates por cima.
+  - Pelo menos um caso de ponta a ponta contra o servidor de verdade: a tarefa reprovada duas vezes entra na lista, o clique a abre, "Aprovar entrega" a tira da lista.
+
+### Provas visuais
+
+As duas clicam por coordenada, na janela de 980 por 680. A entrada nova não desloca nenhuma coordenada de hoje; conferir isso rodando a prova inteira, não só os passos novos.
+
+- **Windows** (`scripts/desktop-prova-visual.ps1`), neste computador: depois da captura 53, em que há uma tarefa esperando a pessoa, capturas novas da lateral com a contagem, da lista aberta e do clique na linha, que chega à tela da captura 54. E o aviso do sistema da Revisão com a janela minimizada, conferido por `AvisosDoSistema` e `Exigir`, como o passo 11b faz com o pedido. Repetir a lista no tema claro, junto das capturas 48 a 52.
+- **macOS** (`scripts/macos/prova-visual.sh`): os passos da Revisão (53 a 57) não existem lá. Entram a entrada da lateral e a lista com um pedido pendente, com as coordenadas medidas no Windows e as do pé contadas de baixo, como `desparear`. Só roda na CI, depois do push: até lá, é dita como não conferida.
+
+### Docs
+
+- `docs/desktop-quadro.md`: sai "Sem aviso do sistema para a revisão que espera a pessoa"; entram a lista, o caminho comum do clique e as regras do aviso da Revisão.
+- `docs/desktop.md`: a tela nova e o aviso do sistema com dois casos.
+- `docs/desktop-bandeja.md`, se o texto falar só de pedidos.
+- `docs/fluxos.md`: o F9 ganha o desktop, com os testes.
+- `docs/limitacoes.md`: fecha a linha 20 (sem aviso do sistema para a Revisão) e acerta a 21 (a lista só no servidor) e a 94 (o que a prova visual não clica); abre a ordem por `atualizada_em`, a lista sem o tempo de espera, o aviso que só sai com o app aberto e o macOS visto só na CI.
+- `AGENTS.md`: a linha "Quadro de tarefas no desktop" ganha a tela nova, em até três linhas.
+- `PLANO.md`: a seção do resultado do passo e o estado no item 9.
+
+### Ordem do trabalho
+
+1. O cliente: `pendencias.rs` com os testes de unidade, e `Api::listar_pendencias` com o caso de contrato. Fecha com `cargo test -p awikabot-cliente`, depois de `pnpm server:build`.
+2. A janela: a camada, a lateral, a lista, o caminho comum do clique, com os testes da janela.
+3. O aviso do sistema da Revisão, com os testes dele.
+4. As provas visuais: a do Windows rodada inteira aqui; a do macOS escrita.
+5. Os docs e o resultado no `PLANO.md`.
+6. A verificação inteira sobre a árvore final: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `pnpm lint`, `pnpm typecheck`, `pnpm test` e `pnpm verificar`. Depois, a nota de retomada no ai-memory e a linha na ficha do XBrainia.
+
+Commit, só com pedido do titular, com o trailer `Verificado-por:`. Push e PR, só com autorização explícita. A prova do macOS e os três jobs da CI só rodam depois do push.
+
+### Pronto quando
+
+- A suíte do desktop e a de JS passam sobre a árvore final, e o `pnpm verificar` também.
+- Há teste que clica em cada tipo de linha, e teste do aviso da Revisão nos cinco casos acima.
+- A prova visual do Windows roda inteira, com as capturas novas, e as antigas não mudaram de lugar.
+- A linha 20 de `docs/limitacoes.md` saiu, e o que não foi visto está escrito lá.
+
+### Fica fora
+
+- O celular, que é o passo 3.
+- Decidir pela lista: aprovar, negar, "Aprovar entrega" e "Retomar" continuam onde estão.
+- O tempo de espera na linha, e qualquer mudança no servidor ou no contrato.
+- O aviso do sistema para Falhou e para a esteira parada: o passo 1 deu aviso só à Revisão.
+
+### Cuidados
+
+- `contrato.rs` é gerado e já tem `Pendencia` e `ListaPendencias`: não se edita.
+- Teste de contrato que falhar com "falta o pacote do servidor" se conserta com `cargo clean -p awikabot-cliente -p awikabot-desktop`.
+- Nenhum código do Orca nem do termIAX entra: do Orca veio só a ideia.
+- O instalador não entra neste passo; se entrar, só pelo Sandbox.
+
+## Etapa 9, passo 2: resultado do "Precisa de você" no desktop (2026-12-09)
+
+Feito como a estratégia acima, sem mudança no servidor nem no contrato. A lista é calculada no app; a rota só é chamada pelo teste de contrato.
+
+- **Cliente** (`crates/cliente/src/pendencias.rs`): a regra da tarefa, com a tabela de casos do core; o tipo; a lista, com os textos e o destino de cada linha; e `aplicar_evento_vendo_a_revisao`, que aplica o evento ao quadro e aponta a tarefa que passou a esperar a pessoa em Revisão. Entraram também `Aprovacoes::pendentes`, `Quadro::tarefas` e `Api::listar_pendencias`.
+- **Janela** (`janela/pendencias.rs`): a entrada "Precisa de você" na lateral, entre os bots e os ambientes, com a contagem, e na barra recolhida, só o número; a lista no lugar da conversa ou do quadro, como camada da sessão; e `ir_ao_destino`, o caminho comum do clique na linha e do clique no aviso do sistema, que `ao_responder_aviso` passou a usar.
+- **Aviso do sistema da Revisão**: etiqueta `revisao:<id>`, só pelo fluxo e com a janela fora da frente, com o texto do push. `avisados` guarda a etiqueta inteira. É recolhido quando a tarefa deixa de esperar a pessoa, por evento, resposta ou foto, e quando a pessoa volta à janela.
+
+| Verificação | Resultado |
+|---|---|
+| Testes do cliente | 332 testes de unidade no cliente, 10 deles da lista: a tabela de casos, a ordem dos quatro tipos, os textos sem o resumo do pedido, os três destinos da esteira parada e a passagem que avisa uma vez. |
+| Contrato contra o servidor de verdade | A lista calculada é a mesma da rota, com um pedido de conversa, um de tarefa, a revisão que parou na pessoa e a tarefa em Falhou, entrando e saindo quando resolvidos. |
+| Testes da janela | 240 testes da janela, 7 deles da lista (`janela/quadro/testes/pendencias.rs`): o clique em cada tipo de linha, o Esc, o "Fechar" e a lateral, a contagem com os eventos, a lista incompleta, os cinco casos do aviso da revisão e, contra o servidor de verdade, a tarefa reprovada duas vezes que entra na lista, abre pelo clique e sai com "Aprovar entrega". Duas quebras de propósito, aplicadas juntas (o aviso com a janela na frente e a lista fora de `com_algo_por_cima`), foram acusadas por três deles. |
+| Prova visual no Windows | Rodou inteira, com as coordenadas antigas no lugar. O aviso da revisão com a janela minimizada, um só, com "Scout espera a sua revisão" e sem o título nem a descrição da tarefa, recolhido na volta ao app; a lista (`53a`), o clique na linha da revisão, achada pela posição na rota do servidor (`54`), e a lista no tema claro (`14d`). |
+| Prova visual no macOS | Escrita (`47a` e `47b`), com as coordenadas medidas no Windows; só roda na CI, e não foi vista. |
+| Suíte inteira | rustfmt, clippy sem aviso e `cargo test --workspace` passam; lint, typecheck e os testes de JS (core 234, celular 1.167, servidor 968) também; `pnpm verificar`, 55 de 55, com o motor simulado. |
+
+Não coberto: a lista no celular, que é o passo 3; a esteira parada no teste de contrato, porque o apoio de teste não reinicia o servidor; a lista e o aviso com motor de verdade; o clique no aviso da revisão fora dos testes da janela. O resto está em `docs/limitacoes.md`.
 
 ## Riscos
 

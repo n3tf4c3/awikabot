@@ -244,6 +244,11 @@ impl Quadro {
         self.tarefas.obter(tarefa_id)
     }
 
+    /// As tarefas de todos os ambientes, sem as arquivadas, sem ordem que valha para a tela.
+    pub fn tarefas(&self) -> &[Tarefa] {
+        self.tarefas.itens()
+    }
+
     pub fn templates(&self) -> &[Template] {
         self.templates.itens()
     }
@@ -566,7 +571,7 @@ impl Quadro {
 }
 
 /// O que o cartão diz no lugar do nome de um bot que não está na lista de bots do app.
-const BOT_DESCONHECIDO: &str = "bot desconhecido";
+pub const BOT_DESCONHECIDO: &str = "bot desconhecido";
 
 /// O estado que o cartão de uma tarefa mostra na última linha.
 #[derive(Debug, Clone, PartialEq, Eq)]

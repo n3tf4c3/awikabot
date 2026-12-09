@@ -41,6 +41,11 @@ descer=(884 -86)           # no canto de baixo da conversa, acima do campo
 parar=(938 -27)            # à direita do campo, no lugar do "Enviar"
 desparear=(119 -27)        # no pé da lateral
 tentar_desparear=(356 274) # abaixo do aviso do despareamento sem servidor
+# A lista "Precisa de você", medida no Windows em 09/12: a entrada fica presa acima da seção
+# "Ambientes", contada do pé; as linhas, de 66 pontos com 8 entre elas, começam abaixo do cabeçalho.
+precisa_de_voce=(120 -228)
+primeira_pendencia=(576 148)
+entre_pendencias=74
 # O quadro de tarefas, com as mesmas coordenadas da prova do Windows. Com um ambiente só, ele é a
 # única linha da seção "Ambientes", entre a lista de bots e o rodapé da lateral.
 quarto_bot=(120 166)
@@ -449,6 +454,21 @@ if [ -n "$pid_do_app" ]; then
   mover_tarefa "$t6" pronta
   esperar_coluna "$t6" rodando
   esperar_pedidos_da_tarefa "$t6" 1
+
+  anota "--- a lista \"Precisa de voce\" e o clique na linha do pedido da tarefa"
+  pendencias="$(consultar /v1/pendencias)"
+  anota "pendencias no servidor: $(jq -r '[.pendencias[].tipo] | join(", ")' <<<"$pendencias")"
+  linha_do_pedido="$(jq -r --arg t "$t6" '[.pendencias[] | .tarefaId] | index($t) // -1' <<<"$pendencias")"
+  confere "o pedido da ultima tarefa na lista do servidor" aprovacao "$(jq -r --arg t "$t6" '[.pendencias[] | select(.tarefaId == $t) | .tipo][0]' <<<"$pendencias")"
+  clicar "${precisa_de_voce[@]}"
+  sleep 1
+  capturar 47a-precisa-de-voce.png
+  clicar "${primeira_pendencia[0]}" "$((primeira_pendencia[1] + linha_do_pedido * entre_pendencias))"
+  sleep 1.5
+  capturar 47b-pedido-aberto-pela-lista.png
+  confere "pedidos da tarefa depois do clique na lista, que so leva" 1 "$(pedidos_da_tarefa "$t6")"
+  teclas "<esc>"
+  sleep 0.5
 
   anota "--- o rascunho, na conversa do primeiro bot, que o app abre ao abrir"
   clicar "${primeiro_bot[@]}"

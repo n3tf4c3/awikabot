@@ -22,6 +22,7 @@ use awikabot_cliente::despareamento::Despareamento;
 use awikabot_cliente::fluxo::{Conexao, FimDoFluxo, Sinal, seguir};
 use awikabot_cliente::guarda_de_rascunhos::{Dona, GuardaDeRascunhos};
 use awikabot_cliente::lista_de_bots::ListaDeBots;
+use awikabot_cliente::pendencias::{Destino, aplicar_evento_vendo_a_revisao, espera_a_pessoa_na_revisao};
 use awikabot_cliente::quadro::{EfeitoNoQuadro, Quadro};
 use awikabot_cliente::rascunho::{Envio, Rascunhos};
 use awikabot_cliente::recarga::{Carga, Recarga};
@@ -42,6 +43,7 @@ mod desenho;
 mod formulario_bot;
 mod motores;
 mod pareamento;
+mod pendencias;
 mod quadro;
 #[cfg(test)]
 mod testes;
@@ -51,6 +53,7 @@ use desenho::{campo_do_formulario, cor_de, dica, rotulo_do_campo};
 use formulario_bot::Formulario;
 use motores::TelaDeMotores;
 use pareamento::Pareamento;
+use pendencias::TelaDePendencias;
 use quadro::{FormularioDoQuadro, Lugar, TelaDeTemplates};
 
 actions!(janela, [ProximoCampo, CampoAnterior, Cancelar, AcionarBotao, FecharAJanela, AlternarBarra]);
@@ -71,6 +74,9 @@ pub const IDENTIDADE: &str = if cfg!(debug_assertions) { "awikabot.desktop.desen
 pub const NOME_DO_APP: &str = "awikabot";
 /// Começo da etiqueta do aviso do sistema de um pedido de aprovação; o resto é o id do pedido.
 const ETIQUETA_DE_APROVACAO: &str = "aprovacao:";
+/// Começo da etiqueta do aviso do sistema de uma tarefa que espera a revisão da pessoa; o resto é o
+/// id da tarefa.
+const ETIQUETA_DE_REVISAO: &str = "revisao:";
 
 /// Liga as teclas da janela. Chamado uma vez, na partida do app.
 pub fn registrar_teclas(cx: &mut App) {
@@ -142,8 +148,17 @@ pub fn ligar_bandeja(janela: WindowHandle<Janela>, mut eventos: mpsc::UnboundedR
     .detach();
 }
 
-fn etiqueta_do_aviso(aprovacao_id: &str) -> String {
+fn etiqueta_do_pedido(aprovacao_id: &str) -> String {
     format!("{ETIQUETA_DE_APROVACAO}{aprovacao_id}")
+}
+
+fn etiqueta_da_revisao(tarefa_id: &str) -> String {
+    format!("{ETIQUETA_DE_REVISAO}{tarefa_id}")
+}
+
+/// O nome do bot no título de um aviso do sistema.
+fn nome_no_aviso<'a>(sessao: &'a SessaoAberta, bot_id: &str) -> &'a str {
+    sessao.bots.iter().find(|bot| bot.id == bot_id).map_or("Um bot", |bot| bot.nome.as_str())
 }
 
 /// A janela está na frente quando é a ativa e está à mostra, não só ativa. No Windows, o clique
@@ -259,6 +274,9 @@ struct SessaoAberta {
     formulario: Option<Formulario>,
     /// A tela "Motores", quando aberta. Nunca junto com o formulário.
     motores: Option<TelaDeMotores>,
+    /// A lista "Precisa de você", quando aberta. Nunca junto com o formulário de bot, a tela
+    /// "Motores" ou o formulário do quadro: abrir um deles a fecha, e ela os fecha ao abrir.
+    pendencias: Option<TelaDePendencias>,
     /// Quantas vezes a tela "Motores" foi aberta nesta sessão.
     aberturas_dos_motores: u64,
     /// O catálogo de motores, buscado ao abrir o formulário. `None` enquanto não chega, ou quando o
@@ -305,7 +323,8 @@ pub struct Janela {
     presenca: Presenca,
     /// O app tem o ícone na bandeja (no macOS, na barra de menus): fechar a janela só a esconde.
     com_bandeja: bool,
-    /// Pedidos de aprovação com aviso do sistema ainda à mostra.
+    /// As etiquetas dos avisos do sistema ainda à mostra: os de pedidos de aprovação e os de
+    /// tarefas que esperam a revisão da pessoa.
     avisados: HashSet<String>,
     /// O aviso de versão nova. Não existe onde não há pacote para baixar.
     atualizacao: Option<Entity<PainelDeAtualizacao>>,
@@ -514,6 +533,7 @@ impl Janela {
             retomando: false,
             formulario: None,
             motores: None,
+            pendencias: None,
             aberturas_dos_motores: 0,
             catalogo: None,
             compositor,
@@ -550,8 +570,8 @@ impl Janela {
 
     fn ir_ao_pareamento(&mut self, aviso: Option<SharedString>, despareamento: Option<Despareamento>, cx: &mut Context<Self>) {
         // Os avisos do sistema eram da sessão que acabou.
-        for aprovacao_id in std::mem::take(&mut self.avisados) {
-            cx.dismiss_system_notification(&etiqueta_do_aviso(&aprovacao_id));
+        for etiqueta in std::mem::take(&mut self.avisados) {
+            cx.dismiss_system_notification(&etiqueta);
         }
         // Os rascunhos também: o que foi escrito para os bots de um pareamento que acabou não fica
         // no disco. A gravação marcada sai de cena com a sessão, logo abaixo, e não os traz de volta.
@@ -705,6 +725,7 @@ impl Janela {
         }
         self.fechar_motores(cx);
         self.fechar_formulario_do_quadro(cx);
+        self.fechar_pendencias(cx);
         self.voltar_a_conversa(None, cx);
         self.selecionar(credencial, bot_id, cx);
     }
@@ -1056,14 +1077,34 @@ impl Janela {
         if sessao.aprovacoes.obter(&aprovacao.id).is_none_or(|guardada| guardada.estado != AprovacaoEstado::Pendente) {
             return;
         }
-        let bot = sessao.bots.iter().find(|bot| bot.id == aprovacao.bot_id).map_or("Um bot", |bot| bot.nome.as_str());
+        let titulo = format!("{} pede aprovação", nome_no_aviso(sessao, &aprovacao.bot_id));
+        self.mostrar_aviso(etiqueta_do_pedido(&aprovacao.id), titulo, "Abra o awikabot para ver o pedido e decidir.", cx);
+    }
+
+    /// Avisa pelo sistema que a revisão de uma tarefa parou na pessoa. A mesma regra do aviso do
+    /// pedido: só com a janela fora da frente, e só o nome do bot. Nem o título da tarefa, nem a
+    /// entrega, nem a nota do juiz, nem o nome do ambiente: é o texto do aviso push.
+    fn avisar_revisao(&mut self, tarefa_id: &str, cx: &mut Context<Self>) {
+        if self.na_frente {
+            return;
+        }
+        let Tela::Sessao(sessao) = &self.tela else { return };
+        if !espera_a_pessoa_na_revisao(&sessao.quadro, tarefa_id) {
+            return;
+        }
+        let Some(tarefa) = sessao.quadro.tarefa(tarefa_id) else { return };
+        let titulo = format!("{} espera a sua revisão", nome_no_aviso(sessao, &tarefa.bot_id));
+        self.mostrar_aviso(etiqueta_da_revisao(tarefa_id), titulo, "Abra o awikabot para ver a entrega e decidir.", cx);
+    }
+
+    fn mostrar_aviso(&mut self, etiqueta: String, titulo: String, corpo: &'static str, cx: &mut Context<Self>) {
         cx.show_system_notification(SystemNotification {
-            tag: etiqueta_do_aviso(&aprovacao.id).into(),
-            title: format!("{bot} pede aprovação").into(),
-            body: "Abra o awikabot para ver o pedido e decidir.".into(),
+            tag: etiqueta.clone().into(),
+            title: titulo.into(),
+            body: corpo.into(),
             actions: Vec::new(),
         });
-        self.avisados.insert(aprovacao.id.clone());
+        self.avisados.insert(etiqueta);
         let desta_janela = self.desta_janela;
         cx.defer(move |cx| {
             let _ = desta_janela.update(cx, |_, window, _| window.request_attention());
@@ -1071,8 +1112,29 @@ impl Janela {
     }
 
     fn recolher_aviso(&mut self, aprovacao_id: &str, cx: &mut Context<Self>) {
-        if self.avisados.remove(aprovacao_id) {
-            cx.dismiss_system_notification(&etiqueta_do_aviso(aprovacao_id));
+        self.recolher_etiqueta(&etiqueta_do_pedido(aprovacao_id), cx);
+    }
+
+    fn recolher_etiqueta(&mut self, etiqueta: &str, cx: &mut Context<Self>) {
+        if self.avisados.remove(etiqueta) {
+            cx.dismiss_system_notification(etiqueta);
+        }
+    }
+
+    /// Recolhe o aviso de cada tarefa que deixou de esperar a revisão da pessoa: pela pessoa,
+    /// noutro aparelho ou aqui, por evento, por resposta de um pedido ou por uma foto do quadro.
+    fn recolher_avisos_de_revisao_vencidos(&mut self, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &self.tela else { return };
+        let vencidos: Vec<String> = self
+            .avisados
+            .iter()
+            .filter(|etiqueta| {
+                etiqueta.strip_prefix(ETIQUETA_DE_REVISAO).is_some_and(|tarefa_id| !espera_a_pessoa_na_revisao(&sessao.quadro, tarefa_id))
+            })
+            .cloned()
+            .collect();
+        for etiqueta in vencidos {
+            self.recolher_etiqueta(&etiqueta, cx);
         }
     }
 
@@ -1081,8 +1143,8 @@ impl Janela {
         if na_frente {
             // De volta ao app, os avisos já cumpriram o papel. Só com a janela já restaurada: ver
             // `esta_na_frente`.
-            for aprovacao_id in std::mem::take(&mut self.avisados) {
-                cx.dismiss_system_notification(&etiqueta_do_aviso(&aprovacao_id));
+            for etiqueta in std::mem::take(&mut self.avisados) {
+                cx.dismiss_system_notification(&etiqueta);
             }
         }
     }
@@ -1109,24 +1171,43 @@ impl Janela {
         cx.notify();
     }
 
-    /// A pessoa clicou num aviso do sistema: a janela vem para a frente, onde está o cartão do
-    /// pedido, também se estava na bandeja. O cartão de um pedido feito numa conversa fica na
-    /// conversa do bot; o de um pedido de tarefa, só na tarefa aberta.
+    /// A pessoa clicou num aviso do sistema: a janela vem para a frente, também se estava na
+    /// bandeja, e a pessoa vai aonde o aviso a chama, pelo mesmo caminho do clique na lista "Precisa
+    /// de você". O cartão de um pedido feito numa conversa fica na conversa do bot; o de um pedido de
+    /// tarefa, só na tarefa aberta; a revisão, na tarefa aberta.
     fn ao_responder_aviso(&mut self, resposta: &SystemNotificationResponse, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(aprovacao_id) = resposta.tag.strip_prefix(ETIQUETA_DE_APROVACAO) else { return };
+        let etiqueta = resposta.tag.to_string();
+        let (pedido, revisao) = (etiqueta.strip_prefix(ETIQUETA_DE_APROVACAO), etiqueta.strip_prefix(ETIQUETA_DE_REVISAO));
+        if pedido.is_none() && revisao.is_none() {
+            return;
+        }
         self.trazer_para_a_frente(window, cx);
-        self.avisados.remove(aprovacao_id);
-        self.fechar_motores(cx);
-        self.fechar_formulario_do_quadro(cx);
-        // A tela de templates fica por cima da tarefa: com ela aberta, o cartão não estaria à vista.
-        self.fechar_templates(cx);
+        self.avisados.remove(&etiqueta);
         let Tela::Sessao(sessao) = &self.tela else { return };
-        let credencial = sessao.credencial.clone();
-        let do_pedido = sessao.aprovacoes.obter(aprovacao_id).map(|aprovacao| (aprovacao.bot_id.clone(), aprovacao.tarefa_id.clone()));
-        match do_pedido {
-            Some((bot_id, Some(tarefa_id))) => self.ir_a_tarefa(&credencial, &tarefa_id, Some(aprovacao_id), &bot_id, cx),
-            Some((bot_id, None)) => self.ir_a_conversa_do_bot(&credencial, bot_id, cx),
-            None => self.voltar_a_conversa(None, cx),
+        let destino = match (pedido, revisao) {
+            (Some(aprovacao_id), _) => sessao.aprovacoes.obter(aprovacao_id).map(|aprovacao| match &aprovacao.tarefa_id {
+                Some(tarefa_id) => Destino::Tarefa {
+                    tarefa_id: tarefa_id.clone(),
+                    bot_id: aprovacao.bot_id.clone(),
+                    aprovacao_id: Some(aprovacao_id.to_owned()),
+                },
+                None => Destino::Conversa { bot_id: aprovacao.bot_id.clone() },
+            }),
+            // A tarefa que o quadro não tem mais não tem painel: a pessoa fica onde estava.
+            (None, Some(tarefa_id)) => Some(sessao.quadro.tarefa(tarefa_id).map_or(Destino::Nenhum, |tarefa| Destino::Tarefa {
+                tarefa_id: tarefa.id.clone(),
+                bot_id: tarefa.bot_id.clone(),
+                aprovacao_id: None,
+            })),
+            (None, None) => None,
+        };
+        match destino {
+            Some(destino) => self.ir_ao_destino(destino, cx),
+            // O pedido que o app não conhece: o que está por cima fecha, e a pessoa vai à conversa.
+            None => {
+                self.ir_ao_destino(Destino::Nenhum, cx);
+                self.voltar_a_conversa(None, cx);
+            }
         }
     }
 
@@ -1175,8 +1256,9 @@ impl Janela {
                     | Evento::EsteiraMudou { .. } => {}
                 }
                 // Todo evento passa pelo quadro, aberto ou não: a lateral conta as tarefas de cada
-                // ambiente, e o quadro que abrir depois já está em dia.
-                let no_quadro = sessao.quadro.aplicar_evento(&evento);
+                // ambiente, e o quadro que abrir depois já está em dia. A tarefa que passa a
+                // esperar a revisão da pessoa ganha aviso do sistema, logo abaixo.
+                let (no_quadro, revisao_parou) = aplicar_evento_vendo_a_revisao(&mut sessao.quadro, &evento);
                 let recarregar = match sessao.selecionado.clone() {
                     Some(bot_id) => (sessao.conversa.aplicar(&bot_id, &evento) == Efeito::Recarregar).then_some(bot_id),
                     None => None,
@@ -1191,6 +1273,10 @@ impl Janela {
                     Evento::AprovacaoResolvida { aprovacao } => self.recolher_aviso(&aprovacao.id, cx),
                     _ => {}
                 }
+                if let Some(tarefa_id) = revisao_parou {
+                    self.avisar_revisao(&tarefa_id, cx);
+                }
+                self.recolher_avisos_de_revisao_vencidos(cx);
                 match &no_quadro {
                     EfeitoNoQuadro::AmbienteApagado(ambiente_id) => self.ao_apagar_ambiente(ambiente_id, cx),
                     // O template apagado sai do formulário de tarefa que estiver aberto.
@@ -1217,6 +1303,8 @@ impl Janela {
     fn campos_em_ordem(&self, cx: &App) -> Vec<FocusHandle> {
         let campos: Vec<&Entity<CampoDeTexto>> = match &self.tela {
             Tela::Pareamento(tela) => vec![&tela.servidor, &tela.codigo, &tela.nome],
+            // A lista "Precisa de você" não tem campo: o teclado fica na janela.
+            Tela::Sessao(sessao) if sessao.pendencias.is_some() => Vec::new(),
             Tela::Sessao(sessao) => match (&sessao.motores, &sessao.formulario, &sessao.formulario_do_quadro) {
                 (Some(motores), ..) => motores.chaves.iter().map(|chave| &chave.campo).collect(),
                 (None, Some(formulario), _) => vec![&formulario.nome, &formulario.modelo, &formulario.instrucoes],
@@ -1311,12 +1399,15 @@ impl Janela {
         self.andar_entre_campos(false, window, cx);
     }
 
-    /// Esc fecha o que está por cima, uma camada por vez: a tela "Motores" ou o formulário de bot;
-    /// sem eles, o formulário do quadro; e, no quadro, a tarefa arquivada aberta, a lista de
-    /// arquivadas e a tarefa aberta, nessa ordem. Na conversa e nas colunas, não faz nada.
+    /// Esc fecha o que está por cima, uma camada por vez: a lista "Precisa de você", a tela
+    /// "Motores" ou o formulário de bot; sem eles, o formulário do quadro; e, no quadro, a tarefa
+    /// arquivada aberta, a lista de arquivadas e a tarefa aberta, nessa ordem. Na conversa e nas
+    /// colunas, não faz nada.
     fn cancelar(&mut self, _: &Cancelar, _: &mut Window, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &self.tela else { return };
-        if sessao.motores.is_some() {
+        if sessao.pendencias.is_some() {
+            self.fechar_pendencias(cx);
+        } else if sessao.motores.is_some() {
             self.fechar_motores(cx);
         } else if sessao.formulario.is_some() {
             self.fechar_formulario(cx);
@@ -1546,11 +1637,12 @@ impl Render for Janela {
         let conteudo = match &self.tela {
             Tela::Pareamento(tela) => self.desenhar_pareamento(tela, cx),
             Tela::Sessao(sessao) => {
-                let central = match (&sessao.motores, &sessao.formulario, &sessao.formulario_do_quadro) {
-                    (Some(motores), ..) => self.desenhar_motores(motores, cx),
-                    (None, Some(formulario), _) => self.desenhar_formulario(formulario, sessao.catalogo.as_ref(), cx),
-                    (None, None, Some(formulario)) => self.desenhar_formulario_do_quadro(sessao, formulario, cx),
-                    (None, None, None) => match &sessao.lugar {
+                let central = match (&sessao.pendencias, &sessao.motores, &sessao.formulario, &sessao.formulario_do_quadro) {
+                    (Some(pendencias), ..) => self.desenhar_pendencias(sessao, pendencias, cx),
+                    (None, Some(motores), ..) => self.desenhar_motores(motores, cx),
+                    (None, None, Some(formulario), _) => self.desenhar_formulario(formulario, sessao.catalogo.as_ref(), cx),
+                    (None, None, None, Some(formulario)) => self.desenhar_formulario_do_quadro(sessao, formulario, cx),
+                    (None, None, None, None) => match &sessao.lugar {
                         Lugar::Conversa => self.desenhar_conversa(sessao, descendo, cx),
                         Lugar::Quadro(aberto) => self.desenhar_quadro(sessao, aberto, descendo_na_tarefa, cx),
                     },

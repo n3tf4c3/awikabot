@@ -50,6 +50,7 @@ impl Janela {
             return;
         }
         sessao.formulario = None;
+        sessao.pendencias = None;
         sessao.aberturas_dos_motores += 1;
         sessao.motores = Some(TelaDeMotores { abertura: sessao.aberturas_dos_motores, estado: Motores::default(), chaves: Vec::new() });
         let credencial = sessao.credencial.clone();
