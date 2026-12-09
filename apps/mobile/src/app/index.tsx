@@ -9,6 +9,7 @@ import { Botao } from '@/components/Botao';
 import { BotaoCabecalho } from '@/components/BotaoCabecalho';
 import { desligarAvisoDoAparelho } from '@/hooks/use-aviso-push';
 import { useListaBots } from '@/hooks/use-lista-bots';
+import { usePendencias } from '@/hooks/use-pendencias';
 import { useSessao } from '@/hooks/use-sessao';
 import { rotuloDaSituacao, situacaoDoBot, type SituacaoDoBot } from '@/lib/aprovacoes';
 import { desparearAparelho } from '@/lib/pareamento';
@@ -53,6 +54,30 @@ function Separador() {
   return <View style={estilos.separador} />;
 }
 
+/** A entrada da lista "Precisa de você", no alto da lista de bots, com quantas coisas esperam a pessoa. */
+function EntradaPendencias({ aoAbrir }: { aoAbrir: () => void }) {
+  const { linhas, incompleta } = usePendencias();
+  const quantas = linhas.length;
+  const resumo = quantas === 0 ? 'Nada espera por você' : quantas === 1 ? '1 item espera por você' : `${quantas} itens esperam por você`;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Precisa de você: ${resumo}${incompleta ? ', a lista pode estar incompleta' : ''}`}
+      onPress={aoAbrir}
+      style={({ pressed }) => [estilos.entrada, pressed && estilos.linhaPressionada]}>
+      <View style={estilos.entradaTexto}>
+        <Text style={estilos.nome}>Precisa de você</Text>
+        <Text style={estilos.detalhe}>{incompleta ? `${resumo}, pelo que o app sabe` : resumo}</Text>
+      </View>
+      {quantas > 0 ? (
+        <View style={estilos.contagem}>
+          <Text style={estilos.contagemTexto}>{quantas}</Text>
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}
+
 export default function ListaDeBots() {
   const router = useRouter();
   const margens = useSafeAreaInsets();
@@ -90,6 +115,7 @@ export default function ListaDeBots() {
             ),
         }}
       />
+      <EntradaPendencias aoAbrir={() => router.push('/pendencias')} />
       {erro !== null ? (
         <View style={estilos.aviso}>
           <Aviso texto={erro} />
@@ -167,6 +193,34 @@ const estilos = StyleSheet.create({
   aguardando: {
     fontWeight: '700',
     color: cores.perigo,
+  },
+  entrada: {
+    minHeight: 60,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: espaco.m,
+    paddingHorizontal: espaco.g,
+    paddingVertical: espaco.m,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: cores.borda,
+  },
+  entradaTexto: {
+    flex: 1,
+    gap: 2,
+  },
+  contagem: {
+    minWidth: 28,
+    height: 28,
+    paddingHorizontal: espaco.p,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: cores.perigo,
+  },
+  contagemTexto: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: cores.sobrePrimaria,
   },
   separador: {
     height: StyleSheet.hairlineWidth,

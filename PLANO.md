@@ -3174,6 +3174,7 @@ As pendências do começo:
    Verificar: teste que clica em cada linha da lista, e a prova visual no Windows e no macOS.
 3. **"Precisa de você" no celular**: a lista como entrada do app. O celular não tem quadro: o pedido de aprovação abre a conversa do bot, e a tarefa aparece sem ação, até a segunda parte do passo 3 da etapa 8.
    Verificar: no aparelho, um pedido que chega com o app aberto entra na lista, e o toque leva ao cartão.
+   Feito em 09/12, sem aparelho: o pedido que chega com o app aberto entrando na lista e o destino do toque foram provados pelo teste de contrato contra o servidor de verdade; a tela não foi aberta num aparelho. Ver "Etapa 9, passo 3: resultado do "Precisa de você" no celular".
 4. **Rotinas no servidor**: as tabelas, as rotas, a agenda com o relógio dela, o histórico, o "rodar agora" e o desligar na restauração.
    Verificar: por teste, com relógio de mentira: o disparo cria a tarefa em Pronta e a esteira a pega; com a anterior viva, o disparo é `pulada`; o horário que passou com o servidor fora vira `perdida` e nada roda na partida; a rotina desligada não dispara; o horário de verão e a virada do dia noutro fuso, por tabela de casos; o teto. E o fuso resolvido na imagem arm64. Fluxo novo no `docs/fluxos.md` e no `pnpm verificar`.
 5. **Rotinas no desktop**: a tela, aberta pelo cabeçalho do quadro, como a dos templates; o formulário; ligar e desligar; "rodar agora"; o histórico.
@@ -3391,6 +3392,39 @@ Feito como a estratégia acima, sem mudança no servidor nem no contrato. A list
 | Suíte inteira | rustfmt, clippy sem aviso e `cargo test --workspace` passam; lint, typecheck e os testes de JS (core 234, celular 1.167, servidor 968) também; `pnpm verificar`, 55 de 55, com o motor simulado. |
 
 Não coberto: a lista no celular, que é o passo 3; a esteira parada no teste de contrato, porque o apoio de teste não reinicia o servidor; a lista e o aviso com motor de verdade; o clique no aviso da revisão fora dos testes da janela. O resto está em `docs/limitacoes.md`.
+
+## Etapa 9, passo 3: resultado do "Precisa de você" no celular (2026-12-09)
+
+O celular ganhou a lista "Precisa de você". O servidor não mudou, nem o desktop. Nenhum aparelho abriu a tela: o que a prova é a lógica, testada sozinha e contra o servidor de verdade.
+
+Diferente do desktop, o celular não guarda tarefas nem ambientes, e não tem como calcular a lista. Por isso:
+
+- **A lista vem da rota** (`api.listarPendencias`), buscada ao abrir a sessão, a cada `ressincronizar` e quando a fila para, com a mesma recarga que insiste nos pedidos pendentes (`provedores/dados.tsx`).
+- **Os eventos a mantêm entre as buscas** (`apps/mobile/src/lib/pendencias.ts`, ligada em `dados.ts`): `tarefa_salva` passa a tarefa pela regra do contrato, `pendenciaDaTarefa`, testada pela tabela comum de casos; `ambiente_apagado` tira as tarefas dele; `esteira_mudou` com a fila andando tira a fila. Antes, o celular ignorava esses três eventos.
+- **Resposta velha não desfaz evento**: a busca guarda a revisão das pendências antes do pedido, e a tarefa, o ambiente ou a fila que um evento mudou durante ele ficam como o evento os deixou. É a mesma ideia da lista de pedidos pendentes, com a marca por item em vez de uma busca a mais.
+- **Os pedidos vêm do estado das aprovações**, não da rota: o que chega com o app aberto entra na hora, pelo evento que já põe o cartão na conversa.
+- **Servidor anterior à rota**: o 404 com `nao_encontrado` vira `sem_rota`, a busca não se repete e a lista mostra só os pedidos, com uma frase que diz isso.
+
+Na tela:
+
+- **Entrada**: uma linha "Precisa de você" no alto da lista de bots, com a contagem num selo, e "Nada espera por você" quando não há nada.
+- **Lista** (`app/pendencias.tsx`): na ordem da rota, os pedidos, a fila parada, a Revisão e o Falhou. O pedido leva à conversa do bot, onde está o cartão; a tarefa e a fila aparecem sem título, sem ambiente e sem ação, com o nome do bot e "a tarefa abre no desktop". Nenhuma linha leva o resumo do pedido. Puxar a lista busca de novo; busca que falha ou lista cortada mostram que pode faltar algo.
+- **O toque no aviso da Revisão** abre a lista, e não mais a conversa do bot (`tarefaDoAviso`, em `lib/aviso-push.ts`). Muda a decisão 4 do passo 1.
+
+Verificado em 09/12, neste computador, com o motor simulado:
+
+| O que o passo pedia | Onde foi visto |
+|---|---|
+| Um pedido que chega com o app aberto entra na lista | `contrato-app.test.ts`, "uma tarefa da esteira, vista pelo app que ainda não tem quadro": o pedido da tarefa, recebido pelo fluxo, é a linha da lista, igual à da rota. No aparelho, não. |
+| O toque leva ao cartão | No mesmo caso, a linha do pedido leva à conversa do bot, e o cartão está no fim dela. O toque na tela não foi dado. |
+| A tarefa que espera a pessoa entra e sai | A tarefa parada que cai em Falhou entra pelo `tarefa_salva`, e o app recém-aberto vê a mesma lista pela rota; a regra, pela tabela de dezoito casos, em `pendencias.test.ts`. |
+| Resposta velha e eventos | `pendencias.test.ts`: a lista montada antes de uma devolução ao Backlog, de uma falha, de um ambiente apagado e da fila retomada não desfaz nenhum deles. |
+| Servidor sem a rota e busca que falha | `operacoes.test.ts` e `api.test.ts`. |
+| O toque no aviso da Revisão | `aviso-push.test.ts`: abre a lista; de um bot que a sessão não conhece, avisa que está indisponível. |
+
+Ligar o `tarefa_salva` ao nada, de propósito, foi acusado pelo teste de contrato e por um teste de unidade; o arquivo voltou ao que era. A suíte passou inteira: 234 testes no `core`, 1.197 no celular (30 novos) e 968 no servidor, com `pnpm lint` e `pnpm typecheck`. O `pnpm verificar` passou com 55 de 55; ele não abre o app.
+
+Não coberto: a tela num aparelho, a entrada com a contagem e o toque de verdade, que não têm teste; a esteira parada no teste de contrato, como no desktop; a lista com motor de verdade. O resto está em `docs/limitacoes.md`.
 
 ## Riscos
 

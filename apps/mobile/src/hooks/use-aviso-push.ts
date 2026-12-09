@@ -11,6 +11,7 @@ import {
   desligarAvisoNoAparelho,
   destinoDoAviso,
   prepararAviso,
+  tarefaDoAviso,
   type DesligamentoDoAviso,
   type Permissao,
   type RecursosDoAviso,
@@ -71,7 +72,8 @@ export function desligarAvisoDoAparelho(): Promise<DesligamentoDoAviso> {
 /**
  * Liga o aviso push à sessão: a cada sessão aberta e a cada volta ao app, deixa o aparelho pronto
  * para receber o aviso de pedido de aprovação, ou, sem permissão, tira o endereço do servidor; e o
- * toque num aviso abre a conversa do bot que pede. Sem sessão, nada.
+ * toque num aviso abre a conversa do bot que pede, ou, no aviso da Revisão, a lista "Precisa de
+ * você". Sem sessão, nada.
  */
 export function useAvisoPush(sessao: Sessao | null): void {
   useEffect(() => {
@@ -117,6 +119,8 @@ export function useAvisoPush(sessao: Sessao | null): void {
     const botId = botDoAviso(dados);
     if (botId === null) return;
     const abrir = (alvo: string): void => router.push({ pathname: '/bots/[id]', params: { id: alvo } });
+    const abrirPendencias = (): void => router.push('/pendencias');
+    const daRevisao = tarefaDoAviso(dados) !== null;
     // O aviso pode ser de outro servidor, pareado antes desta sessão: só abre a conversa de um bot
     // que esta sessão conhece. Sem a lista, abre como antes, e a conversa mostra o erro. Trocada a
     // sessão no meio da busca, o resultado não vale mais.
@@ -126,12 +130,15 @@ export function useAvisoPush(sessao: Sessao | null): void {
         if (!valida) return;
         const destino = destinoDoAviso(dados, bots.map((bot) => bot.id));
         if (destino.tipo === 'abrir') abrir(destino.botId);
+        else if (destino.tipo === 'pendencias') abrirPendencias();
         else if (destino.tipo === 'indisponivel') {
           Alert.alert('Conversa indisponível', 'Este aviso é de uma conversa que não está no servidor pareado agora.');
         }
       },
       () => {
-        if (valida) abrir(botId);
+        if (!valida) return;
+        if (daRevisao) abrirPendencias();
+        else abrir(botId);
       },
     );
     return () => {

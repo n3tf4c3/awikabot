@@ -104,9 +104,21 @@ export function botDoAviso(dados: unknown): string | null {
   return lido.success ? lido.data : null;
 }
 
+/**
+ * A tarefa de um aviso da Revisão ("<bot> espera a sua revisão"), que leva o id do bot e o da
+ * tarefa. O aviso de pedido não leva tarefa. Mesma regra de `botDoAviso`: só um id no formato vale.
+ */
+export function tarefaDoAviso(dados: unknown): string | null {
+  if (typeof dados !== 'object' || dados === null) return null;
+  const lido = EsquemaBot.shape.id.safeParse((dados as { tarefaId?: unknown }).tarefaId);
+  return lido.success ? lido.data : null;
+}
+
 /** O que fazer com o toque num aviso. */
 export type DestinoDoAviso =
   | { tipo: 'abrir'; botId: string }
+  /** Aviso da Revisão: o celular não tem quadro, e a tarefa aparece na lista "Precisa de você". */
+  | { tipo: 'pendencias' }
   /** O aviso é de um bot que a sessão atual não conhece: de outro servidor, pareado antes, ou de um bot que sumiu. */
   | { tipo: 'indisponivel' }
   | { tipo: 'ignorar' };
@@ -118,5 +130,6 @@ export type DestinoDoAviso =
 export function destinoDoAviso(dados: unknown, botsDaSessao: readonly string[]): DestinoDoAviso {
   const botId = botDoAviso(dados);
   if (botId === null) return { tipo: 'ignorar' };
-  return botsDaSessao.includes(botId) ? { tipo: 'abrir', botId } : { tipo: 'indisponivel' };
+  if (!botsDaSessao.includes(botId)) return { tipo: 'indisponivel' };
+  return tarefaDoAviso(dados) === null ? { tipo: 'abrir', botId } : { tipo: 'pendencias' };
 }

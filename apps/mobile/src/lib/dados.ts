@@ -1,4 +1,4 @@
-import type { Aprovacao, Bot, Evento, ListaMensagens, RespostaTurno } from '@awikabot/core';
+import type { Aprovacao, Bot, Evento, ListaMensagens, ListaPendencias, RespostaTurno } from '@awikabot/core';
 import {
   APROVACOES_VAZIAS,
   aplicarDecisao,
@@ -15,6 +15,14 @@ import {
   aplicarTurnoEnviado,
   type EstadoConversa,
 } from './conversa';
+import {
+  PENDENCIAS_VAZIAS,
+  aplicarAmbienteApagado,
+  aplicarEsteiraAndando,
+  aplicarListaDePendencias,
+  aplicarTarefaSalva,
+  type EstadoPendencias,
+} from './pendencias';
 
 /** Situação do fluxo de eventos, para a tela avisar quando o texto ao vivo pode atrasar. */
 export type Conexao = 'conectando' | 'conectada' | 'reconectando';
@@ -43,6 +51,8 @@ export interface EstadoDados {
   readonly aprovacoes: EstadoAprovacoes;
   /** `carregando` até a primeira resposta de `GET /v1/aprovacoes`; depois, o desfecho da última busca. */
   readonly cargaDeAprovacoes: CargaDeAprovacoes;
+  /** O que espera a pessoa fora os pedidos: as tarefas em Revisão e em Falhou e a fila parada. */
+  readonly pendencias: EstadoPendencias;
   readonly conexao: Conexao;
 }
 
@@ -60,6 +70,11 @@ export type AcaoDados =
   | { tipo: 'aprovacoes_falharam' }
   /** Aprovação já resolvida, devolvida por `POST /v1/aprovacoes/:id`. */
   | { tipo: 'aprovacao_decidida'; aprovacao: Aprovacao }
+  /** Lista de `GET /v1/pendencias`, com a revisão das pendências que o app tinha ao pedi-la. */
+  | { tipo: 'pendencias_carregadas'; lista: ListaPendencias; revisao: number }
+  | { tipo: 'pendencias_falharam' }
+  /** O servidor é anterior à rota: a lista fica só com os pedidos de aprovação. */
+  | { tipo: 'pendencias_sem_rota' }
   | { tipo: 'evento'; evento: Evento }
   | { tipo: 'conexao'; conexao: Conexao };
 
@@ -69,6 +84,7 @@ export const DADOS_INICIAIS: EstadoDados = {
   conversas: {},
   aprovacoes: APROVACOES_VAZIAS,
   cargaDeAprovacoes: 'carregando',
+  pendencias: PENDENCIAS_VAZIAS,
   conexao: 'conectando',
 };
 
@@ -118,16 +134,21 @@ function aplicarEventoAosDados(estado: EstadoDados, evento: Evento): EstadoDados
       );
       return { ...estado, conversas };
     }
-    // O celular ainda não tem tela de templates nem quadro de tarefas: o evento chega e não muda nada.
+    // O celular não tem quadro: das tarefas, dos ambientes e da fila, guarda só o que espera a pessoa.
+    case 'tarefa_salva':
+      return { ...estado, pendencias: aplicarTarefaSalva(estado.pendencias, evento.tarefa) };
+    case 'ambiente_apagado':
+      return { ...estado, pendencias: aplicarAmbienteApagado(estado.pendencias, evento.ambienteId) };
+    case 'esteira_mudou':
+      // A fila que para é buscada de novo por quem recebe o evento: ele não diz desde quando.
+      return evento.andando ? { ...estado, pendencias: aplicarEsteiraAndando(estado.pendencias) } : estado;
+    // Sem tela de templates nem quadro de tarefas: o evento chega e não muda nada.
     case 'template_salvo':
     case 'template_apagado':
     case 'ambiente_salvo':
-    case 'ambiente_apagado':
-    case 'tarefa_salva':
     case 'tarefa_turno_iniciado':
     case 'tarefa_texto':
     case 'tarefa_turno_terminado':
-    case 'esteira_mudou':
       return estado;
   }
 }
@@ -185,6 +206,12 @@ export function redutorDados(estado: EstadoDados, acao: AcaoDados): EstadoDados 
       const aprovacoes = aplicarDecisao(estado.aprovacoes, acao.aprovacao);
       return aprovacoes === estado.aprovacoes ? estado : { ...estado, aprovacoes };
     }
+    case 'pendencias_carregadas':
+      return { ...estado, pendencias: aplicarListaDePendencias(estado.pendencias, acao.lista, acao.revisao) };
+    case 'pendencias_falharam':
+      return estado.pendencias.carga === 'falhou' ? estado : { ...estado, pendencias: { ...estado.pendencias, carga: 'falhou' } };
+    case 'pendencias_sem_rota':
+      return estado.pendencias.carga === 'sem_rota' ? estado : { ...estado, pendencias: { ...estado.pendencias, carga: 'sem_rota' } };
     case 'evento':
       return aplicarEventoAosDados(estado, acao.evento);
     case 'conexao':
