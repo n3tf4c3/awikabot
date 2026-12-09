@@ -9,7 +9,7 @@ import {
   type RotinaEntrada,
 } from '@awikabot/core';
 import { emTransacao, type Banco } from './banco';
-import { fusoValido, proximoDisparo, type Horario } from './horario';
+import { fusoCanonico, proximoDisparo, type Horario } from './horario';
 import { novoId } from './ids';
 import { CAUSAS, obterTarefa, registrarPassagem, type TarefaInterna } from './tarefas';
 
@@ -124,10 +124,11 @@ const existe = (banco: Banco, tabela: 'ambientes' | 'bots' | 'templates', id: st
 /**
  * Cria a rotina, desligada e sem próximo horário. O ambiente, o bot e o template vêm do app só como
  * id: um que não existe é dado inválido. O fuso tem de ser um que o `Intl` deste processo conhece:
- * é ele que calcula o horário.
+ * é ele que calcula o horário. Grava-se o nome como o `Intl` o escreve (`fusoCanonico`).
  */
 export function criarRotina(banco: Banco, entrada: RotinaEntrada, agora = Date.now()): ResultadoDeRotina {
-  if (!fusoValido(entrada.fuso)) return recusa('dados_invalidos');
+  const fuso = fusoCanonico(entrada.fuso);
+  if (fuso === null) return recusa('dados_invalidos');
   return emTransacao(banco, () => {
     if (!existe(banco, 'ambientes', entrada.ambienteId) || !existe(banco, 'bots', entrada.botId)) return recusa('dados_invalidos');
     if (entrada.templateId !== null && !existe(banco, 'templates', entrada.templateId)) return recusa('dados_invalidos');
@@ -149,7 +150,7 @@ export function criarRotina(banco: Banco, entrada: RotinaEntrada, agora = Date.n
         entrada.hora,
         entrada.minuto,
         entrada.diaDaSemana,
-        entrada.fuso,
+        fuso,
         agora,
         agora,
       );
@@ -165,10 +166,12 @@ const CAMPOS_DO_HORARIO = ['frequencia', 'hora', 'minuto', 'diaDaSemana', 'fuso'
  * Desligou: a rotina fica sem próximo disparo.
  */
 export function editarRotina(banco: Banco, id: string, edicao: RotinaEdicao, agora = Date.now()): ResultadoDeRotina {
-  if (edicao.fuso !== undefined && !fusoValido(edicao.fuso)) return recusa('dados_invalidos');
   return emTransacao(banco, () => {
     const atual = obterRotina(banco, id);
     if (!atual) return recusa('nao_encontrado');
+    // O fuso só se confere com a rotina achada, e grava-se o nome como o `Intl` o escreve.
+    const fuso = edicao.fuso === undefined ? atual.fuso : fusoCanonico(edicao.fuso);
+    if (fuso === null) return recusa('dados_invalidos');
     const nova: Rotina = {
       ...atual,
       ambienteId: edicao.ambienteId ?? atual.ambienteId,
@@ -181,7 +184,7 @@ export function editarRotina(banco: Banco, id: string, edicao: RotinaEdicao, ago
       hora: edicao.hora ?? atual.hora,
       minuto: edicao.minuto ?? atual.minuto,
       diaDaSemana: edicao.diaDaSemana === undefined ? atual.diaDaSemana : edicao.diaDaSemana,
-      fuso: edicao.fuso ?? atual.fuso,
+      fuso,
       ligada: edicao.ligada ?? atual.ligada,
     };
     if (!horarioCompleto(nova)) return recusa('dados_invalidos');
