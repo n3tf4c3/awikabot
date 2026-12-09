@@ -3197,6 +3197,7 @@ As pendências do começo:
    Feito em 09/12: os testes da janela clicam em cada botão novo, contra o servidor de verdade, e a prova visual passou no Windows. A do macOS ganhou os mesmos passos, que ainda não rodaram. Ver "Etapa 9, passo 5: resultado das rotinas no desktop".
 6. **Com motor de verdade no Pi**: uma rotina de um bot, com o servidor publicado e o app instalado.
    Verificar: um disparo visto do horário à tarefa concluída. Com os apps fechados, depende de o aviso push chegar a um aparelho, o que a etapa 3 ainda deve.
+   Feito em 09/12, com os apps abertos e sem pedido de aprovação: o servidor da `main` foi para o Pi, e um disparo de uma rotina, criada e ligada pela API, foi visto do horário à tarefa concluída pelo Claude Code. O app instalado não tem a tela de rotinas, e o disparo com os apps fechados segue esperando o aviso push. Ver "Etapa 9, passo 6: resultado da rotina com motor de verdade no Pi".
 
 ### Fica fora
 
@@ -3488,7 +3489,33 @@ Verificado em 09/12, neste computador:
 
 Foram quebrados de propósito, um por vez, o Esc da tela, o `stop_propagation` do botão da linha e o fechar da tela no clique do aviso do sistema: os testes acusaram os três, o último depois de ganhar um teste com a tarefa do pedido já aberta por baixo da tela. Os arquivos voltaram ao que eram.
 
-Não coberto: a prova do macOS; o celular, que não tem tela de rotinas; e, na prova visual, editar, apagar e as recusas, que só os testes da janela cobrem. O passo 6, com motor de verdade no Pi, continua esperando o aviso push.
+Não coberto: a prova do macOS; o celular, que não tem tela de rotinas; e, na prova visual, editar, apagar e as recusas, que só os testes da janela cobrem. O passo 6 veio em seguida, com os apps abertos (ver abaixo).
+
+
+## Etapa 9, passo 6: resultado da rotina com motor de verdade no Pi (2026-12-09)
+
+A pedido do titular ("Comece o passo 6 da etapa 9" e, depois da prova da imagem, "Sim, troque"), o deploy levou a `main` em `dc240df` ao Pi, nas duas instâncias, e uma rotina rodou com o Claude Code de verdade na instância do titular. Da `01e6b74` para cá entraram no servidor a lista do que espera a pessoa, o aviso da Revisão e as rotinas, com a migração do esquema 12 para o 13. O `Dockerfile`, o `compose.yaml` e o `backup-diario.sh` ficaram iguais; o `restaurar.sh` ganhou o `desligar-rotinas`.
+
+| Verificação | Resultado |
+|---|---|
+| Imagem `awikabot-server:dc240df` no Pi, num contêiner descartável, sem rede e com as travas do compose, sobre uma cópia do banco da instância do titular tirada pelo comando `backup` | `healthy`, `/healthz` 200, `/v1/bots`, `/v1/rotinas` e `/v1/pendencias` sem token com 401 e o comando `saude` com saída 0. O esquema foi de 12 para 13, com integridade sem erro, as mesmas contagens de bots, mensagens, pedidos, aparelhos, templates, ambientes, tarefas e passagens, e as tabelas de rotinas vazias. Dentro do contêiner, o fuso `America/Sao_Paulo` deu a hora certa. Contêiner, volume e cópia de prova removidos. |
+| Antes da troca | A CI da `main` em `dc240df` aprovada nos três jobs. Nenhum turno em andamento, nenhum pedido pendente, nenhuma tarefa pronta ou rodando e nenhuma linha de log em dez minutos, nas duas instâncias. Cópia em `/data/backup/antes-dc240df.db` nos dois volumes. |
+| Depois da troca | As duas `healthy` na imagem nova; esquema 13, integridade sem erro e os mesmos dados. `/healthz` 200 e uma rota de `/v1` sem token com 401, por loopback e pelos dois endereços do túnel. O script do backup diário está no lugar e executável. |
+
+Voltar não é mais só trocar a pasta e a etiqueta: a imagem `01e6b74` não abre o esquema 13. Volta-se restaurando a cópia `antes-dc240df.db`, e o que entrou depois da troca se perde. A pasta e a imagem anteriores ficaram no Pi.
+
+A rodada, com o servidor novo, na instância do titular, com um aparelho de teste pareado pelo comando `parear` e conduzido pela API, de dentro do contêiner, como nas rodadas de 07/12:
+
+| O que | Resultado |
+|---|---|
+| A rotina | Criada no ambiente `prova-motor-real`, com o bot do Claude Code no `haiku` na assinatura, sem template, `todo_dia` às 18:36 no fuso `America/Sao_Paulo`, uns quatro minutos à frente. Nasceu desligada e sem próximo horário; ligada, o próximo horário foi 21:36:00 UTC. O pedido mandava responder numa frase, sem ferramenta. |
+| O disparo | A execução saiu no horário exato, com a origem `horario`, o resultado `criada` e a tarefa criada um milissegundo depois. O próximo horário passou para o mesmo minuto do dia seguinte. |
+| A tarefa | Nasceu com o `rotinaId` da rotina e foi pela esteira de Pronta a Rodando e a Concluída, com o desfecho `completa`, numa tentativa de 3,6 s. A resposta foi "Brasília.". Nenhum pedido de aprovação. Gasto: US$ 0,0025, 23.884 tokens de entrada e 7 de saída. |
+| Depois | A rotina foi desligada, sem próximo horário, e o histórico ficou com a execução do horário. O aparelho de teste foi revogado. |
+
+Ficaram no banco do titular a rotina "Rotina de prova (passo 6)", desligada, e a tarefa concluída dela, no ambiente `prova-motor-real`. Seguem ativos só os dois aparelhos do titular: o desktop deste computador e o app da máquina virtual de teste.
+
+Não coberto: a rotina pela tela de um app instalado, que a 0.1.13 não tem: ela chega na próxima versão do desktop, e a tarefa da rotina também não foi olhada no quadro de um app instalado. O disparo com os apps fechados, que depende do aviso push. Uma rotina que pede aprovação, `de_hora_em_hora`, `dias_uteis` e `toda_semana`, o disparo `pulada` e o `perdida` com motor de verdade. O Codex e o Antigravity numa rotina. A agenda de um servidor ligado por mais de um dia.
 
 ## Riscos
 
