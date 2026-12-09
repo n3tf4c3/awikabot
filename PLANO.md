@@ -1921,7 +1921,7 @@ O juiz reprovou de novo, com o Codex, o pedido que, com o Claude Code, na rodada
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `179` a `185`: as duas revisões, a tentativa 2, o "espera você", o texto longo em Rodando e em Concluída, e a tarefa aberta. As tarefas ficaram sem arquivar, e a do juiz parada na pessoa.
 
-Não feito nem visto: a tentativa 2 do Claude Code sem ferramenta, que levaria à segunda revisão com esse motor (vista na rodada seguinte, ver "Duas reprovações seguidas com o bot do Claude Code enquanto outra tarefa roda, no tema claro"); o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: a tentativa 2 do Claude Code sem ferramenta, que levaria à segunda revisão com esse motor (vista na rodada seguinte, ver "Duas reprovações seguidas com o bot do Claude Code enquanto outra tarefa roda, no tema claro"); o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular (visto depois, ver "O limite de turnos com motor de verdade, no tema claro"); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Duas reprovações seguidas com o bot do Claude Code enquanto outra tarefa roda, no tema claro (2026-12-08)
 
@@ -1945,7 +1945,30 @@ Na tentativa 2, o bot escreveu que não conferiu a pasta "porque o pedido proíb
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `186` a `191`: as duas revisões, a tentativa 2, o "espera você", o Runbook com o texto longo concluído e a tarefa aberta. O texto longo terminou antes da primeira captura do quadro do Runbook; o que mostra ele rodando é a lateral, em todas as capturas do quadro do prova-motor-real. As tarefas ficaram sem arquivar, e a do juiz parada na pessoa.
 
-Não feito nem visto: o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: o atualizador do próprio app na máquina virtual; o limite de turnos simultâneos com motor de verdade, que pede um quinto bot no servidor, criado pelo titular (visto na rodada seguinte, ver "O limite de turnos com motor de verdade, no tema claro"); "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+
+### O limite de turnos com motor de verdade, no tema claro (2026-12-08)
+
+Na rodada seguinte, o titular autorizou criar um quinto bot no servidor do Pi, para esgotar o limite de turnos simultâneos com motor de verdade. O servidor roda com o padrão, `AWIKA_TURNOS_SIMULTANEOS` 4 (`env.ts`), e tinha quatro bots. O app da máquina virtual, na 0.1.12, foi conduzido por dentro dela como nas anteriores. Ninguém aprovou nem negou nada, e nenhum pedido de aprovação foi feito.
+
+O bot novo, "Quinto", foi criado pelo formulário "Novo bot" do app: Claude Code, Haiku, cor automática (saiu rosa) e acesso "Padrão do motor". Com cinco bots, a lista de bots do formulário de tarefa ganhou uma linha, e o "Salvar" desceu de y=715 para y=753. O primeiro roteiro clicou no lugar antigo, as duas primeiras tarefas não foram salvas, e o clique no ambiente seguinte tirou o formulário da tela sem perguntar; o roteiro foi refeito com a posição nova.
+
+| Passo | Na tela | No servidor (UTC) |
+|---|---|---|
+| Quatro turnos | Na lateral, os quatro bots com "respondendo…", o Runbook e o Prova dos blocos com "1 rodando" | Duas tarefas sem template e duas conversas, todas pedindo um texto longo sem ferramentas: a do bot do Codex no Runbook, em Rodando às 19:13:59,2; a do bot do Claude Code no `haiku`, no ambiente Prova dos blocos, às 19:14:03,1; a conversa do Scout 2 às 19:14:11,2; a do bot Prova dos blocos às 19:14:20,3. Os dois últimos rodam no modelo padrão do Claude Code |
+| A conversa do quinto | Na conversa do Quinto, "O servidor já está com o máximo de respostas em andamento.", em âmbar, acima do campo, que manteve o texto | A recusa, 429 `limite_de_turnos`; nenhuma mensagem gravada |
+| A tarefa do quinto na fila | No quadro do prova-motor-real, o cartão em Pronta com "Tirar da fila"; na lateral, o ambiente com "1 na fila" | Pronta às 19:14:32,3, e a esteira não a despachou |
+| Uma vaga se abre | Numa captura, o Scout 2 ainda com "respondendo…" e a tarefa em Pronta; na seguinte, o Scout 2 sem nada, o cartão em Rodando com "rodando…" e "Parar", o Quinto com "respondendo…" e o ambiente com "1 rodando" | Rodando às 19:15:09,4, 37,1 s depois de entrar em Pronta, e Concluída às 19:15:12,4, com "pronto", US$ 0,0025 |
+| O resto termina | — | A tarefa do Claude Code em Concluída às 19:15:51,2 (108,1 s, 32.297 caracteres, US$ 0,0128); a do Codex às 19:16:27,1 (147,9 s, 37.847 caracteres, custo nulo). As conversas do Scout 2 e do bot Prova dos blocos ficaram com 11.639 e 14.558 caracteres |
+| O quinto, depois | Na conversa do Quinto, o mesmo aviso e o texto no campo; o "Enviar" mandou a mensagem, e o bot respondeu "pronto" | A mensagem e a resposta às 19:18:44,4 |
+
+O limite valeu para conversa e tarefa juntas, como está em `docs/servidor.md`: com quatro turnos de verdade rodando, a conversa do quinto bot foi recusada na hora, e a tarefa dele esperou em Pronta até a primeira vaga, sem ninguém mexer. A largada veio entre duas capturas, as mesmas em que a conversa do Scout 2 terminou. O app não manda de novo a mensagem recusada: ela fica no campo até a pessoa enviar.
+
+O aviso da recusa é da sessão, não do bot (`sessao.aviso`, desenhado por `desenhar_conversa`): depois da recusa, a conversa do Scout 2, aberta pelo roteiro, mostrou o mesmo "O servidor já está com o máximo de respostas em andamento.", embora a mensagem dele tivesse sido aceita. Um clique no "Enviar" do Scout 2 com o campo vazio, por engano do roteiro, tirou o aviso numa captura, e ele voltou na seguinte, sem mensagem nova no banco; o motivo não foi visto. Na conversa do Quinto, o aviso ainda estava lá antes do envio que deu certo.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `192` a `198`: o formulário do bot novo, a recusa na conversa, a tarefa em Pronta com "1 na fila", a última captura antes da largada, a tarefa rodando, o aviso na conversa do Scout 2 e a resposta do Quinto. As tarefas ficaram sem arquivar, e o Quinto ficou no servidor.
+
+Não feito nem visto: a revisão do juiz esperando vaga, que também ocupa uma (`reservarVaga`); o atualizador do próprio app na máquina virtual; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
