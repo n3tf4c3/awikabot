@@ -48,7 +48,7 @@ Cinco fluxos, cada um conferido no aparelho:
 4. Aprovar ou negar uma ação pelo celular, com aviso push mesmo com o app fechado.
 5. Ver o que está rodando e o histórico depois de o servidor reiniciar.
 
-Fica fora da primeira versão: app web, computador ou VM para o bot, apps conectados (Gmail, Slack), voz, salas com vários bots, importação de times e temas. Rotinas agendadas e webhooks são as candidatas à segunda versão. O app de desktop para Windows e Mac, pedido em 23/11, está planejado como etapa 6, sem data. As equipes de bots, com mais de um motor e com modelos de decisão, pedidas em 26/11, estão planejadas como etapa 7, também sem data.
+Fica fora da primeira versão: app web, computador ou VM para o bot, apps conectados (Gmail, Slack), voz, salas com vários bots, importação de times e temas. Rotinas agendadas e webhooks são as candidatas à segunda versão; as rotinas, pedidas em 09/12, estão planejadas como etapa 9, sem data, e os webhooks seguem de fora. O app de desktop para Windows e Mac, pedido em 23/11, está planejado como etapa 6, sem data. As equipes de bots, com mais de um motor e com modelos de decisão, pedidas em 26/11, estão planejadas como etapa 7, também sem data.
 
 ## Arquitetura
 
@@ -101,6 +101,8 @@ Um bot executa comandos, então o servidor equivale a um terminal remoto no Pi.
    Verificar: um pedido feito a uma equipe, no aparelho, com dois motores diferentes, cada ação aprovada pela pessoa e a entrega conferida por um decisor.
 8. Esteira de tarefas, pedida em 02/12: ambientes com mais de um bot, templates, tarefas que andam por colunas e o acesso (assinatura ou chave de API) escolhido em cada bot. Ver "Etapa 8: plano da esteira de tarefas". Em 02/12 foram feitos os passos 1 e 2, no servidor, por teste: ver "Etapa 8, passo 1: resultado do acesso por bot e dos templates" e "Etapa 8, passo 2: resultado do ambiente e das tarefas no servidor". O passo 3 está feito no desktop, com o quadro (ver "Etapa 8, passo 3: resultado do quadro no desktop"); o celular ainda não tem quadro, e nenhum turno de tarefa rodou com motor real.
    Verificar: num ambiente com dois bots, uma tarefa criada no quadro, rodada por um bot, revisada e concluída, com cada ação aprovada pela pessoa.
+9. "Precisa de você" e rotinas agendadas, pedidas em 09/12, depois da leitura do Orca: uma lista só com tudo o que espera a pessoa, em todos os bots e ambientes, com aviso também para a tarefa que para na Revisão; e rotinas que criam uma tarefa na esteira em horário marcado. Nada está feito. Ver "Etapa 9: plano do 'Precisa de você' e das rotinas agendadas".
+   Verificar: com os apps fechados, uma rotina dispara no horário, a tarefa roda, para na Revisão, o aviso chega e a pessoa a encontra na lista e decide.
 
 ## Etapa 0: resultado (2026-11-23)
 
@@ -2940,6 +2942,96 @@ Não feito nem visto:
 
 O que falta do passo 5 é a tela no celular e ver o fim de um turno de verdade de cada motor.
 
+## Etapa 9: plano do "Precisa de você" e das rotinas agendadas (2026-12-09)
+
+Pedido do titular em 09/12, depois da leitura do Orca (ver "Referência: Orca em 2026-12-09"): trazer dele duas ideias, a lista única do que espera a pessoa e as rotinas agendadas. Só as ideias; nenhum código dele entra. Nada disto está feito.
+
+Hoje o que espera a pessoa está espalhado. O pedido de aprovação aparece na conversa do bot ou na tarefa aberta, e gera aviso. A tarefa que para na Revisão à espera da pessoa só tem o selo "espera você" no cartão, com o quadro aberto: não gera aviso, e a lateral não marca o ambiente (`docs/limitacoes.md`). A esteira parada depois de uma partida só se vê no quadro. E nada começa por horário: toda tarefa é criada pela pessoa, e a fila não tem relógio.
+
+### Conceitos
+
+| Conceito | O que é | O que muda |
+|---|---|---|
+| Pendência | Algo que só anda quando a pessoa age. | Novo como lista. Cada pendência já existe no servidor; falta juntá-las. |
+| Rotina | Um horário e o molde de uma tarefa: título, descrição, ambiente, bot, template e prioridade. | Novo. A cada disparo, cria uma tarefa em Pronta. |
+| Execução | O registro de um disparo: quando, o que deu e qual tarefa nasceu. | Novo. É o histórico da rotina. |
+
+As pendências do começo:
+
+| Pendência | Onde já está | O que a lista abre |
+|---|---|---|
+| Pedido de aprovação | Tabela `aprovacoes`, pendente. | A conversa do bot, ou a tarefa, quando o pedido é de tarefa. |
+| Tarefa em Revisão que espera a pessoa | Tabela `tarefas`, coluna `revisao`, desfecho `revisao_sem_decisao` ou `revisao_sem_acordo`. | A tarefa. |
+| Tarefa em Falhou | Tabela `tarefas`, coluna `falhou`, não arquivada. | A tarefa. |
+| Esteira parada | Memória do servidor, como em `GET /v1/esteira`. | O quadro. |
+
+### Premissas
+
+| Premissa | Base |
+|---|---|
+| A lista é uma leitura, não uma tabela. | Cada pendência já tem dono no banco ou na memória. Uma rota junta tudo, e não há estado novo para divergir do que o quadro e a conversa mostram. |
+| A lista não decide nada. | Ela leva a pessoa ao cartão ou à tarefa. Aprovar e negar continuam só nos botões do cartão, e "Aprovar entrega", só com a tarefa aberta (`docs/desktop-quadro.md`). |
+| A lista não ganha evento próprio. | Os eventos de hoje bastam para mantê-la: `aprovacao_pedida`, `aprovacao_resolvida`, `tarefa_salva` e `esteira_mudou`. Com `ressincronizar`, o app busca a lista de novo. |
+| O aviso da Revisão não leva conteúdo. | É a regra do aviso de aprovação: só o nome do bot e os ids, nunca o título da tarefa, a entrega ou o comentário do juiz. |
+| A rotina cria tarefa; não roda turno. | A tarefa criada entra em Pronta e segue a esteira inteira: fila, limite de turnos, cartão de aprovação, juiz e gasto. Nada disso é refeito para a rotina. |
+| O relógio é da agenda, não da fila. | A fila continua sem relógio (`docs/decisoes.md`). A agenda guarda um relógio só, até o próximo disparo, e criar a tarefa em Pronta já é um dos gatilhos de `despachar()`. |
+| Disparo perdido não se recupera. | É a regra da etapa 4: depois de uma queda, nada volta a rodar sozinho. O horário que passou com o servidor fora fica no histórico como `perdida`, e a rotina espera o horário seguinte. |
+| A rotina não se acumula. | Enquanto a tarefa do disparo anterior estiver em Pronta, Rodando ou Revisão, o disparo seguinte é `pulada`. Sem isso, a esteira parada ou um cartão sem resposta empilharia tarefas iguais. |
+| A rotina nasce desligada, e só a pessoa liga. | Com token de aparelho, como numa aprovação. "Rodar agora" serve para ver a tarefa antes de ligar o horário. |
+| O horário é uma predefinição, com fuso. | De hora em hora, todo dia, dias úteis ou toda semana, com hora, minuto e fuso da IANA. O servidor tem quatro dependências, uma delas o `core`, e o cron pediria um leitor próprio ou mais uma. Ver "Decisões que são do titular". |
+| Restaurar desliga todas as rotinas. | Um banco restaurado num ambiente descartável dispararia as rotinas de produção. Entra no `restaurar.sh`, no mesmo ponto do `revogar-todos`. |
+| Tudo entra sem quebrar os apps publicados. | Recursos e eventos novos, campos opcionais. O tipo da pendência é texto com formato, sem enum, como o `desfecho` da tarefa: o app antigo ignora o tipo que não conhece. |
+
+### Contrato
+
+- `GET /v1/pendencias` devolve a lista: de cada pendência, o tipo, desde quando espera e os ids do bot, da tarefa, do ambiente e do pedido, os que houver. Não leva o resumo do pedido nem o título da tarefa: o app os tira do que já guarda.
+- O aviso push e o aviso do sistema ganham um segundo caso, a tarefa que espera a revisão da pessoa, com o id da tarefa no lugar do id do pedido. No desktop, o aviso deixa de ser preso ao id de um pedido de aprovação.
+- A rotina é um recurso novo, em `/v1/rotinas`: criar, editar, ligar e desligar, apagar, `rodar` e a lista das execuções. Eventos `rotina_salva` e `rotina_apagada`.
+- A execução tem o momento, o resultado (`criada`, `pulada` ou `perdida`), a causa e o id da tarefa criada.
+- A tarefa ganha o campo `rotinaId`, opcional e nulo nas criadas pela pessoa.
+- O formulário de rotina repete regra entre o esquema e o desktop, como o de tarefa: entra uma tabela de casos em `packages/core/casos`, e o contrato em Rust é gerado de novo.
+- Rotas novas entram abaixo da autenticação, com linha no teste das rotas protegidas. Teto de rotinas por servidor em `LIMITES`.
+
+### Passos
+
+1. **Pendências no servidor**: a rota, o esquema e o aviso push da Revisão.
+   Verificar: por teste e pelo `pnpm verificar`, com o motor simulado: um pedido pendente, uma tarefa em Revisão que espera a pessoa, uma tarefa em Falhou e a esteira parada entram na lista e saem dela quando resolvidos; a rota recusa sem token; o aviso da Revisão sai sem título e sem conteúdo.
+2. **"Precisa de você" no desktop**: a entrada na lateral, com a contagem; a lista; o clique que leva à tarefa ou à conversa; e o aviso do sistema para a Revisão, que fecha a limitação de hoje. A tela nova entra em `com_algo_por_cima`, no Esc e em `ao_responder_aviso`.
+   Verificar: teste que clica em cada linha da lista, e a prova visual no Windows e no macOS.
+3. **"Precisa de você" no celular**: a lista como entrada do app. O celular não tem quadro: o pedido de aprovação abre a conversa do bot, e a tarefa aparece sem ação, até a segunda parte do passo 3 da etapa 8.
+   Verificar: no aparelho, um pedido que chega com o app aberto entra na lista, e o toque leva ao cartão.
+4. **Rotinas no servidor**: as tabelas, as rotas, a agenda com o relógio dela, o histórico, o "rodar agora" e o desligar na restauração.
+   Verificar: por teste, com relógio de mentira: o disparo cria a tarefa em Pronta e a esteira a pega; com a anterior viva, o disparo é `pulada`; o horário que passou com o servidor fora vira `perdida` e nada roda na partida; a rotina desligada não dispara; o horário de verão e a virada do dia noutro fuso, por tabela de casos; o teto. E o fuso resolvido na imagem arm64. Fluxo novo no `docs/fluxos.md` e no `pnpm verificar`.
+5. **Rotinas no desktop**: a tela, aberta pelo cabeçalho do quadro, como a dos templates; o formulário; ligar e desligar; "rodar agora"; o histórico.
+   Verificar: teste que clica nos botões novos e a prova visual.
+6. **Com motor de verdade no Pi**: uma rotina de um bot, com o servidor publicado e o app instalado.
+   Verificar: um disparo visto do horário à tarefa concluída. Com os apps fechados, depende de o aviso push chegar a um aparelho, o que a etapa 3 ainda deve.
+
+### Fica fora
+
+- **Webhook como gatilho**: pede uma rota sem token de aparelho, e hoje tudo em `/v1` exige token, menos o pareamento.
+- **Gatilho por evento de fora** (Slack, GitHub, Linear, e-mail): no Orca passa por uma nuvem dele, que guarda texto. O PLANO promete nenhum relay de terceiros.
+- **Pré-checagem por comando**: no Orca, um comando do sistema decide se o disparo roda. Aqui seria um comando rodando sem cartão.
+- **Outras ideias lidas no Orca**, sem plano: a pergunta com respostas de um toque, que é o quarto degrau da escada da etapa 7; o uso da assinatura à vista; a memória do bot em Markdown; e uma cópia da pasta por tarefa.
+
+### Decisões que são do titular
+
+- **Falhou na lista**: este plano assume que entra. A tarefa em Falhou fica lá até a pessoa mandar de novo ou arquivar, e uma falha antiga esquecida ocupa a lista.
+- **Cron**: este plano assume só as predefinições. O cron entra depois, se elas não bastarem.
+- **Acesso do bot de uma rotina**: a rotina dispara turnos sem ninguém digitar, mais longe do uso comum de uma assinatura do que a esteira. Exigir chave de API no bot de uma rotina, ou só avisar no formulário. Este plano assume o aviso.
+- **A tarefa concluída de uma rotina**: fica em Concluída até a pessoa arquivar, e uma rotina diária põe uma por dia no quadro; ou o disparo seguinte arquiva a anterior concluída. Este plano assume que fica.
+- **Ordem com o resto**: sem o aviso push num aparelho, a rotina que pede aprovação com tudo fechado falha em 15 minutos. O passo 6 espera o push; os passos 1 a 5, não.
+
+### Riscos
+
+- **O cartão que vence de madrugada**: a rotina roda num horário em que ninguém olha, o bot pede um comando, e o pedido expira em 15 minutos. Enquanto o push não chega a um aparelho, a rotina só serve bem para tarefa que não pede aprovação, ou com alguém por perto.
+- **Termos de uso**: ver "Acesso do bot de uma rotina". A saída segura continua sendo chave de API.
+- **Gasto sem ninguém olhando**: uma rotina gasta a cada disparo. Os freios são o intervalo mínimo de uma hora, o teto de rotinas e a regra de não acumular. O gasto aparece por tarefa; não há total por rotina.
+- **Relógio do servidor**: se a placa voltar de uma queda de energia com a hora errada, uma rotina dispara fora de hora ou é dada como perdida. A agenda confia no relógio do sistema.
+- **Quadro e arquivadas crescendo**: cada disparo deixa uma tarefa. O ambiente guarda até 200 tarefas não arquivadas, e as arquivadas não têm teto nem página.
+- **Vagas**: rotinas no mesmo horário disputam o limite de turnos com a conversa, como a esteira já faz.
+- **Regra repetida no app**: quem mantém a lista viva pelos eventos repete, no app, a regra de quando uma tarefa espera a pessoa. O desktop já a tem, para o selo "espera você"; ela ganha tabela de casos comum, ou os dois lados divergem.
+
 ## Riscos
 
 - Aprovação: um comando aprovado roda com os direitos do contêiner e alcança tudo o que está no volume, inclusive o login do motor. A proteção é a pessoa ler o comando no cartão.
@@ -2956,6 +3048,7 @@ O que falta do passo 5 é a tela no celular e ver o fim de um turno de verdade d
 - Túnel: o subdomínio foi escolhido em 26/11, `api.awikabot.com`, e o serviço do túnel está no compose (`docs/tunel.md`). O túnel foi criado no painel e ligado ao servidor do Pi em 26/11 (ver "Servidor no Pi pelo túnel"). Segue em aberto se o endereço ganha uma proteção na frente, além do pareamento.
 - App de desktop: a conta de desenvolvedor da Apple, sem a qual o Mac não tem release nem atualizador, e um Mac para ver a tela de verdade. Até lá, a tela do Mac é conferida só na CI. Ver "Passo 5: plano do macOS".
 - Papéis, motores e decisores: um decisor de fora como terceiro no caminho, a pasta da equipe e a vez da etapa 7 diante do que falta na primeira versão. Ver "Etapa 7: plano dos papéis, dos motores e dos decisores".
+- "Precisa de você" e rotinas agendadas: a tarefa em Falhou na lista, o cron, o acesso do bot de uma rotina, o destino da tarefa concluída de uma rotina e a vez da etapa 9 diante do aviso push. Ver "Etapa 9: plano do 'Precisa de você' e das rotinas agendadas".
 
 ## Referência: OpenMausBot em 2026-11-23
 
@@ -2964,3 +3057,14 @@ Lido no repositório `milind-soni/OpenMausBot`, release v0.1.177; lojas não con
 - Servidor que executa os bots pelas CLIs `claude`, `codex` e `grok`, com app desktop em Electron e interface web. Licença Apache-2.0; nomes e mascote são marca registrada.
 - Apps oficiais de iOS e Android existem nas lojas, segundo documentos e issues, com código fechado desde 06/10 e push com app fechado ainda desligado.
 - Ritmo: 12 releases em 8 dias, mais de 1.500 commits por semana, 1.310 issues e PRs abertos, 9.371 arquivos. Por isso um fork não se sustenta.
+
+## Referência: Orca em 2026-12-09
+
+Lido na página `orca.dev/bots`, no repositório `stablyai/orca` e na documentação que ele traz: bots, automações, celular, notificações, uso e orquestração. Do código, só os nomes dos arquivos. Lojas e app não conferidos.
+
+- Um ambiente de desenvolvimento com agentes, em Electron, com apps de iOS e Android e um servidor remoto. Licença MIT. O repositório tem 43.881 arquivos, quase tudo TypeScript.
+- Os bots rodam no computador da pessoa, com a assinatura dela no Claude Code, no Codex ou em outro agente. Slack, GitHub, Linear e webhooks chegam por uma nuvem do próprio Orca, que segura o pedido por até um dia e guarda o corpo de um webhook por até sete.
+- A permissão padrão de uma conversa é o acesso total. O modo de aprovação é repassado ao agente, e a documentação diz que nenhuma dessas opções é garantia.
+- O aviso push pode levar texto do projeto e do agente; não há modo sem conteúdo.
+- "Quem pode pedir" deixa outra pessoa usar o bot com o acesso e a assinatura do dono.
+- Ideias que ficam: a lista "Needs you", as automações com horário, que nascem desligadas, têm "rodar agora" e histórico, a pergunta com respostas prontas, o uso da assinatura à vista e a memória do bot em arquivos Markdown. As duas primeiras são a etapa 9.
