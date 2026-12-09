@@ -134,8 +134,9 @@ impl Janela {
         sessao.formulario = None;
         sessao.motores = None;
         sessao.pendencias = None;
-        // Ele ficaria por baixo da tela de templates, que está por cima de tudo: quem o abriu quer vê-lo.
-        sessao.sair_da_tela_de_templates();
+        // Ele ficaria por baixo da tela de templates ou de rotinas, que estão por cima de tudo: quem o
+        // abriu quer vê-lo.
+        sessao.sair_das_telas_do_cabecalho();
         sessao.aberturas_do_quadro += 1;
         let formulario = FormularioDoQuadro { abertura: sessao.aberturas_do_quadro, qual };
         self.foco_pendente = formulario.campos().first().map(|campo| campo.focus_handle(cx));
@@ -163,6 +164,7 @@ impl Janela {
     /// o formulário de template cujo template sumiu também fecha.
     pub(in crate::janela) fn conferir_formulario_do_quadro(&mut self, cx: &mut Context<Self>) {
         self.conferir_formulario_de_template(cx);
+        self.conferir_formulario_de_rotina(cx);
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         let Some(formulario) = &mut sessao.formulario_do_quadro else { return };
         if formulario.ambiente_id().is_some_and(|ambiente_id| sessao.quadro.ambiente(ambiente_id).is_none()) {

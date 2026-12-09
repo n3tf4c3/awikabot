@@ -29,6 +29,7 @@ pub mod preferencias;
 pub mod quadro;
 pub mod rascunho;
 pub mod recarga;
+pub mod rotinas;
 #[cfg(feature = "teste-suporte")]
 pub mod servidor_de_teste;
 pub mod sessao;

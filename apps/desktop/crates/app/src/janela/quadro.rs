@@ -1,6 +1,6 @@
 //! O quadro de tarefas na janela: a seção "Ambientes" da lateral e, no lugar da conversa, as
 //! colunas do ambiente aberto, com o cartão de cada tarefa. Os formulários, a tarefa aberta com
-//! arquivadas e a tela de templates ficam nos submódulos ao lado.
+//! arquivadas e as telas de templates e de rotinas ficam nos submódulos ao lado.
 //!
 //! O que o quadro guarda e as regras de quem vence entre a foto, o fluxo e as respostas ficam em
 //! `awikabot_cliente::quadro`, sem GPUI; as regras dos formulários, em
@@ -21,12 +21,14 @@ use super::{Janela, Leitura, SessaoAberta, Tela, botao, e_o_cartao, posicao_na_c
 use crate::tema;
 
 mod formularios;
+mod rotinas;
 mod tarefa;
 mod templates;
 #[cfg(test)]
 mod testes;
 
 pub(super) use formularios::FormularioDoQuadro;
+pub(super) use rotinas::TelaDeRotinas;
 pub(super) use templates::TelaDeTemplates;
 
 /// O que a área central mostra quando não há formulário de bot nem tela "Motores" por cima.
@@ -39,7 +41,8 @@ pub(super) enum Lugar {
 
 /// O quadro de um ambiente, aberto no lugar da conversa. O bot selecionado e o rascunho dele não
 /// mudam enquanto isso: voltar cai na mesma conversa. No lugar das colunas pode estar uma tarefa
-/// aberta, e por cima das duas, a lista de arquivadas. Por cima de tudo, a tela de templates.
+/// aberta, e por cima das duas, a lista de arquivadas. Por cima de tudo, a tela de templates ou a
+/// de rotinas, uma de cada vez.
 pub(super) struct QuadroAberto {
     pub(super) ambiente_id: String,
     /// A tarefa aberta pelo cartão dela, no lugar das colunas.
@@ -49,11 +52,13 @@ pub(super) struct QuadroAberto {
     /// A tela de templates, por cima de tudo o que o quadro mostra. Mora aqui para sair junto com
     /// o quadro: quem vai a um bot ou a outro ambiente a deixa para trás.
     templates: Option<TelaDeTemplates>,
+    /// A tela de rotinas, no mesmo lugar da de templates: abrir uma fecha a outra.
+    rotinas: Option<TelaDeRotinas>,
 }
 
 impl QuadroAberto {
     fn novo(ambiente_id: String) -> Self {
-        Self { ambiente_id, tarefa: None, arquivadas: None, templates: None }
+        Self { ambiente_id, tarefa: None, arquivadas: None, templates: None, rotinas: None }
     }
 
     /// A tarefa cujo painel está na tela: a arquivada aberta pela lista ou, sem a lista por cima, a
@@ -215,9 +220,36 @@ impl SessaoAberta {
         }
     }
 
+    /// Tira a tela de rotinas da frente, com o formulário que ela tiver, como a de templates.
+    /// Devolve `true` se ela estava aberta.
+    pub(super) fn sair_da_tela_de_rotinas(&mut self) -> bool {
+        let Lugar::Quadro(aberto) = &mut self.lugar else { return false };
+        if aberto.rotinas.take().is_none() {
+            return false;
+        }
+        self.aberturas_de_tarefa += 1;
+        self.aviso_do_quadro = None;
+        true
+    }
+
+    /// Tira da frente a tela de templates e a de rotinas, as do cabeçalho do quadro. Devolve `true`
+    /// se uma delas estava aberta.
+    pub(super) fn sair_das_telas_do_cabecalho(&mut self) -> bool {
+        let templates = self.sair_da_tela_de_templates();
+        self.sair_da_tela_de_rotinas() || templates
+    }
+
+    /// A tela de rotinas, quando aberta no quadro.
+    pub(super) fn tela_de_rotinas(&self) -> Option<&TelaDeRotinas> {
+        match &self.lugar {
+            Lugar::Quadro(aberto) => aberto.rotinas.as_ref(),
+            Lugar::Conversa => None,
+        }
+    }
+
     /// Há uma tela, ou um formulário, por cima do que escolhe os cartões de aprovação com botões e
     /// da leitura da tarefa aberta: a lista "Precisa de você", a tela "Motores", o formulário de
-    /// bot, o do quadro ou a tela de templates. O que está por baixo não está na tela, e ninguém
+    /// bot, o do quadro ou a tela de templates ou de rotinas. O que está por baixo não está na tela, e ninguém
     /// decide o que não vê.
     pub(super) fn com_algo_por_cima(&self) -> bool {
         self.pendencias.is_some()
@@ -225,6 +257,7 @@ impl SessaoAberta {
             || self.motores.is_some()
             || self.formulario_do_quadro.is_some()
             || self.tela_de_templates().is_some()
+            || self.tela_de_rotinas().is_some()
     }
 
     /// A tarefa está aberta e à vista: é a que foi aberta pelo cartão, sem a lista de arquivadas
@@ -235,10 +268,13 @@ impl SessaoAberta {
     }
 
     /// Para onde o teclado vai quando o que estava por cima fecha: o primeiro campo do formulário
-    /// de template ou do quadro, se há um aberto; senão o campo de mensagem, na conversa, ou a
+    /// de template, de rotina ou do quadro, se há um aberto; senão o campo de mensagem, na conversa, ou a
     /// própria janela, no quadro, que não tem campo.
     pub(super) fn foco_do_lugar(&self, da_janela: &FocusHandle, cx: &App) -> FocusHandle {
-        let da_tela = self.tela_de_templates().and_then(|templates| templates.campos().first().copied());
+        let da_tela = self
+            .tela_de_templates()
+            .and_then(|templates| templates.campos().first().copied())
+            .or_else(|| self.tela_de_rotinas().and_then(|rotinas| rotinas.campos().first().copied()));
         let do_formulario = self.formulario_do_quadro.as_ref().and_then(|formulario| formulario.campos().first().copied());
         if let Some(campo) = da_tela.or(do_formulario) {
             return campo.focus_handle(cx);
@@ -681,9 +717,11 @@ impl Janela {
         let nome = quadro.ambiente(&aberto.ambiente_id).map(|ambiente| ambiente.nome.clone()).unwrap_or_default();
         // Abaixo do cabeçalho: a lista de arquivadas, com a arquivada aberta por cima dela; sem a
         // lista, a tarefa aberta; sem tarefa aberta, as colunas.
-        // A tela de templates vem antes de tudo isso (D3): o que estava por baixo continua lá.
+        // As telas de templates e de rotinas vêm antes de tudo isso (D3): o que estava por baixo
+        // continua lá.
         let centro = match (&aberto.templates, &aberto.arquivadas, aberto.tarefa_na_tela()) {
             (Some(templates), _, _) => Self::desenhar_templates(sessao, templates, cx).into_any_element(),
+            (None, ..) if let Some(rotinas) = &aberto.rotinas => Self::desenhar_rotinas(sessao, rotinas, cx).into_any_element(),
             (None, _, Some(tarefa)) => self.desenhar_tarefa_aberta(sessao, tarefa, descendo, cx).into_any_element(),
             (None, Some(arquivadas), None) => Self::desenhar_arquivadas(sessao, arquivadas, cx).into_any_element(),
             (None, None, None) => {
@@ -737,6 +775,12 @@ impl Janela {
                             .text_color(tema::texto_forte())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(nome),
+                    )
+                    .child(
+                        botao("rotinas", "Rotinas", false)
+                            .flex_none()
+                            .debug_selector(|| "rotinas".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.abrir_rotinas(cx))),
                     )
                     .child(
                         botao("templates", "Templates", false)

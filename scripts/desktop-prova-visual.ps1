@@ -6,7 +6,7 @@
 # nova sem puxar a leitura para o fim, percorrer o quadro de tarefas (criar um ambiente e uma tarefa
 # pelos formulários, ver as tarefas mudarem de coluna, abrir uma tarefa pela conversa do bot e
 # aprovar o pedido dela pelo teclado, arquivar, ver as arquivadas e os templates, criar um template
-# que pede a revisão do juiz, receber o aviso do sistema da tarefa que parou em Revisão, abri-la
+# que pede a revisão do juiz, criar uma rotina, ligá-la, rodá-la agora e ver o histórico dela, receber o aviso do sistema da tarefa que parou em Revisão, abri-la
 # pela lista "Precisa de você", aprovar a entrega dela e ler a conta de
 # uma tarefa, com o que o motor informou e com o que ele não informou), fechar e reabrir
 # com a sessão que estava no cofre do sistema, no tema claro, recolher e abrir a barra dos bots,
@@ -292,6 +292,11 @@ $abrirTarefaDoBot = @(900, 99)   # na conversa de um bot sem mensagens, que roda
 $voltarAoQuadro = @(286, 82)     # na tarefa aberta
 $arquivarDoCartao = @(899, 182)  # o botão do primeiro cartão da coluna Concluída
 $primeiraArquivada = @(500, 127) # a primeira linha da lista de arquivadas
+$cabecalhoRotinas = @(547, 27)   # à esquerda do "Templates", no cabeçalho do quadro
+$novaRotina = @(841, 82)         # na tela de rotinas
+$primeiraRotina = @(304, 152)    # o título da primeira linha da lista de rotinas
+$ligarPrimeiraRotina = @(919, 161) # e o "Ligar" dela, no fim da linha
+$rodarRotina = @(767, 112)       # no formulário da rotina que existe, ao lado do estado dela; medido no Windows em 09/12
 $novoTemplate = @(831, 82)       # na tela de templates
 $fecharTemplates = @(932, 82)
 $templatePeloJuiz = @(396, 401)  # no formulário de template: a segunda opção da lista "Revisão",
@@ -545,6 +550,45 @@ try {
     Clicar $fecharTemplates[0] $fecharTemplates[1]
     Start-Sleep -Milliseconds 800
 
+    # --- Rotinas: a lista, o formulário, ligar, rodar agora e o histórico ------------------
+    # A rotina nova abre no ambiente aberto, com o bot selecionado na lateral e o fuso do sistema.
+    Clicar $cabecalhoRotinas[0] $cabecalhoRotinas[1]
+    Start-Sleep -Milliseconds 1000
+    Capturar '58-rotinas-vazia.png'
+    Clicar $novaRotina[0] $novaRotina[1]
+    Start-Sleep -Milliseconds 800
+    Digitar 'Conferir o site'
+    Capturar '59-formulario-de-rotina-com-o-aviso-do-acesso.png'
+    Tecla 0x0D                 # Enter no título salva
+    Start-Sleep -Milliseconds 1200
+    $rotinas = @((Pedir 'GET' '/v1/rotinas' $null $outro.token).rotinas)
+    Exigir ($rotinas.Count -eq 1 -and $rotinas[0].titulo -eq 'Conferir o site' -and $rotinas[0].ambienteId -eq $ambiente.id -and $rotinas[0].frequencia -eq 'todo_dia' -and -not $rotinas[0].ligada) 'a rotina do formulario no servidor, no ambiente aberto, todo dia e desligada'
+    "fuso da rotina nova: $($rotinas[0].fuso)"
+    Clicar $ligarPrimeiraRotina[0] $ligarPrimeiraRotina[1]
+    Start-Sleep -Milliseconds 1200
+    $rotina = (Pedir 'GET' '/v1/rotinas' $null $outro.token).rotinas[0]
+    Exigir ($rotina.ligada -and $rotina.proximoDisparo -gt 0) 'a rotina ligada pelo botao da linha, com o proximo horario'
+    Capturar '60-rotina-ligada.png'
+    Clicar $primeiraRotina[0] $primeiraRotina[1]
+    Start-Sleep -Milliseconds 1200
+    Clicar $rodarRotina[0] $rodarRotina[1]
+    Start-Sleep -Milliseconds 1500
+    $execucoes = @((Pedir 'GET' "/v1/rotinas/$($rotina.id)/execucoes" $null $outro.token).execucoes)
+    Exigir ($execucoes.Count -eq 1 -and $execucoes[0].origem -eq 'agora' -and $execucoes[0].resultado -eq 'criada' -and $execucoes[0].tarefaId) 'o "Rodar agora" no historico da rotina, com a tarefa criada'
+    Exigir ((Pedir 'GET' '/v1/rotinas' $null $outro.token).rotinas[0].proximoDisparo -eq $rotina.proximoDisparo) 'o "Rodar agora" sem mexer no proximo horario'
+    # A tarefa da rotina roda e termina antes dos passos seguintes, que contam as colunas.
+    EsperarColuna $execucoes[0].tarefaId 'concluida' $outro.token
+    Capturar '61-rotina-aberta-depois-de-rodar.png'
+    Rolar $meioDaConversa[0] $meioDaConversa[1] -20
+    Capturar '62-historico-da-rotina.png'
+    Tecla 0x1B                 # Esc fecha o formulário, e depois a tela
+    Start-Sleep -Milliseconds 500
+    Clicar $ligarPrimeiraRotina[0] $ligarPrimeiraRotina[1]   # desligada, a rotina não dispara durante a prova
+    Start-Sleep -Milliseconds 1000
+    Exigir (-not (Pedir 'GET' '/v1/rotinas' $null $outro.token).rotinas[0].ligada) 'a rotina desligada pelo botao da linha'
+    Tecla 0x1B
+    Start-Sleep -Milliseconds 600
+
     # --- A revisão: o juiz reprova duas vezes, a tarefa espera a pessoa, e ela aprova a entrega ---
     # A marca na descrição é o que faz o juiz simulado reprovar. Aprovada, a tarefa sai da coluna
     # Revisão, que some: os passos seguintes encontram o quadro com as colunas de antes. A revisão
@@ -654,6 +698,11 @@ try {
     Clicar $cabecalhoTemplates[0] $cabecalhoTemplates[1]
     Start-Sleep -Milliseconds 1000
     Capturar '51-templates-no-tema-claro.png'
+    Tecla 0x1B
+    Start-Sleep -Milliseconds 600
+    Clicar $cabecalhoRotinas[0] $cabecalhoRotinas[1]
+    Start-Sleep -Milliseconds 1000
+    Capturar '63-rotinas-no-tema-claro.png'
     Tecla 0x1B
     Start-Sleep -Milliseconds 600
     Clicar $novaTarefa[0] $novaTarefa[1]

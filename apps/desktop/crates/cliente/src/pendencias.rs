@@ -369,7 +369,7 @@ mod testes {
     fn quadro_com(ambientes: Vec<Ambiente>, tarefas: Vec<Tarefa>, andando: bool) -> Quadro {
         let mut quadro = Quadro::default();
         let revisao = quadro.revisao();
-        let foto = Foto::Pronta { ambientes, tarefas, templates: Vec::new(), esteira: Esteira { andando } };
+        let foto = Foto::Pronta { ambientes, tarefas, templates: Vec::new(), rotinas: Some(Vec::new()), esteira: Esteira { andando } };
         assert!(quadro.aplicar_foto(foto, revisao));
         quadro
     }

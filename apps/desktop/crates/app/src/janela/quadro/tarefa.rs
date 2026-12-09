@@ -540,7 +540,8 @@ impl Janela {
         let abertura = sessao.aberturas_de_tarefa;
         let mut aberta = TarefaAberta::nova(abertura, tarefa_id, None);
         aberta.mostrar_pedido = aprovacao_id.map(str::to_owned);
-        sessao.lugar = Lugar::Quadro(Box::new(QuadroAberto { ambiente_id, tarefa: Some(aberta), arquivadas: None, templates: None }));
+        sessao.lugar =
+            Lugar::Quadro(Box::new(QuadroAberto { ambiente_id, tarefa: Some(aberta), arquivadas: None, templates: None, rotinas: None }));
         self.buscar_tarefa_aberta(credencial, abertura, tarefa_id, cx);
     }
 
@@ -549,8 +550,8 @@ impl Janela {
     /// "Arquivadas", no cabeçalho do quadro: a lista é buscada a cada abertura.
     pub(super) fn abrir_arquivadas(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
-        // A tela de templates a esconderia: quem pediu as arquivadas quer vê-las.
-        if sessao.sair_da_tela_de_templates() {
+        // A tela de templates ou a de rotinas a esconderia: quem pediu as arquivadas quer vê-las.
+        if sessao.sair_das_telas_do_cabecalho() {
             self.foco_pendente = Some(self.foco.clone());
             cx.notify();
         }

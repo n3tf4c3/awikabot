@@ -10,11 +10,11 @@
 //!   só acrescenta o item desconhecido, não tira nem troca nada, e a busca é refeita;
 //! - o item tirado não volta por uma lista atrasada nem por uma resposta atrasada.
 //!
-//! Os ambientes, as tarefas e os templates do quadro são três destas (`quadro.rs`).
+//! Os ambientes, as tarefas, os templates e as rotinas do quadro são quatro destas (`quadro.rs`).
 
 use std::collections::{HashMap, HashSet};
 
-use crate::contrato::{Ambiente, Tarefa, Template};
+use crate::contrato::{Ambiente, Rotina, Tarefa, Template};
 
 /// O que tem um id do servidor.
 pub trait ComId {
@@ -34,6 +34,12 @@ impl ComId for Tarefa {
 }
 
 impl ComId for Template {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+impl ComId for Rotina {
     fn id(&self) -> &str {
         &self.id
     }

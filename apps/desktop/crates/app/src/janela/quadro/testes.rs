@@ -9,12 +9,13 @@ use awikabot_cliente::api::Api;
 use awikabot_cliente::contrato::{
     Ambiente, AmbienteEntrada, Aprovacao, AprovacaoEstado, Bot, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, GastoDaTarefa,
     ListaMensagens, ListaPassagens, ListaTarefas, Mensagem, MensagemEstado, MensagemPapel, MovimentoDaTarefa, MovimentoDaTarefaPara,
-    PedidoTurno, RevisaoDeTemplate, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada, limites,
+    PedidoTurno, RevisaoDeTemplate, Rotina, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada, limites,
 };
 use awikabot_cliente::fluxo::{Conexao, Sinal};
 use awikabot_cliente::formulario_tarefa::{ErrosTarefa, ErrosTemplate, edicao_do_template, validar_template};
 use awikabot_cliente::gasto::{NADA_MEDIDO, conta_da_tarefa};
 use awikabot_cliente::quadro::{COMENTARIO_DO_REVISOR, NotaDaPassagem, RevisaoNaTela, linha_da_passagem, revisao_na_tela};
+use awikabot_cliente::rotinas::{CamposRotina, ErrosRotina, edicao_de_ligar, fuso_no_formato, mensagem_do_horario, validar_rotina};
 use awikabot_cliente::servidor_de_teste::{Portao, RespostaFalsa, ServidorDeTeste, ServidorFalso, enviar_direto};
 use awikabot_cliente::sessao::Sessao;
 use gpui::{Entity, SystemNotificationResponse, TestAppContext, VisualTestContext};
@@ -26,6 +27,7 @@ use super::super::testes::{
 };
 use super::super::{DoFluxo, no_fim};
 use super::formularios::{FormularioDeAmbiente, FormularioDeTarefa, Qual};
+use super::rotinas::{AVISO_DE_ROTINA_APAGADA, FormularioDeRotina, SERVIDOR_SEM_ROTINAS};
 use super::templates::{AVISO_DE_TEMPLATE_APAGADO, FormularioDeTemplate, PedidoDeTemplate};
 use super::*;
 
@@ -3602,7 +3604,7 @@ fn apagar_um_template_em_uso_vira_frase_o_formulario_fica_e_o_template_ainda_se_
     janela.read_with(&cx, |janela, _| {
         assert_eq!(
             aviso_do_quadro(janela).as_deref(),
-            Some("Há tarefa usando este template. Conclua ou arquive a tarefa, ou troque o template dela.")
+            Some("Há tarefa ou rotina usando este template. Conclua ou arquive a tarefa, ou troque o template dela ou da rotina.")
         );
         // O formulário fica, pronto para outro pedido, com o que a pessoa tinha.
         assert!(do_template(janela).is_some_and(|formulario| formulario.pedido.is_none()));
@@ -4236,3 +4238,430 @@ fn a_recusa_do_servidor_vira_frase_no_formulario_de_template_e_a_do_token_desfaz
 }
 
 mod pendencias;
+
+// --- A tela de rotinas ------------------------------------------------------------------
+
+fn tela_de_rotinas(janela: &Janela) -> Option<&TelaDeRotinas> {
+    aberta(janela)?.tela_de_rotinas()
+}
+
+fn da_rotina(janela: &Janela) -> Option<&FormularioDeRotina> {
+    tela_de_rotinas(janela)?.formulario.as_ref()
+}
+
+/// A tela de rotinas está aberta, na lista e sem formulário.
+fn na_lista_de_rotinas(janela: &Janela) -> bool {
+    tela_de_rotinas(janela).is_some_and(|tela| tela.formulario.is_none())
+}
+
+fn rotinas_no_app(janela: &Janela) -> Vec<Rotina> {
+    aberta(janela).map(|sessao| sessao.quadro.rotinas().to_vec()).unwrap_or_default()
+}
+
+fn rotinas_no_servidor(credencial: &Credencial) -> Vec<Rotina> {
+    Api::new().listar_rotinas(credencial).expect("rotinas no servidor").rotinas
+}
+
+/// O que o formulário de rotina tem, como iria ao servidor, e os avisos que os campos mostram.
+fn campos_da_rotina_na_tela(janela: &Entity<Janela>, cx: &mut VisualTestContext) -> (CamposRotina, ErrosRotina) {
+    cx.run_until_parked();
+    janela.read_with(cx, |janela, cx| {
+        let formulario = da_rotina(janela).expect("formulário de rotina");
+        (formulario.campos(cx), formulario.erros(cx))
+    })
+}
+
+/// Rola o formulário de rotina até o fim com a roda do mouse: o histórico e "Apagar rotina" ficam
+/// abaixo da janela de teste.
+fn rolar_o_formulario_da_rotina_ao_fim(cx: &mut VisualTestContext) {
+    let corpo = area(cx, "formulario-de-rotina");
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: corpo.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1_000_000.))),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    cx.run_until_parked();
+}
+
+/// O elemento está na tela e inteiro dentro da janela, onde um clique o alcança.
+fn dentro_da_janela(cx: &mut VisualTestContext, seletor: &'static str) -> bool {
+    let janela = area(cx, "formulario-de-rotina");
+    cx.debug_bounds(seletor).is_some_and(|area| area.top() >= janela.top() && area.bottom() <= janela.bottom())
+}
+
+/// Quantas linhas o histórico do formulário de rotina tem, depois de buscado.
+fn execucoes_na_tela(janela: &Janela) -> Option<usize> {
+    da_rotina(janela).filter(|formulario| formulario.historico_pronto()).map(FormularioDeRotina::execucoes)
+}
+
+#[gpui::test]
+fn a_tela_de_rotinas_cria_liga_roda_agora_mostra_o_historico_edita_e_apaga_no_servidor(cx: &mut TestAppContext) {
+    let (_servidor, guardada, bot, ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let credencial = guardada.credencial();
+    esperar(&mut cx, &janela, "o servidor com rotinas", |janela| {
+        aberta(janela).is_some_and(|sessao| sessao.quadro.tem_rotinas() == Some(true))
+    });
+
+    // O botão está no cabeçalho do quadro; a lista toma o lugar das colunas, e o cabeçalho fica.
+    assert!(na_tela(&mut cx, "rotinas") && na_tela(&mut cx, "coluna-backlog"));
+    clicar(&mut cx, "rotinas");
+    janela.read_with(&cx, |janela, _| assert!(na_lista_de_rotinas(janela)));
+    assert!(na_tela(&mut cx, "nova-rotina") && na_tela(&mut cx, "fechar-rotinas") && !na_tela(&mut cx, "coluna-backlog"));
+    assert!(!na_tela(&mut cx, "rotina-0") && !na_tela(&mut cx, "servidor-sem-rotinas"));
+
+    // O formulário abre no ambiente aberto, com o bot, todo dia às 9:00 e o fuso do sistema, e avisa
+    // do acesso do bot. Só a rotina que existe se liga, roda e se apaga.
+    clicar(&mut cx, "nova-rotina");
+    assert!(na_tela(&mut cx, "salvar-rotina") && na_tela(&mut cx, "cancelar-rotina") && na_tela(&mut cx, "aviso-do-acesso"));
+    assert!(!na_tela(&mut cx, "apagar-rotina") && !na_tela(&mut cx, "rodar-rotina") && !na_tela(&mut cx, "ligar-rotina"));
+    assert!(!na_tela(&mut cx, "historico-da-rotina") && !na_tela(&mut cx, "rotina-dia-0"));
+    let (campos, erros) = campos_da_rotina_na_tela(&janela, &mut cx);
+    assert_eq!((campos.ambiente_id.as_str(), campos.bot_id.as_str()), (ambiente.id.as_str(), bot.id.as_str()));
+    assert_eq!((campos.frequencia.as_str(), campos.hora, campos.minuto, campos.dia_da_semana), ("todo_dia", 9, 0, None));
+    assert!(fuso_no_formato(&campos.fuso), "o fuso do sistema: {:?}", campos.fuso);
+    assert_eq!(erros, ErrosRotina::default());
+
+    // Sem título, o aviso aparece no campo e nada sai do app.
+    clicar(&mut cx, "salvar-rotina");
+    assert!(na_tela(&mut cx, "aviso-do-titulo-da-rotina"));
+    assert!(rotinas_no_servidor(&credencial).is_empty());
+
+    // Toda semana: a escolha do dia aparece, com segunda marcada; a pessoa troca para sexta.
+    cx.simulate_input("Conferir o site");
+    assert!(!na_tela(&mut cx, "aviso-do-titulo-da-rotina"));
+    clicar(&mut cx, "rotina-frequencia-3");
+    assert!(na_tela(&mut cx, "rotina-dia-5"));
+    assert_eq!(campos_da_rotina_na_tela(&janela, &mut cx).0.dia_da_semana, Some(1));
+    clicar(&mut cx, "rotina-dia-5");
+    clicar(&mut cx, "rotina-prioridade-2");
+    clicar(&mut cx, "rotina-template-1");
+    clicar(&mut cx, "salvar-rotina");
+    esperar(&mut cx, &janela, "a rotina criada, na lista", |janela| na_lista_de_rotinas(janela) && rotinas_no_app(janela).len() == 1);
+    let criadas = rotinas_no_servidor(&credencial);
+    assert_eq!(criadas.len(), 1);
+    let criada = criadas[0].clone();
+    assert_eq!(
+        (criada.titulo.as_str(), criada.frequencia.as_str(), criada.dia_da_semana, criada.prioridade, criada.ligada),
+        ("Conferir o site", "toda_semana", Some(5), 2, false)
+    );
+    assert!(criada.template_id.is_some());
+    assert!(na_tela(&mut cx, "rotina-0") && na_tela(&mut cx, "estado-da-rotina-0") && na_tela(&mut cx, "ligar-rotina-0"));
+
+    // "Ligar", na linha: o servidor calcula o próximo horário, e o clique não abre o formulário.
+    clicar(&mut cx, "ligar-rotina-0");
+    esperar(&mut cx, &janela, "a rotina ligada", |janela| rotinas_no_app(janela).first().is_some_and(|rotina| rotina.ligada));
+    janela.read_with(&cx, |janela, _| assert!(na_lista_de_rotinas(janela)));
+    let ligada = rotinas_no_servidor(&credencial).remove(0);
+    assert!(ligada.ligada && ligada.proximo_disparo.is_some());
+
+    // O formulário da rotina que existe: o histórico vazio, e "Rodar agora" cria a tarefa e a mostra nele.
+    clicar(&mut cx, "rotina-0");
+    assert!(dentro_da_janela(&mut cx, "rodar-rotina") && dentro_da_janela(&mut cx, "ligar-rotina") && na_tela(&mut cx, "apagar-rotina"));
+    assert!(!dentro_da_janela(&mut cx, "historico-da-rotina"), "o histórico fica embaixo, depois dos botões");
+    esperar(&mut cx, &janela, "o histórico vazio", |janela| execucoes_na_tela(janela) == Some(0));
+    assert!(na_tela(&mut cx, "historico-da-rotina") && !na_tela(&mut cx, "execucao-0"));
+    clicar(&mut cx, "rodar-rotina");
+    esperar(&mut cx, &janela, "o disparo no histórico", |janela| execucoes_na_tela(janela) == Some(1));
+    assert_eq!(rotinas_no_servidor(&credencial)[0].proximo_disparo, ligada.proximo_disparo, "rodar agora não mexe no horário");
+    // "Desligar", no formulário, é a mesma edição.
+    clicar(&mut cx, "ligar-rotina");
+    esperar(&mut cx, &janela, "a rotina desligada", |janela| rotinas_no_app(janela).first().is_some_and(|rotina| !rotina.ligada));
+    assert!(!rotinas_no_servidor(&credencial)[0].ligada);
+    rolar_o_formulario_da_rotina_ao_fim(&mut cx);
+    assert!(dentro_da_janela(&mut cx, "execucao-0"));
+    let execucoes = Api::new().listar_execucoes(&credencial, &criada.id).expect("histórico").execucoes;
+    assert_eq!((execucoes.len(), execucoes[0].origem.as_str(), execucoes[0].resultado.as_str()), (1, "agora", "criada"));
+    let tarefa_id = execucoes[0].tarefa_id.clone().expect("a tarefa criada");
+    esperar(&mut cx, &janela, "a tarefa da rotina no quadro", |janela| coluna_no_app(janela, &tarefa_id).is_some());
+    janela.read_with(&cx, |janela, _| assert!(da_rotina(janela).is_some(), "rodar não fecha o formulário"));
+
+    // Só o título muda: o resto fica como o servidor tem.
+    cx.simulate_keystrokes(&"backspace ".repeat("Conferir o site".len()));
+    cx.simulate_input("Conferir a loja");
+    cx.simulate_keystrokes("enter");
+    esperar(&mut cx, &janela, "a rotina renomeada", |janela| {
+        na_lista_de_rotinas(janela) && rotinas_no_app(janela).first().is_some_and(|rotina| rotina.titulo == "Conferir a loja")
+    });
+    let editada = rotinas_no_servidor(&credencial).remove(0);
+    assert_eq!((editada.frequencia.as_str(), editada.dia_da_semana, editada.ligada), ("toda_semana", Some(5), false));
+
+    // "Apagar rotina" apaga no servidor e volta à lista, sem frase; a tarefa que ela criou fica.
+    clicar(&mut cx, "rotina-0");
+    rolar_o_formulario_da_rotina_ao_fim(&mut cx);
+    clicar(&mut cx, "apagar-rotina");
+    esperar(&mut cx, &janela, "a rotina apagada", |janela| na_lista_de_rotinas(janela) && rotinas_no_app(janela).is_empty());
+    assert!(rotinas_no_servidor(&credencial).is_empty());
+    janela.read_with(&cx, |janela, _| {
+        assert_eq!(aviso_do_quadro(janela), None);
+        assert!(coluna_no_app(janela, &tarefa_id).is_some());
+    });
+
+    // "Cancelar" fecha o formulário sem mandar nada, e "Fechar" volta às colunas.
+    clicar(&mut cx, "nova-rotina");
+    cx.simulate_input("Não vai ficar");
+    clicar(&mut cx, "cancelar-rotina");
+    janela.read_with(&cx, |janela, _| assert!(na_lista_de_rotinas(janela)));
+    assert!(rotinas_no_servidor(&credencial).is_empty());
+    clicar(&mut cx, "fechar-rotinas");
+    janela.read_with(&cx, |janela, _| assert!(tela_de_rotinas(janela).is_none()));
+    assert!(na_tela(&mut cx, "coluna-backlog") && !na_tela(&mut cx, "nova-rotina"));
+}
+
+#[gpui::test]
+fn as_listas_de_ambiente_e_de_bot_levam_a_rotina_a_outro_quadro_e_a_edicao_troca_so_o_bot(cx: &mut TestAppContext) {
+    let (_servidor, guardada, primeiro, ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let credencial = guardada.credencial();
+    let segundo = criar_bot_pela_api(&guardada, "Vigia");
+    let obras: Ambiente = enviar_direto(&credencial, "/v1/ambientes", &AmbienteEntrada { nome: "Obras".into() });
+    esperar(&mut cx, &janela, "o segundo bot e o segundo ambiente no app", |janela| {
+        ambientes_conhecidos(janela) == 2 && aberta(janela).is_some_and(|sessao| sessao.bots.len() == 2)
+    });
+    // O índice de cada opção é a posição na lista que o app desenha.
+    let (do_segundo, do_primeiro, de_obras) = janela.read_with(&cx, |janela, _| {
+        let sessao = aberta(janela).expect("sessão");
+        let bot = |id: &str| sessao.bots.iter().position(|bot| bot.id == id).expect("bot na lista");
+        let de_obras = sessao.quadro.ambientes().iter().position(|outro| outro.id == obras.id).expect("ambiente na lista");
+        (bot(&segundo.id), bot(&primeiro.id), de_obras)
+    });
+
+    clicar(&mut cx, "rotinas");
+    clicar(&mut cx, "nova-rotina");
+    cx.simulate_input("Conferir a obra");
+    assert_eq!(campos_da_rotina_na_tela(&janela, &mut cx).0.ambiente_id, ambiente.id, "abre no ambiente do quadro");
+    clicar(&mut cx, ["rotina-ambiente-0", "rotina-ambiente-1"][de_obras]);
+    clicar(&mut cx, ["rotina-bot-0", "rotina-bot-1"][do_segundo]);
+    let campos = campos_da_rotina_na_tela(&janela, &mut cx).0;
+    assert_eq!((campos.ambiente_id.as_str(), campos.bot_id.as_str()), (obras.id.as_str(), segundo.id.as_str()));
+    clicar(&mut cx, "salvar-rotina");
+    esperar(&mut cx, &janela, "a rotina criada", |janela| na_lista_de_rotinas(janela) && rotinas_no_app(janela).len() == 1);
+    let criada = rotinas_no_servidor(&credencial).remove(0);
+    assert_eq!((criada.ambiente_id.as_str(), criada.bot_id.as_str()), (obras.id.as_str(), segundo.id.as_str()));
+
+    // De volta ao primeiro bot: o ambiente e o título ficam como estavam.
+    clicar(&mut cx, "rotina-0");
+    clicar(&mut cx, ["rotina-bot-0", "rotina-bot-1"][do_primeiro]);
+    rolar_o_formulario_da_rotina_ao_fim(&mut cx);
+    clicar(&mut cx, "salvar-rotina");
+    esperar(&mut cx, &janela, "a rotina com o primeiro bot", |janela| {
+        na_lista_de_rotinas(janela) && rotinas_no_app(janela).first().is_some_and(|rotina| rotina.bot_id == primeiro.id)
+    });
+    let editada = rotinas_no_servidor(&credencial).remove(0);
+    assert_eq!((editada.ambiente_id.as_str(), editada.bot_id.as_str()), (obras.id.as_str(), primeiro.id.as_str()));
+    assert_eq!(editada.titulo, "Conferir a obra");
+}
+
+#[gpui::test]
+fn o_horario_que_nao_se_le_avisa_no_campo_e_o_fuso_que_o_servidor_nao_conhece_vira_frase(cx: &mut TestAppContext) {
+    let (_servidor, guardada, _bot, _ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let credencial = guardada.credencial();
+    clicar(&mut cx, "rotinas");
+    clicar(&mut cx, "nova-rotina");
+    cx.simulate_input("Conferir");
+    // Tab passa pelo título, pela descrição, pelo horário e pelo fuso.
+    cx.simulate_keystrokes("tab tab");
+    cx.simulate_keystrokes(&"backspace ".repeat(5));
+    cx.simulate_input("25:00");
+    clicar(&mut cx, "salvar-rotina");
+    assert!(na_tela(&mut cx, "aviso-do-horario-da-rotina") && !na_tela(&mut cx, "aviso-do-titulo-da-rotina"));
+    assert_eq!(campos_da_rotina_na_tela(&janela, &mut cx).1.horario(), Some(mensagem_do_horario()));
+    assert!(rotinas_no_servidor(&credencial).is_empty());
+
+    // O teclado ficou no horário, o primeiro campo a corrigir.
+    cx.simulate_keystrokes(&"backspace ".repeat(5));
+    cx.simulate_input("7:30");
+    assert!(!na_tela(&mut cx, "aviso-do-horario-da-rotina"));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes(&"backspace ".repeat(limites::FUSO));
+    cx.simulate_input("Marte/Olimpo");
+    let (campos, erros) = campos_da_rotina_na_tela(&janela, &mut cx);
+    assert_eq!((campos.hora, campos.minuto, campos.fuso.as_str(), erros), (7, 30, "Marte/Olimpo", ErrosRotina::default()));
+    clicar(&mut cx, "salvar-rotina");
+    esperar(&mut cx, &janela, "a recusa do servidor", |janela| aviso_do_quadro(janela).is_some());
+    janela.read_with(&cx, |janela, _| {
+        assert_eq!(aviso_do_quadro(janela).as_deref(), Some("O servidor não aceitou os dados. Confira os campos e tente de novo."));
+        assert!(da_rotina(janela).is_some_and(|formulario| formulario.pedido.is_none()), "o formulário fica com o que a pessoa digitou");
+    });
+    assert!(na_tela(&mut cx, "aviso-do-quadro") && na_tela(&mut cx, "salvar-rotina"));
+    assert!(rotinas_no_servidor(&credencial).is_empty());
+}
+
+#[gpui::test]
+fn esc_fecha_uma_camada_de_cada_vez_na_tela_de_rotinas_que_divide_o_lugar_com_a_de_templates(cx: &mut TestAppContext) {
+    let (_servidor, guardada, _bot, ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let credencial = guardada.credencial();
+    clicar(&mut cx, "rotinas");
+    // Na lista não há campo: o Tab não tem para onde ir.
+    cx.simulate_keystrokes("tab");
+    assert_eq!(botao_com_o_teclado(&janela, &mut cx), None);
+    clicar(&mut cx, "nova-rotina");
+    cx.simulate_input("a");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("b");
+    cx.simulate_keystrokes("shift-tab");
+    cx.simulate_input("c");
+    let (campos, _) = campos_da_rotina_na_tela(&janela, &mut cx);
+    assert_eq!((campos.titulo.as_str(), campos.descricao.as_str()), ("ac", "b"));
+
+    // O primeiro Esc fecha o formulário, o segundo a tela, e nada foi salvo.
+    cx.simulate_keystrokes("escape");
+    janela.read_with(&cx, |janela, _| assert!(na_lista_de_rotinas(janela)));
+    cx.simulate_keystrokes("escape");
+    janela.read_with(&cx, |janela, _| {
+        assert!(tela_de_rotinas(janela).is_none());
+        assert_eq!(no_quadro(janela), Some(ambiente.id.as_str()));
+    });
+    assert!(na_tela(&mut cx, "coluna-backlog") && !na_tela(&mut cx, "nova-rotina"));
+    assert!(rotinas_no_servidor(&credencial).is_empty());
+
+    // As duas telas do cabeçalho dividem o lugar: abrir uma fecha a outra.
+    clicar(&mut cx, "rotinas");
+    clicar(&mut cx, "templates");
+    janela.read_with(&cx, |janela, _| assert!(tela_de_rotinas(janela).is_none() && tela_de_templates(janela).is_some()));
+    assert!(na_tela(&mut cx, "novo-template") && !na_tela(&mut cx, "nova-rotina"));
+    clicar(&mut cx, "rotinas");
+    janela.read_with(&cx, |janela, _| assert!(tela_de_rotinas(janela).is_some() && tela_de_templates(janela).is_none()));
+    assert!(na_tela(&mut cx, "nova-rotina") && !na_tela(&mut cx, "novo-template"));
+
+    // "Nova tarefa" e "Arquivadas" tiram a tela da frente; o clique num bot também.
+    clicar(&mut cx, "nova-tarefa");
+    janela.read_with(&cx, |janela, _| assert!(tela_de_rotinas(janela).is_none() && da_tarefa(janela).is_some()));
+    cx.simulate_keystrokes("escape");
+    clicar(&mut cx, "rotinas");
+    clicar(&mut cx, "ver-arquivadas");
+    janela.read_with(&cx, |janela, _| assert!(tela_de_rotinas(janela).is_none()));
+    clicar(&mut cx, "fechar-arquivadas");
+    clicar(&mut cx, "rotinas");
+    clicar(&mut cx, "bot-0");
+    janela.read_with(&cx, |janela, _| assert!(no_quadro(janela).is_none() && tela_de_rotinas(janela).is_none()));
+    clicar(&mut cx, "ambiente-0");
+    janela.read_with(&cx, |janela, _| assert!(tela_de_rotinas(janela).is_none()));
+}
+
+#[gpui::test]
+fn a_rotina_de_outro_aparelho_aparece_na_lista_aberta_e_a_apagada_fecha_o_formulario_com_a_frase(cx: &mut TestAppContext) {
+    let (_servidor, guardada, bot, ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let credencial = guardada.credencial();
+    clicar(&mut cx, "rotinas");
+    let entrada = validar_rotina(&CamposRotina {
+        titulo: "De outro aparelho".into(),
+        ambiente_id: ambiente.id.clone(),
+        bot_id: bot.id.clone(),
+        ..CamposRotina::default()
+    })
+    .expect("válida");
+    let rotina = Api::new().criar_rotina(&credencial, &entrada).expect("criar de outro aparelho");
+    esperar(&mut cx, &janela, "a rotina de outro aparelho", |janela| rotinas_no_app(janela).len() == 1);
+    assert!(na_tela(&mut cx, "rotina-0"));
+
+    clicar(&mut cx, "rotina-0");
+    esperar(&mut cx, &janela, "o histórico vazio", |janela| execucoes_na_tela(janela) == Some(0));
+    // Ligada em outro aparelho: o formulário aberto acompanha o estado dela.
+    Api::new().editar_rotina(&credencial, &rotina.id, &edicao_de_ligar(true)).expect("ligar de outro aparelho");
+    esperar(&mut cx, &janela, "a rotina ligada", |janela| rotinas_no_app(janela).first().is_some_and(|rotina| rotina.ligada));
+    janela.read_with(&cx, |janela, _| assert!(da_rotina(janela).is_some()));
+
+    Api::new().apagar_rotina(&credencial, &rotina.id).expect("apagar de outro aparelho");
+    esperar(&mut cx, &janela, "o formulário fechado", na_lista_de_rotinas);
+    janela.read_with(&cx, |janela, _| {
+        assert_eq!(aviso_do_quadro(janela).as_deref(), Some(AVISO_DE_ROTINA_APAGADA));
+        assert!(rotinas_no_app(janela).is_empty());
+    });
+    assert!(na_tela(&mut cx, "aviso-do-quadro") && !na_tela(&mut cx, "rotina-0") && !na_tela(&mut cx, "salvar-rotina"));
+}
+
+#[gpui::test]
+fn o_servidor_sem_rotinas_mostra_a_frase_e_nao_oferece_rotina_nova(cx: &mut TestAppContext) {
+    let falso =
+        servidor_com_quadro(fluxo_parado, |caminho| foto_de_mentira(caminho, &[ambiente_de_mentira(AMBIENTE_UM, "Loja")], &[], true));
+    let (janela, mut cx) = abrir_no_falso(&falso, cx);
+    esperar(&mut cx, &janela, "a foto sem rotinas", |janela| {
+        aberta(janela).is_some_and(|sessao| sessao.quadro.tem_rotinas() == Some(false))
+    });
+    clicar(&mut cx, "ambiente-0");
+    clicar(&mut cx, "rotinas");
+    assert!(na_tela(&mut cx, "servidor-sem-rotinas") && na_tela(&mut cx, "fechar-rotinas") && !na_tela(&mut cx, "nova-rotina"));
+    assert_eq!(SERVIDOR_SEM_ROTINAS, "Este servidor ainda não tem rotinas. Atualize o servidor para usá-las.");
+    // O quadro segue: só as rotinas faltam.
+    clicar(&mut cx, "fechar-rotinas");
+    assert!(na_tela(&mut cx, "coluna-backlog"));
+}
+
+#[gpui::test]
+fn o_clique_no_aviso_do_sistema_com_a_tela_de_rotinas_aberta_fecha_a_tela_e_leva_ao_pedido(cx: &mut TestAppContext) {
+    let (_servidor, guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+    let (api, credencial) = (Api::new(), guardada.credencial());
+    let ambiente: Ambiente = enviar_direto(&credencial, "/v1/ambientes", &AmbienteEntrada { nome: "Loja".into() });
+    esperar(&mut cx, &janela, "o ambiente na lateral", |janela| ambientes_conhecidos(janela) == 1);
+    clicar(&mut cx, "ambiente-0");
+    clicar(&mut cx, "rotinas");
+    clicar(&mut cx, "nova-rotina");
+    // Com a tela por cima, o pedido que chegar não tem botões: ninguém decide o que não vê.
+    cx.simulate_input("Não vai ficar");
+
+    cx.deactivate_window();
+    let tarefa = por_tarefa_na_fila(&credencial, &ambiente, &bot, "!comando uptime", None);
+    esperar(&mut cx, &janela, "o pedido da tarefa conhecido", |janela| {
+        coluna_no_app(janela, &tarefa.id) == Some(ColunaDaTarefa::Rodando)
+            && aberta(janela).is_some_and(|sessao| sessao.aprovacoes.tarefa_tem_pendente(&tarefa.id))
+    });
+    let avisos = cx.shown_system_notifications();
+    assert_eq!(avisos.len(), 1, "um pedido, um aviso: {avisos:?}");
+
+    // O cartão fica na tarefa, que a tela de rotinas cobria: o clique a tira da frente.
+    cx.simulate_system_notification_response(SystemNotificationResponse { tag: avisos[0].tag.clone(), action_id: None });
+    esperar(&mut cx, &janela, "a tarefa aberta no lugar da tela de rotinas", |janela| {
+        no_quadro(janela) == Some(ambiente.id.as_str())
+            && tela_de_rotinas(janela).is_none()
+            && tarefa_carregada(janela, &tarefa.id)
+            && seqs_da_tarefa(janela).len() == 2
+    });
+    assert!(na_tela(&mut cx, "tarefa-aberta") && na_tela(&mut cx, "aprovar"));
+    assert!(!na_tela(&mut cx, "nova-rotina") && !na_tela(&mut cx, "salvar-rotina"));
+
+    // O teclado ficou na janela: Enter e Espaço não decidem nada, e o pedido segue pendente.
+    assert_eq!(botao_com_o_teclado(&janela, &mut cx), None);
+    cx.simulate_keystrokes("enter space enter");
+    cx.run_until_parked();
+    janela.read_with(&cx, |janela, _| {
+        assert_eq!(estados_dos_pedidos(janela), [AprovacaoEstado::Pendente]);
+        assert!(aberta(janela).is_some_and(|sessao| sessao.decidindo.is_empty()));
+    });
+    assert_eq!(api.listar_aprovacoes(&credencial).expect("pendentes").aprovacoes.len(), 1);
+    clicar(&mut cx, "aprovar");
+    esperar_fora(&mut cx, "a tarefa concluída, no servidor", || coluna_no_servidor(&credencial, &tarefa) == ColunaDaTarefa::Concluida);
+}
+
+#[gpui::test]
+fn o_clique_no_aviso_com_a_tarefa_do_pedido_ja_aberta_por_baixo_da_tela_de_rotinas_traz_a_tarefa_de_volta(cx: &mut TestAppContext) {
+    let falso = falso_com_o_pedido_da_tarefa();
+    let (janela, mut cx) = abrir_o_quadro_no_falso(&falso, cx);
+    clicar(&mut cx, "tarefa-rodando-0");
+    esperar(&mut cx, &janela, "a tarefa aberta", |janela| {
+        tarefa_na_tela(janela).is_some_and(|tarefa| tarefa.tarefa_id == TAREFA_UM && tarefa.carga_da_conversa == Carga::Pronta)
+    });
+    // A tela de rotinas cobre a tarefa, e a janela sai da frente quando um segundo pedido chega.
+    // Este servidor é de antes das rotinas: a tela abre só com a frase, e cobre a tarefa do mesmo jeito.
+    clicar(&mut cx, "rotinas");
+    assert!(na_tela(&mut cx, "servidor-sem-rotinas"));
+    cx.deactivate_window();
+    let pedido = pedido_de_tarefa(PEDIDO_DOIS, Some(TAREFA_UM), AprovacaoEstado::Pendente, 5);
+    chegar_do_fluxo(&janela, &mut cx, Evento::AprovacaoPedida { aprovacao: pedido });
+    let avisos = cx.shown_system_notifications();
+    assert_eq!(avisos.len(), 1, "um pedido, um aviso: {avisos:?}");
+    assert_eq!(pedidos_com_botoes(&janela, &mut cx), Vec::<String>::new());
+
+    // A tarefa do pedido já estava aberta, por baixo: o clique tira a tela da frente e traz os cartões.
+    cx.simulate_system_notification_response(SystemNotificationResponse { tag: avisos[0].tag.clone(), action_id: None });
+    cx.run_until_parked();
+    janela.read_with(&cx, |janela, _| {
+        assert!(tela_de_rotinas(janela).is_none());
+        assert_eq!(id_da_tarefa_na_tela(janela), Some(TAREFA_UM));
+    });
+    assert_eq!(pedidos_com_botoes(&janela, &mut cx), [PEDIDO_UM, PEDIDO_DOIS]);
+    assert!(na_tela(&mut cx, "aprovar") && na_tela(&mut cx, "tarefa-aberta") && !na_tela(&mut cx, "servidor-sem-rotinas"));
+    assert_eq!(botao_com_o_teclado(&janela, &mut cx), None);
+    cx.simulate_keystrokes("enter space");
+    cx.run_until_parked();
+    assert_eq!(decisoes_no_falso(&falso), Vec::<String>::new(), "o aviso só traz a pessoa ao cartão");
+}

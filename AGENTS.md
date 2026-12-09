@@ -70,7 +70,7 @@ Todo workspace declara `lint`, `typecheck` e `test`: `pnpm -r` pula em silêncio
 | túnel da Cloudflare | `docs/tunel.md` |
 | `apps/mobile` | `docs/celular.md` |
 | `apps/desktop`: cliente, sessão, janela, campo de texto, conversa, cartão, tema, ícone, e a lista dos comandos | `docs/desktop.md` |
-| quadro de tarefas e templates no desktop | `docs/desktop-quadro.md` |
+| quadro de tarefas, templates e rotinas no desktop | `docs/desktop-quadro.md` |
 | bandeja do Windows, barra de menus do macOS, abrir com o sistema, segunda abertura do app | `docs/desktop-bandeja.md` |
 | rascunhos do desktop, na memória e no disco | `docs/desktop-rascunhos.md` |
 | atualização do desktop: consulta, download, assinatura, troca do app | `docs/desktop-atualizador.md` |
@@ -151,7 +151,7 @@ Regra nova de uma área entra no doc da área, não aqui. Aqui só entra o que v
 
 ### Desktop: pacote, atualização e dados
 
-- **Quadro de tarefas no desktop**: o estado, as regras de corrida e a aprovação de tarefa só na tarefa aberta ficam no cliente, sem GPUI (`lista_viva.rs`, `quadro.rs`, `formulario_tarefa.rs`), ligados à tela em `janela/quadro.rs`; tela por cima do quadro entra em `com_algo_por_cima`, no Esc e em `ao_responder_aviso`. A lista "Precisa de você" é calculada no app (`pendencias.rs`), e o clique nela e no aviso do sistema seguem `ir_ao_destino` (`docs/desktop-quadro.md`).
+- **Quadro de tarefas no desktop**: o estado, as regras de corrida e a aprovação de tarefa só na tarefa aberta ficam no cliente, sem GPUI (`lista_viva.rs`, `quadro.rs`, `formulario_tarefa.rs`, `rotinas.rs`), ligados à tela em `janela/quadro.rs`; tela por cima do quadro entra em `com_algo_por_cima`, no Esc e em `ao_responder_aviso`. A lista "Precisa de você" é calculada no app (`pendencias.rs`), e o clique nela e no aviso do sistema seguem `ir_ao_destino` (`docs/desktop-quadro.md`).
 - **Instalador se confere no Sandbox, nunca neste computador**: `qa-sandbox.ps1` roda o roteiro numa máquina descartável. Os roteiros de dentro (`qa-sandbox-dentro.ps1` e `ver-atualizacao-dentro.ps1`) instalam o app e desligam a máquina no fim: nunca são chamados direto, nem para provar que a guarda deles recusa. Um Sandbox por vez (`docs/desktop-instalador-e-qa.md`).
 - **A assinatura é a âncora da atualização**: consultar não baixa, baixar não instala, e nenhum texto vindo da rede vira parte de um endereço. Antes de instalar valem a assinatura, o nome do produto e a versão do pacote (`atualizacao.rs`, `confianca.rs`; `docs/desktop-atualizador.md`).
 - **Rascunhos no disco só cifrados, e só da sessão que os escreveu**: `protecao_de_dados.rs` e `guarda_de_rascunhos.rs`. O "Desparear" e a recusa do token pelo servidor apagam o arquivo (`docs/desktop-rascunhos.md`).
