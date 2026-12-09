@@ -1968,7 +1968,7 @@ O aviso da recusa é da sessão, não do bot (`sessao.aviso`, desenhado por `des
 
 As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `192` a `198`: o formulário do bot novo, a recusa na conversa, a tarefa em Pronta com "1 na fila", a última captura antes da largada, a tarefa rodando, o aviso na conversa do Scout 2 e a resposta do Quinto. As tarefas ficaram sem arquivar, e o Quinto ficou no servidor.
 
-Não feito nem visto: a revisão do juiz esperando vaga, que também ocupa uma (`reservarVaga`); o atualizador do próprio app na máquina virtual; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
+Não feito nem visto: a revisão do juiz esperando vaga, que também ocupa uma (`reservarVaga`), e que não se alcança pela tela (ver `docs/limitacoes.md`); o atualizador do próprio app na máquina virtual; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; os dois apps na mesma captura; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
