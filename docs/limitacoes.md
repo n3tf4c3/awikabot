@@ -56,6 +56,7 @@ O que o awikabot ainda não faz, o que só foi provado em parte e o que nunca fo
 - O formulário de rotina avisa sobre o acesso do bot, mas aceita um bot na assinatura: a decisão de exigir chave de API continua do titular.
 - O horário de uma rotina que passou com o servidor fora não roda depois: fica no histórico como `perdida`. A agenda confia no relógio do sistema: se a placa voltar de uma queda de energia com a hora errada, uma rotina dispara fora de hora ou é dada como perdida. Um disparo pode atrasar até um minuto, a espera máxima da agenda.
 - A rotina que pede aprovação num horário em que ninguém olha falha em 15 minutos, com o pedido vencido, enquanto o aviso push não chega a um aparelho.
+- Com motor de verdade, só um disparo foi visto (09/12, no Pi): uma rotina `todo_dia` do Claude Code, criada e ligada pela API, sem pedido de aprovação e com os apps abertos. Nenhum app instalado tem a tela de rotinas ainda, as outras frequências, o `pulada` e o `perdida` só rodaram nos testes, com o motor simulado, e nenhuma rotina rodou com o Codex nem com o Antigravity.
 - Não há total de gasto por rotina: o gasto aparece em cada tarefa que ela criou.
 - Apagar uma rotina anula a referência no banco, nas tarefas que ela criou, mas não publica `tarefa_salva`: um app aberto guarda o `rotinaId` velho até buscar as tarefas de novo.
 - O fuso no arm64 foi conferido na imagem base do servidor, por emulação num PC; não no Pi. As regras de horário de verão vêm da base de fusos do Node da imagem: uma mudança de regra num país só chega com uma imagem nova.
