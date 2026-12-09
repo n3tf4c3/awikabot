@@ -31,6 +31,8 @@ export const LIMITES = {
   chaveDeApi: 512,
   /** A nota de uma passagem de tarefa: o motivo que o juiz deu, ou por que a revisão subiu à pessoa. */
   notaDaPassagem: 2000,
+  /** Pendências que `GET /v1/pendencias` devolve numa resposta; passando disso, a lista diz que há mais. */
+  pendenciasNaLista: 500,
 } as const;
 
 /** Quanto tempo um pedido de aprovação espera pela pessoa antes de ser negado sozinho. */
@@ -539,6 +541,69 @@ export type ListaPassagens = z.infer<typeof EsquemaListaPassagens>;
 /** Resposta de `GET /v1/esteira`. Parada, nenhuma tarefa em Pronta começa. */
 export const EsquemaEsteira = z.object({ andando: z.boolean() });
 export type Esteira = z.infer<typeof EsquemaEsteira>;
+
+// --- Pendências ("Precisa de você") -----------------------------------------
+
+/**
+ * Os tipos de pendência que o servidor conhece hoje. No contrato o tipo é texto, como o desfecho de
+ * uma tarefa: um tipo novo no servidor não invalida a lista num cliente antigo, que ignora o que
+ * não conhece.
+ */
+export const TIPOS_DE_PENDENCIA = {
+  /** Um pedido de aprovação à espera da decisão. */
+  aprovacao: 'aprovacao',
+  /** A esteira não despacha nada até alguém a retomar. */
+  esteiraParada: 'esteira_parada',
+  /** Uma tarefa em Revisão que espera a pessoa: o juiz não decidiu, ou reprovou vezes demais. */
+  revisao: 'revisao',
+  /** Uma tarefa em Falhou: só a pessoa a manda de novo, a devolve ao Backlog ou a arquiva. */
+  falhou: 'falhou',
+} as const;
+export type TipoDePendencia = (typeof TIPOS_DE_PENDENCIA)[keyof typeof TIPOS_DE_PENDENCIA];
+
+/**
+ * Em Revisão, o desfecho da tarefa que ainda espera o juiz. Com qualquer outro, também um que o
+ * cliente não conhece, a tarefa espera a pessoa.
+ */
+export const DESFECHO_QUE_ESPERA_O_JUIZ = 'completa';
+
+/**
+ * A pendência que uma tarefa é, ou `null` se ela não espera a pessoa. É a regra com que o servidor
+ * monta `GET /v1/pendencias`, e com que o app mantém a lista em dia a cada `tarefa_salva`. A tabela
+ * `casos/pendencia-da-tarefa.json` a descreve para os dois lados.
+ */
+export function pendenciaDaTarefa(tarefa: Pick<Tarefa, 'coluna' | 'desfecho' | 'arquivadaEm'>): 'revisao' | 'falhou' | null {
+  if (tarefa.arquivadaEm !== null) return null;
+  if (tarefa.coluna === 'falhou') return TIPOS_DE_PENDENCIA.falhou;
+  if (tarefa.coluna === 'revisao' && tarefa.desfecho !== DESFECHO_QUE_ESPERA_O_JUIZ) return TIPOS_DE_PENDENCIA.revisao;
+  return null;
+}
+
+/**
+ * Algo que só anda quando a pessoa age. Leva o tipo, desde quando espera e os ids de onde está, os
+ * que houver: o resumo do pedido e o título da tarefa não vêm aqui, e o app os tira do que já
+ * guarda. A lista não decide nada: aprovar continua só no cartão, e a entrega, só na tarefa.
+ * - `aprovacao`: `aprovacaoId` e `botId`; `tarefaId` e `ambienteId`, se o pedido é de uma tarefa.
+ * - `revisao` e `falhou`: `tarefaId`, `ambienteId` e `botId`.
+ * - `esteira_parada`: só o tipo e o momento.
+ */
+export const EsquemaPendencia = z.object({
+  tipo: Rotulo,
+  desde: Instante,
+  botId: Id.nullable(),
+  tarefaId: Id.nullable(),
+  ambienteId: Id.nullable(),
+  aprovacaoId: Id.nullable(),
+});
+export type Pendencia = z.infer<typeof EsquemaPendencia>;
+
+/**
+ * Resposta de `GET /v1/pendencias`: os pedidos de aprovação, a esteira parada, as tarefas em
+ * Revisão que esperam a pessoa e as tarefas em Falhou, nessa ordem, e em cada tipo da que espera há
+ * mais tempo em diante. `temMais` diz que a lista passou de `LIMITES.pendenciasNaLista` e foi cortada.
+ */
+export const EsquemaListaPendencias = z.object({ pendencias: z.array(EsquemaPendencia), temMais: z.boolean() });
+export type ListaPendencias = z.infer<typeof EsquemaListaPendencias>;
 
 // --- Eventos (GET /v1/eventos, text/event-stream) ---------------------------
 

@@ -38,6 +38,8 @@ const RESPOSTAS: Record<string, ZodType> = {
   PassagemDaTarefa: core.EsquemaPassagemDaTarefa,
   ListaPassagens: core.EsquemaListaPassagens,
   Esteira: core.EsquemaEsteira,
+  Pendencia: core.EsquemaPendencia,
+  ListaPendencias: core.EsquemaListaPendencias,
   Evento: core.EsquemaEvento,
 };
 

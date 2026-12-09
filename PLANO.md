@@ -101,7 +101,7 @@ Um bot executa comandos, então o servidor equivale a um terminal remoto no Pi.
    Verificar: um pedido feito a uma equipe, no aparelho, com dois motores diferentes, cada ação aprovada pela pessoa e a entrega conferida por um decisor.
 8. Esteira de tarefas, pedida em 02/12: ambientes com mais de um bot, templates, tarefas que andam por colunas e o acesso (assinatura ou chave de API) escolhido em cada bot. Ver "Etapa 8: plano da esteira de tarefas". Em 02/12 foram feitos os passos 1 e 2, no servidor, por teste: ver "Etapa 8, passo 1: resultado do acesso por bot e dos templates" e "Etapa 8, passo 2: resultado do ambiente e das tarefas no servidor". O passo 3 está feito no desktop, com o quadro (ver "Etapa 8, passo 3: resultado do quadro no desktop"); o celular ainda não tem quadro, e nenhum turno de tarefa rodou com motor real.
    Verificar: num ambiente com dois bots, uma tarefa criada no quadro, rodada por um bot, revisada e concluída, com cada ação aprovada pela pessoa.
-9. "Precisa de você" e rotinas agendadas, pedidas em 09/12, depois da leitura do Orca: uma lista só com tudo o que espera a pessoa, em todos os bots e ambientes, com aviso também para a tarefa que para na Revisão; e rotinas que criam uma tarefa na esteira em horário marcado. Nada está feito. Ver "Etapa 9: plano do 'Precisa de você' e das rotinas agendadas".
+9. "Precisa de você" e rotinas agendadas, pedidas em 09/12, depois da leitura do Orca: uma lista só com tudo o que espera a pessoa, em todos os bots e ambientes, com aviso também para a tarefa que para na Revisão; e rotinas que criam uma tarefa na esteira em horário marcado. Em 09/12 foi feito o passo 1, no servidor, por teste: a lista e o aviso push da Revisão, que nenhum app mostra ainda. Ver "Etapa 9: plano do 'Precisa de você' e das rotinas agendadas" e "Etapa 9, passo 1: resultado das pendências no servidor".
    Verificar: com os apps fechados, uma rotina dispara no horário, a tarefa roda, para na Revisão, o aviso chega e a pessoa a encontra na lista e decide.
 
 ## Etapa 0: resultado (2026-11-23)
@@ -3096,7 +3096,7 @@ O que falta do passo 5 é a tela no celular e ver o fim de um turno de verdade d
 
 ## Etapa 9: plano do "Precisa de você" e das rotinas agendadas (2026-12-09)
 
-Pedido do titular em 09/12, depois da leitura do Orca (ver "Referência: Orca em 2026-12-09"): trazer dele duas ideias, a lista única do que espera a pessoa e as rotinas agendadas. Só as ideias; nenhum código dele entra. Nada disto está feito.
+Pedido do titular em 09/12, depois da leitura do Orca (ver "Referência: Orca em 2026-12-09"): trazer dele duas ideias, a lista única do que espera a pessoa e as rotinas agendadas. Só as ideias; nenhum código dele entra. Na data do plano, nada disto estava feito; o passo 1 foi feito no mesmo dia (ver "Etapa 9, passo 1: resultado das pendências no servidor").
 
 Hoje o que espera a pessoa está espalhado. O pedido de aprovação aparece na conversa do bot ou na tarefa aberta, e gera aviso. A tarefa que para na Revisão à espera da pessoa só tem o selo "espera você" no cartão, com o quadro aberto: não gera aviso, e a lateral não marca o ambiente (`docs/limitacoes.md`). A esteira parada depois de uma partida só se vê no quadro. E nada começa por horário: toda tarefa é criada pela pessoa, e a fila não tem relógio.
 
@@ -3183,6 +3183,51 @@ As pendências do começo:
 - **Quadro e arquivadas crescendo**: cada disparo deixa uma tarefa. O ambiente guarda até 200 tarefas não arquivadas, e as arquivadas não têm teto nem página.
 - **Vagas**: rotinas no mesmo horário disputam o limite de turnos com a conversa, como a esteira já faz.
 - **Regra repetida no app**: quem mantém a lista viva pelos eventos repete, no app, a regra de quando uma tarefa espera a pessoa. O desktop já a tem, para o selo "espera você"; ela ganha tabela de casos comum, ou os dois lados divergem.
+
+## Etapa 9, passo 1: resultado das pendências no servidor (2026-12-09)
+
+O servidor passou a dizer, numa rota só, tudo o que espera a pessoa, e a avisar por push quando a revisão de uma tarefa para nela. Nenhuma tela mudou: nenhum app consulta a rota ainda, o desktop só recebeu o contrato gerado de novo, e no celular só entrou um teste. Nenhum motor de verdade rodou, e nenhum aviso chegou a um aparelho.
+
+O que entrou:
+
+- **Contrato** (`packages/core`): `EsquemaPendencia`, com `tipo`, `desde` e os ids `botId`, `tarefaId`, `ambienteId` e `aprovacaoId`, cada um nulo quando não há; `EsquemaListaPendencias`, com `pendencias` e `temMais`; `TIPOS_DE_PENDENCIA` (`aprovacao`, `esteira_parada`, `revisao`, `falhou`); e `LIMITES.pendenciasNaLista`, 500. O tipo é texto com formato de rótulo, sem enum. O contrato em Rust foi gerado de novo, com os dois tipos.
+- **A regra de quando uma tarefa espera a pessoa** virou função do contrato, `pendenciaDaTarefa`, com a tabela `packages/core/casos/pendencia-da-tarefa.json`, de dezoito casos: em Falhou, toda tarefa; em Revisão, a de desfecho diferente de `completa`, também um que o cliente não conheça; arquivada, nenhuma. O servidor a repete em SQL e testa os dois lados contra a mesma tabela. É a tabela comum que o risco "Regra repetida no app" pedia; o desktop ainda não testa a regra dele (`espera_na_revisao`, em `quadro.rs`) contra ela, o que fica para o passo 2.
+- **A rota** (`pendencias.ts`, `app.ts`): `GET /v1/pendencias`, abaixo da autenticação, com a linha no teste das rotas protegidas. É uma leitura, sem tabela nem migração: os pedidos pendentes, com o ambiente da tarefa quando o pedido é de tarefa; a esteira parada; as tarefas em Revisão que pararam na pessoa; e as tarefas em Falhou. Nessa ordem, e em cada tipo da que espera há mais tempo em diante. Não leva resumo de pedido, título nem descrição.
+- **O momento**: o do pedido é o da criação dele; o da tarefa, o da última passagem dela, que a edição não muda; o da esteira parada, o da partida do servidor (`Esteira.paradaDesde()`, só de memória, como o `andando`).
+- **O teto**: os pedidos vêm sempre todos; passando de 500, o corte cai nas tarefas, as de Falhou antes, e `temMais` o diz. Não há página.
+- **O aviso push da Revisão** (`aviso.ts`, `esteira.ts`, `main.ts`): `AvisoPush.avisarRevisao`, "<bot> espera a sua revisão", com o corpo fixo e, nos dados, o id do bot e o da tarefa. Passa pela mesma fila do aviso de pedido, e a tarefa é conferida no banco na hora de sair: a que a pessoa já resolveu não avisa. O serviço tenta entregar por um dia. O canal do Android é o dos pedidos.
+- **De onde o aviso sai**: da esteira, e não do evento `tarefa_salva`. A `Esteira` ganhou a dependência `aoPararNaPessoa`, chamada uma vez, depois do `tarefa_salva`, no veredito que deixa a tarefa à espera da pessoa. Pelo evento, a edição de uma tarefa que já esperava avisaria de novo.
+- **Eventos**: nenhum novo, como o plano previa. `VERSAO_PROTOCOLO` continua 1.
+- **`pnpm verificar`**: o fluxo F9, com seis verificações, no meio das do F8 e sobre as mesmas tarefas. O mapa de fluxos e o runbook ganharam o F9.
+
+Verificado em 09/12, neste computador, com o motor simulado ou de mentira:
+
+| O que o passo pedia | Onde foi visto |
+|---|---|
+| Um pedido pendente entra na lista e sai quando resolvido | `esteira.test.ts`, pela rota, com o pedido feito pelo gancho de um turno de tarefa; F9 do `pnpm verificar`. |
+| Uma tarefa em Revisão que espera a pessoa entra e sai | `esteira.test.ts`, num servidor sem juiz e com juiz de mentira; no F9, a tarefa reprovada duas vezes pelo juiz do motor simulado, que sai quando a pessoa aprova. A que espera o juiz não entra. |
+| Uma tarefa em Falhou entra e sai | `esteira.test.ts` (arquivada e mandada de novo); no F9, a tarefa parada, que sai devolvida ao Backlog. |
+| A esteira parada entra e sai | `esteira.test.ts`, com a partida sobre um banco com tarefa em Pronta; no F9, depois de o processo ser morto e subir de novo, e retomada. |
+| A rota recusa sem token | A lista das rotas protegidas, em `app.test.ts`; F9. |
+| O aviso da Revisão sai sem título e sem conteúdo | `aviso.test.ts`, com a mensagem inteira conferida e sem o título, a descrição, a nota do juiz, o desfecho nem o nome do ambiente; no F9, contra o serviço de push de mentira, um aviso só nas duas reprovações. |
+
+A suíte passou inteira: 234 testes no `core`, 1.167 no celular e 968 no servidor, com `pnpm lint` e `pnpm typecheck`. O `pnpm verificar` passou com 55 de 55. O workspace do desktop, que só recebeu o contrato gerado, passou no `cargo fmt`, no `cargo clippy` e no `cargo test --workspace`, no Windows.
+
+Não verificado:
+
+- A lista num app: nenhum a mostra, e os clientes do celular e do desktop não têm a chamada. Por isso não há caso novo em `contrato-app.test.ts` nem em `tests/contrato.rs`; entram com os passos 2 e 3.
+- A lista e o aviso num servidor com motor de verdade, e o aviso entregue pela Expo a um aparelho, que a etapa 3 ainda deve.
+- A lista com centenas de itens num banco de verdade: o teto foi provado com oito.
+
+Decisões tomadas neste passo, que o titular pode rever:
+
+1. **A partida não avisa.** A tarefa que passa a esperar a pessoa porque o servidor caiu com a entrega no juiz está na lista, mas não gera aviso push: o aviso sai só do veredito. Avisar na partida mandaria, de uma vez, um aviso por tarefa pega pela queda.
+2. **Só a Revisão ganhou aviso.** A tarefa em Falhou e a esteira parada entram na lista sem avisar, como o plano pedia.
+3. **O aviso da Revisão vale um dia** no serviço de push, e usa o canal dos pedidos no Android, o único que o app cria.
+4. **O toque no aviso, no celular de hoje, abre a conversa do bot**, não a tarefa: o app não lê o id da tarefa que o aviso já leva.
+5. **A lista não tem página**, só o teto e o `temMais`. A consulta das tarefas percorre a tabela `tarefas` inteira, as arquivadas inclusive, sem índice próprio. O servidor guarda até 200 ambientes, com até 200 tarefas vivas em cada um, e as arquivadas não têm teto; um índice parcial pede migração, e fica para quando a tabela pesar.
+
+O que ficou registrado como limitação está em `docs/limitacoes.md`, e a regra da área, em `docs/servidor.md` e `docs/aviso-push.md`.
 
 ## Riscos
 

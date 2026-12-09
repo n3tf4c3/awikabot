@@ -33,6 +33,7 @@ pub mod limites {
     pub const RESUMO_APROVACAO: usize = 4000;
     pub const CHAVE_DE_API: usize = 512;
     pub const NOTA_DA_PASSAGEM: usize = 2000;
+    pub const PENDENCIAS_NA_LISTA: usize = 500;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -390,6 +391,24 @@ pub struct ListaPassagens {
 #[serde(rename_all = "camelCase")]
 pub struct Esteira {
     pub andando: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pendencia {
+    pub tipo: String,
+    pub desde: u64,
+    pub bot_id: Option<String>,
+    pub tarefa_id: Option<String>,
+    pub ambiente_id: Option<String>,
+    pub aprovacao_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaPendencias {
+    pub pendencias: Vec<Pendencia>,
+    pub tem_mais: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

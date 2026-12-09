@@ -115,9 +115,13 @@ function servir(env: Env, banco: Banco): void {
 
   const barramento = new Barramento();
   const aprovacoes = new GestorDeAprovacoes({ banco, barramento });
-  // Cada pedido de aprovação também vira aviso push, para chegar ao celular com o app fechado.
-  if (env.AWIKA_AVISO_PUSH !== 'desligado') {
-    const avisoPush = new AvisoPush({ banco, endereco: env.AWIKA_AVISO_PUSH === 'expo' ? undefined : env.AWIKA_AVISO_PUSH });
+  // Cada pedido de aprovação também vira aviso push, para chegar ao celular com o app fechado. A
+  // tarefa cuja revisão para na pessoa também: quem diz quando é a esteira, mais abaixo.
+  const avisoPush =
+    env.AWIKA_AVISO_PUSH === 'desligado'
+      ? null
+      : new AvisoPush({ banco, endereco: env.AWIKA_AVISO_PUSH === 'expo' ? undefined : env.AWIKA_AVISO_PUSH });
+  if (avisoPush) {
     barramento.assinar(undefined, (item) => {
       if (item.evento.tipo === 'aprovacao_pedida') {
         avisoPush.avisarPedido(item.evento.aprovacao).catch(() => console.error('aviso push: falha inesperada'));
@@ -157,7 +161,18 @@ function servir(env: Env, banco: Banco): void {
     aoUso: (pergunta, uso) => esteira?.anotarUsoDoJuiz(pergunta, uso),
   });
   // Criada depois de as tarefas interrompidas virarem falha: com tarefa em Pronta, começa parada.
-  esteira = new Esteira({ banco, turnos, barramento, raiz: trabalho, juiz });
+  esteira = new Esteira({
+    banco,
+    turnos,
+    barramento,
+    raiz: trabalho,
+    juiz,
+    // Só a revisão que para na pessoa com o servidor no ar avisa: a que já esperava antes desta
+    // partida, não.
+    aoPararNaPessoa: (tarefa) => {
+      avisoPush?.avisarRevisao(tarefa).catch(() => console.error('aviso push: falha inesperada'));
+    },
+  });
   const esteiraParada = !esteira.estado().andando;
   const app = criarApp({
     versao: pacote.version,

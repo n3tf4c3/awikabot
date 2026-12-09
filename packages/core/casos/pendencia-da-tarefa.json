@@ -1,0 +1,24 @@
+{
+  "descricao": "Casos da regra que diz se uma tarefa é uma pendência, isto é, se ela espera a pessoa. O contrato (pendenciaDaTarefa, em packages/core/src/index.ts) e o servidor (apps/server/src/pendencias.ts, com a mesma regra escrita em SQL) testam contra esta mesma tabela; o app que mantiver a lista em dia pelo evento tarefa_salva testa contra ela também. O lado TypeScript é a fonte da verdade: se um caso discordar dele, o caso está errado.",
+  "formato": "Cada caso traz a coluna, o desfecho (null antes da primeira tentativa e enquanto a tarefa roda), se a tarefa está arquivada, e a pendência esperada: \"revisao\", \"falhou\" ou null, quando a tarefa não espera a pessoa.",
+  "casos": [
+    { "caso": "no Backlog, antes de rodar", "coluna": "backlog", "desfecho": null, "arquivada": false, "pendencia": null },
+    { "caso": "no Backlog, devolvida depois de falhar", "coluna": "backlog", "desfecho": "falhou", "arquivada": false, "pendencia": null },
+    { "caso": "em Pronta, na fila", "coluna": "pronta", "desfecho": null, "arquivada": false, "pendencia": null },
+    { "caso": "em Pronta, reprovada pelo juiz uma vez", "coluna": "pronta", "desfecho": "completa", "arquivada": false, "pendencia": null },
+    { "caso": "rodando", "coluna": "rodando", "desfecho": null, "arquivada": false, "pendencia": null },
+    { "caso": "em Revisão, com o juiz", "coluna": "revisao", "desfecho": "completa", "arquivada": false, "pendencia": null },
+    { "caso": "em Revisão, sem decisão do juiz", "coluna": "revisao", "desfecho": "revisao_sem_decisao", "arquivada": false, "pendencia": "revisao" },
+    { "caso": "em Revisão, reprovada vezes demais", "coluna": "revisao", "desfecho": "revisao_sem_acordo", "arquivada": false, "pendencia": "revisao" },
+    { "caso": "em Revisão, com um desfecho que este lado não conhece", "coluna": "revisao", "desfecho": "revisao_de_outro_jeito", "arquivada": false, "pendencia": "revisao" },
+    { "caso": "em Revisão, sem desfecho", "coluna": "revisao", "desfecho": null, "arquivada": false, "pendencia": "revisao" },
+    { "caso": "em Revisão à espera da pessoa, arquivada", "coluna": "revisao", "desfecho": "revisao_sem_acordo", "arquivada": true, "pendencia": null },
+    { "caso": "em Falhou, com o turno que falhou", "coluna": "falhou", "desfecho": "falhou", "arquivada": false, "pendencia": "falhou" },
+    { "caso": "em Falhou, parada pela pessoa", "coluna": "falhou", "desfecho": "parada", "arquivada": false, "pendencia": "falhou" },
+    { "caso": "em Falhou, com o pedido de aprovação vencido", "coluna": "falhou", "desfecho": "aprovacao_expirada", "arquivada": false, "pendencia": "falhou" },
+    { "caso": "em Falhou, interrompida por uma partida do servidor", "coluna": "falhou", "desfecho": "interrompida", "arquivada": false, "pendencia": "falhou" },
+    { "caso": "em Falhou, arquivada", "coluna": "falhou", "desfecho": "falhou", "arquivada": true, "pendencia": null },
+    { "caso": "concluída", "coluna": "concluida", "desfecho": "completa", "arquivada": false, "pendencia": null },
+    { "caso": "concluída e arquivada", "coluna": "concluida", "desfecho": "completa", "arquivada": true, "pendencia": null }
+  ]
+}

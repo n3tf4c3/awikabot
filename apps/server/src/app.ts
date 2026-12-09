@@ -24,6 +24,7 @@ import {
   type Dispositivo,
   type InfoDoServidor,
   type ListaMensagens,
+  type ListaPendencias,
   type ModoDeAcesso,
   type Saude,
 } from '@awikabot/core';
@@ -55,6 +56,7 @@ import {
 } from './dispositivos';
 import type { Esteira } from './esteira';
 import { FilaDeEventos, type Barramento, type LimitesDaFila } from './eventos';
+import { listarPendencias } from './pendencias';
 import {
   arquivarTarefa,
   criarTarefa,
@@ -487,6 +489,10 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
   app.get('/v1/esteira', (c) => c.json(deps.esteira.estado()));
 
   app.post('/v1/esteira/retomar', (c) => c.json(deps.esteira.retomar()));
+
+  // "Precisa de você": tudo o que espera a pessoa, em todos os bots e ambientes. Só ids e momentos:
+  // a lista leva ao cartão ou à tarefa, e não decide nada.
+  app.get('/v1/pendencias', (c) => c.json(listarPendencias(deps.banco, deps.esteira.paradaDesde()) satisfies ListaPendencias));
 
   // Uma página de mensagens, da conversa de um bot ou de uma tarefa: as duas saem iguais.
   const responderPagina = (c: Contexto, listar: (antes: number | null, limite: number) => ListaMensagens): Response => {

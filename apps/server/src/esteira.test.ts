@@ -14,6 +14,7 @@ import {
   EsquemaListaBots,
   EsquemaListaMensagens,
   EsquemaListaPassagens,
+  EsquemaListaPendencias,
   EsquemaRespostaPareamento,
   EsquemaTarefa,
   EsquemaTemplate,
@@ -65,6 +66,8 @@ const pausa = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, 
  * entregas; sem ele, o servidor não tem juiz. Com `juizDoMotor`, o juiz é o de verdade (`criarJuiz`)
  * rodando no motor dirigido: o turno dele aparece entre os do motor, e o teste o termina com a
  * resposta e o gasto. `relogio` é o relógio com que o servidor mede a duração dos turnos.
+ * `aoPararNaPessoa` recebe a tarefa cuja revisão parou na pessoa, como o aviso push a recebe no
+ * `main.ts`, e `agora` é o relógio de parede com que a esteira marca quando parou.
  */
 async function montar(
   opcoes: {
@@ -75,6 +78,8 @@ async function montar(
     juiz?: Decisor;
     juizDoMotor?: boolean;
     relogio?: () => number;
+    aoPararNaPessoa?: (tarefa: Tarefa) => void;
+    agora?: () => number;
   } = {},
 ) {
   const banco = opcoes.banco ?? abrirBanco(':memory:');
@@ -107,7 +112,7 @@ async function montar(
         aoUso: (pergunta, uso) => esteira?.anotarUsoDoJuiz(pergunta, uso),
       })
     : opcoes.juiz;
-  esteira = new Esteira({ banco, turnos, barramento, raiz, juiz, relogio: opcoes.relogio });
+  esteira = new Esteira({ banco, turnos, barramento, raiz, juiz, relogio: opcoes.relogio, aoPararNaPessoa: opcoes.aoPararNaPessoa, agora: opcoes.agora });
   const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, aprovacoes, limitador: new LimitadorDeTentativas() });
 
   // Os eventos como saem do barramento, sem passar pelo esquema: um campo a mais apareceria aqui.
@@ -205,6 +210,16 @@ async function montar(
     return (await resposta.json()) as RespostaDoGancho;
   };
   const tipos = (): Evento['tipo'][] => eventos.map((evento) => evento.tipo);
+  /** O que espera a pessoa, como a rota o entrega, conferido contra o contrato. */
+  const pendencias = async () => {
+    const resposta = await pedir('/v1/pendencias');
+    expect(resposta.status).toBe(200);
+    const corpo: unknown = await resposta.json();
+    const lista = EsquemaListaPendencias.parse(corpo);
+    // Nada além do contrato: um campo a mais, como o resumo de um pedido, apareceria aqui.
+    expect(corpo).toEqual(lista);
+    return lista;
+  };
 
   return {
     banco,
@@ -232,6 +247,7 @@ async function montar(
     terminar,
     perguntarAoGancho,
     tipos,
+    pendencias,
   };
 }
 
@@ -1518,3 +1534,200 @@ describe('a revisão da entrega', () => {
     expect(await s.passagensComNota(tarefa.id)).toHaveLength(5);
   });
 });
+
+describe('o que espera a pessoa', () => {
+  type Servidor = Awaited<ReturnType<typeof montar>>;
+  /** Um bot, um ambiente e uma tarefa de um template que pede revisão, já rodando. */
+  const rodarComRevisao = async (s: Servidor, nome = 'Scout') => {
+    const template = await s.criarTemplate({ nome: `Revisado ${nome}`, instrucoes: 'Escreva o teste antes.', revisao: 'juiz' });
+    const bot = await s.criarBot(nome);
+    const ambienteId = await s.criarAmbiente(nome);
+    const tarefa = await s.criarTarefa(ambienteId, { botId: bot.id, templateId: template.id, titulo: 'Trocar o rodapé' });
+    const indice = s.motor.length;
+    expect((await s.mover(tarefa.id)).coluna).toBe('rodando');
+    return { bot, ambienteId, tarefa, turno: s.motor[indice]! };
+  };
+  const resumo = async (s: Servidor) => (await s.pendencias()).pendencias.map((pendencia) => [pendencia.tipo, pendencia.tarefaId]);
+
+  it('o pedido de aprovação, a revisão que parou na pessoa e a tarefa que falhou entram na lista e saem dela quando resolvidos', async () => {
+    const s = await montar();
+    expect(await s.pendencias()).toEqual({ pendencias: [], temMais: false });
+
+    // Um pedido de aprovação de uma tarefa: entra com o bot, a tarefa e o ambiente dela.
+    const comPedido = await s.prepararTarefa();
+    await s.mover(comPedido.tarefa.id);
+    const turnoComPedido = s.motor[0]!;
+    const decisao = s.perguntarAoGancho(turnoComPedido, 'Bash', { command: 'echo esteira' });
+    await esperar(() => s.eventos.some((evento) => evento.tipo === 'aprovacao_pedida'));
+    const pedido = EsquemaListaAprovacoes.parse(await (await s.pedir('/v1/aprovacoes')).json()).aprovacoes[0]!;
+    expect((await s.pendencias()).pendencias).toEqual([
+      { tipo: 'aprovacao', desde: pedido.criadaEm, botId: comPedido.bot.id, tarefaId: comPedido.tarefa.id, ambienteId: comPedido.ambienteId, aprovacaoId: pedido.id },
+    ]);
+    // A tarefa que roda, com ou sem pedido, não é pendência: só o pedido é.
+    expect((await s.pedir(`/v1/aprovacoes/${pedido.id}`, { corpo: { decisao: 'aprovar' } })).status).toBe(200);
+    expect((await decisao).decisao).toBe('allow');
+    expect(await resumo(s)).toEqual([]);
+    await s.terminar(turnoComPedido);
+    expect(await resumo(s)).toEqual([]);
+
+    // Num servidor sem juiz, a revisão para na pessoa na hora.
+    const revisada = await rodarComRevisao(s, 'Revisor');
+    expect(await resumo(s)).toEqual([]);
+    await s.terminar(revisada.turno);
+    const naRevisao = (await s.pendencias()).pendencias;
+    expect(naRevisao).toMatchObject([{ tipo: 'revisao', botId: revisada.bot.id, tarefaId: revisada.tarefa.id, ambienteId: revisada.ambienteId, aprovacaoId: null }]);
+    // O momento é o da passagem que levou a revisão à pessoa.
+    const passagens = EsquemaListaPassagens.parse(await (await s.pedir(`/v1/tarefas/${revisada.tarefa.id}/passagens`)).json()).passagens;
+    expect(naRevisao[0]!.desde).toBe(passagens.at(-1)!.criadaEm);
+
+    // Uma tarefa cujo turno falha vai a Falhou, e entra depois da revisão.
+    const falha = await s.prepararTarefa({ titulo: 'Vai falhar' });
+    await s.mover(falha.tarefa.id);
+    await s.terminar(s.motor.at(-1), { estado: 'falhou' });
+    expect(await resumo(s)).toEqual([
+      ['revisao', revisada.tarefa.id],
+      ['falhou', falha.tarefa.id],
+    ]);
+
+    // A pessoa aprova a entrega e arquiva a que falhou: as duas saem.
+    expect((await s.mover(revisada.tarefa.id, 'concluida')).coluna).toBe('concluida');
+    expect(await resumo(s)).toEqual([['falhou', falha.tarefa.id]]);
+    expect((await s.pedir(`/v1/tarefas/${falha.tarefa.id}/arquivar`, { metodo: 'POST' })).status).toBe(200);
+    expect(await s.pendencias()).toEqual({ pendencias: [], temMais: false });
+  });
+
+  it('a tarefa que falhou e a pessoa manda de novo sai da lista; a que espera o juiz não entra', async () => {
+    const j = criarJuizDaLista();
+    const s = await montar({ juiz: j.juiz });
+    const falha = await s.prepararTarefa();
+    await s.mover(falha.tarefa.id);
+    await s.terminar(s.motor[0], { estado: 'falhou' });
+    expect(await resumo(s)).toEqual([['falhou', falha.tarefa.id]]);
+    expect((await s.mover(falha.tarefa.id)).coluna).toBe('rodando');
+    expect(await resumo(s)).toEqual([]);
+    await s.terminar(s.motor[1]);
+
+    const revisada = await rodarComRevisao(s, 'Revisor');
+    await s.terminar(revisada.turno);
+    await esperar(() => j.perguntas.length === 1);
+    expect(await s.tarefaAgora(revisada.tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'completa' });
+    expect(await resumo(s)).toEqual([]);
+    j.perguntas[0]!({ resposta: 'aprovada', motivo: 'Está completo.' });
+    await esperar(() => obterTarefa(s.banco, revisada.tarefa.id)!.coluna === 'concluida');
+    expect(await resumo(s)).toEqual([]);
+  });
+
+  it('a esteira parada depois de uma partida é uma pendência, com o momento da partida, até a pessoa retomar', async () => {
+    const antes = await montar();
+    const { bot, tarefa } = await antes.prepararTarefa();
+    // A tarefa fica em Pronta porque o servidor de antes saiu com o bot dela ocupado.
+    expect((await antes.conversar(bot.id)).status).toBe(201);
+    expect((await antes.mover(tarefa.id)).coluna).toBe('pronta');
+    expect(antes.esteira!.paradaDesde()).toBeNull();
+    await antes.turnos.pararTodos();
+
+    const s = await montar({ banco: antes.banco, agora: () => 1_765_000_000_000 });
+    expect(s.esteira!.paradaDesde()).toBe(1_765_000_000_000);
+    expect((await s.pendencias()).pendencias).toEqual([
+      { tipo: 'esteira_parada', desde: 1_765_000_000_000, botId: null, tarefaId: null, ambienteId: null, aprovacaoId: null },
+    ]);
+
+    expect((await s.pedir('/v1/esteira/retomar', { metodo: 'POST' })).status).toBe(200);
+    expect(s.esteira!.paradaDesde()).toBeNull();
+    // A tarefa da fila começou: nada mais espera a pessoa.
+    expect(await resumo(s)).toEqual([]);
+    await s.terminar(s.motor[0]);
+  });
+
+  it('a revisão que para na pessoa avisa uma vez, com a tarefa do contrato; a aprovada, a reprovada que volta à fila e a edição da que espera não avisam', async () => {
+    const j = criarJuizDaLista();
+    const avisadas: Tarefa[] = [];
+    const s = await montar({ juiz: j.juiz, aoPararNaPessoa: (tarefa) => avisadas.push(tarefa) });
+    const responder = async (indice: number, resposta: 'aprovada' | 'reprovada'): Promise<void> => {
+      await esperar(() => j.perguntas.length > indice);
+      j.perguntas[indice]!({ resposta, motivo: 'Motivo que não sai no aviso.' });
+    };
+
+    // Aprovada: conclui sem avisar ninguém.
+    const aprovada = await rodarComRevisao(s, 'Um');
+    await s.terminar(aprovada.turno);
+    await responder(0, 'aprovada');
+    await esperar(() => obterTarefa(s.banco, aprovada.tarefa.id)!.coluna === 'concluida');
+    expect(avisadas).toEqual([]);
+
+    // Reprovada uma vez: volta à fila e roda de novo, sem aviso. Reprovada de novo: para na pessoa.
+    const reprovada = await rodarComRevisao(s, 'Dois');
+    await s.terminar(reprovada.turno);
+    await responder(1, 'reprovada');
+    await esperar(() => obterTarefa(s.banco, reprovada.tarefa.id)!.coluna === 'rodando');
+    expect(avisadas).toEqual([]);
+    await s.terminar(s.motor.at(-1));
+    await responder(2, 'reprovada');
+    await esperar(() => obterTarefa(s.banco, reprovada.tarefa.id)!.desfecho === 'revisao_sem_acordo');
+    expect(avisadas).toHaveLength(1);
+    // O que chega a quem avisa é a tarefa do contrato: sem a sessão do motor e sem a nota da revisão.
+    expect(EsquemaTarefa.parse(avisadas[0])).toEqual(avisadas[0]);
+    expect(avisadas[0]).toMatchObject({ id: reprovada.tarefa.id, botId: reprovada.bot.id, coluna: 'revisao', desfecho: 'revisao_sem_acordo' });
+    // O aviso sai depois de os apps saberem da mudança.
+    expect(s.eventos.at(-1)).toMatchObject({ tipo: 'tarefa_salva', tarefa: { id: reprovada.tarefa.id, desfecho: 'revisao_sem_acordo' } });
+
+    // A pessoa edita a tarefa que espera por ela: os apps são avisados, e nenhum aviso novo sai.
+    expect((await s.pedir(`/v1/tarefas/${reprovada.tarefa.id}`, { metodo: 'PATCH', corpo: { prioridade: 3 } })).status).toBe(200);
+    expect(avisadas).toHaveLength(1);
+
+    // Sem decisão: o juiz falha, e a revisão para na pessoa com outro aviso.
+    const semDecisao = await rodarComRevisao(s, 'Tres');
+    await s.terminar(semDecisao.turno);
+    await esperar(() => j.falhas.length > 3);
+    j.falhas[3]!();
+    await esperar(() => obterTarefa(s.banco, semDecisao.tarefa.id)!.desfecho === 'revisao_sem_decisao');
+    expect(avisadas.map((tarefa) => [tarefa.id, tarefa.desfecho])).toEqual([
+      [reprovada.tarefa.id, 'revisao_sem_acordo'],
+      [semDecisao.tarefa.id, 'revisao_sem_decisao'],
+    ]);
+  });
+
+  it('quem avisa e quebra não desfaz a revisão: a tarefa fica gravada e na lista', async () => {
+    const s = await montar({
+      aoPararNaPessoa: () => {
+        throw new Error('o serviço de aviso quebrou');
+      },
+    });
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno);
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao' });
+    expect(await resumo(s)).toEqual([['revisao', tarefa.id]]);
+  });
+
+  it('a tarefa que já esperava a pessoa antes da partida está na lista, e a partida não avisa de novo', async () => {
+    const j = criarJuizDaLista();
+    const antes = await montar({ juiz: j.juiz });
+    const { tarefa, turno } = await rodarComRevisao(antes);
+    await antes.terminar(turno);
+    await esperar(() => j.perguntas.length === 1);
+    // O servidor cai com a entrega no juiz: a partida seguinte a leva à pessoa.
+    expect(marcarRevisoesInterrompidas(antes.banco)).toBe(1);
+
+    const avisadas: Tarefa[] = [];
+    const s = await montar({ banco: antes.banco, aoPararNaPessoa: (avisada) => avisadas.push(avisada) });
+    expect(await resumo(s)).toEqual([['revisao', tarefa.id]]);
+    s.esteira!.despachar();
+    expect(avisadas).toEqual([]);
+  });
+});
+
+/** Um juiz que guarda como responder e como falhar cada pergunta, na ordem em que chegaram. */
+function criarJuizDaLista() {
+  const perguntas: ((resposta: unknown) => void)[] = [];
+  const falhas: (() => void)[] = [];
+  const juiz: Decisor = {
+    id: 'juiz:da-lista',
+    prazoMs: 5000,
+    decidir: () =>
+      new Promise<unknown>((ok, erro) => {
+        perguntas.push(ok);
+        falhas.push(() => erro(new Error('o turno do juiz não terminou completo')));
+      }),
+  };
+  return { juiz, perguntas, falhas };
+}

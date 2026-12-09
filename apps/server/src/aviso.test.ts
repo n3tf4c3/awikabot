@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ESPERA_APROVACAO_MS, normalizarCodigoPareamento, type Aprovacao } from '@awikabot/core';
-import { AvisoPush, CANAL_DE_APROVACOES, type Buscar, type MensagemDeAviso } from './aviso';
+import { criarAmbiente } from './ambientes';
+import { AvisoPush, CANAL_DE_APROVACOES, VALIDADE_DO_AVISO_DA_REVISAO_MS, type Buscar, type MensagemDeAviso } from './aviso';
 import { abrirBanco, type Banco } from './banco';
 import { criarBot } from './bots';
 import { autenticar, criarCodigo, enderecosDeAviso, gravarEnderecoDeAviso, parear, revogar, revogarTodos } from './dispositivos';
@@ -44,6 +45,23 @@ function servico(responder: (mensagens: MensagemDeAviso[]) => Response | Promise
 }
 
 const tudoCerto = (mensagens: MensagemDeAviso[]) => Response.json({ data: mensagens.map((_, i) => ({ status: 'ok', id: `recibo-${i}` })) });
+
+/** Um serviço de push que segura cada resposta até o teste soltar. */
+function servicoQueSegura() {
+  const soltar: (() => void)[] = [];
+  const { recebidos, buscar } = servico(
+    (mensagens) =>
+      new Promise<Response>((ok) => {
+        soltar.push(() => ok(tudoCerto(mensagens)));
+      }),
+  );
+  return { recebidos, buscar, soltar };
+}
+
+const esperarQue = async (condicao: () => boolean): Promise<void> => {
+  for (let i = 0; i < 200 && !condicao(); i += 1) await new Promise((ok) => setTimeout(ok, 5));
+  expect(condicao()).toBe(true);
+};
 
 describe('aviso de pedido de aprovação', () => {
   it('avisa cada aparelho com endereço, só com o nome do bot, e nada do pedido', async () => {
@@ -201,22 +219,6 @@ describe('banco de antes do endereço de aviso', () => {
 });
 
 describe('lotes e fila do aviso push', () => {
-  /** Um serviço de push que segura cada resposta até o teste soltar. */
-  function servicoQueSegura() {
-    const soltar: (() => void)[] = [];
-    const { recebidos, buscar } = servico(
-      (mensagens) =>
-        new Promise<Response>((ok) => {
-          soltar.push(() => ok(tudoCerto(mensagens)));
-        }),
-    );
-    return { recebidos, buscar, soltar };
-  }
-  const esperarQue = async (condicao: () => boolean): Promise<void> => {
-    for (let i = 0; i < 200 && !condicao(); i += 1) await new Promise((ok) => setTimeout(ok, 5));
-    expect(condicao()).toBe(true);
-  };
-
   it('cada lote confere os aparelhos de novo: o revogado durante o lote anterior não recebe', async () => {
     const { banco, aparelho, bot } = montar();
     const aparelhos = Array.from({ length: 102 }, (_, i) => {
@@ -292,5 +294,128 @@ describe('lotes e fila do aviso push', () => {
     expect(await primeiro).toBe(1);
     expect(await vencido).toBe(0);
     expect(recebidos).toHaveLength(1);
+  });
+});
+
+describe('aviso de tarefa que espera a revisão da pessoa', () => {
+  /** Uma tarefa em Revisão, gravada como a esteira a deixa quando a revisão para na pessoa. */
+  function tarefaNaRevisao(banco: Banco, botId: string, desfecho = 'revisao_sem_acordo', id = 'tarefa0000000001') {
+    const ambienteId = banco.prepare('SELECT id FROM ambientes LIMIT 1').get()?.id ?? criarAmbiente(banco, { nome: 'Site do cliente Acme' }).id;
+    banco
+      .prepare(
+        `INSERT INTO tarefas (id, ambiente_id, bot_id, titulo, descricao, prioridade, coluna, desfecho, nota_da_revisao, criada_em, atualizada_em)
+         VALUES (?, ?, ?, 'Trocar a senha do painel', 'A senha nova é hunter2.', 1, 'revisao', ?, 'Falta o teste do login.', 1, 1)`,
+      )
+      .run(id, ambienteId as string, botId, desfecho);
+    return { id, botId };
+  }
+
+  it('avisa cada aparelho só com o nome do bot e os ids do bot e da tarefa: sem título, sem descrição e sem o que o juiz disse', async () => {
+    const { banco, aparelho, bot } = montar();
+    gravarEnderecoDeAviso(banco, aparelho('Celular'), ENDERECO_A);
+    gravarEnderecoDeAviso(banco, aparelho('Tablet'), ENDERECO_B);
+    const tarefa = tarefaNaRevisao(banco, bot.id);
+    const { recebidos, buscar } = servico(tudoCerto);
+
+    expect(await new AvisoPush({ banco, endereco: 'https://servico.teste/push', buscar }).avisarRevisao(tarefa)).toBe(2);
+
+    expect(recebidos).toHaveLength(1);
+    expect(recebidos[0]?.mensagens).toEqual(
+      [ENDERECO_A, ENDERECO_B].map((to) => ({
+        to,
+        title: 'Scout espera a sua revisão',
+        body: 'Abra o awikabot para ver a entrega e decidir.',
+        data: { botId: bot.id, tarefaId: tarefa.id },
+        sound: 'default',
+        priority: 'high',
+        channelId: CANAL_DE_APROVACOES,
+        ttl: VALIDADE_DO_AVISO_DA_REVISAO_MS / 1000,
+      })),
+    );
+    // O que vai ao terceiro não leva a tarefa: nem o título, nem a descrição, nem a nota da revisão, nem o ambiente.
+    const enviado = String(recebidos[0]?.pedido.body);
+    for (const conteudo of ['senha', 'painel', 'hunter2', 'teste do login', 'Acme', 'revisao_sem_acordo']) expect(enviado).not.toContain(conteudo);
+  });
+
+  it('a tarefa inteira, como a esteira a entrega, não muda o que sai: só os ids são lidos', async () => {
+    const { banco, aparelho, bot } = montar();
+    gravarEnderecoDeAviso(banco, aparelho('Celular'), ENDERECO_A);
+    const tarefa = { ...tarefaNaRevisao(banco, bot.id), titulo: 'Trocar a senha do painel', descricao: 'A senha nova é hunter2.' };
+    const { recebidos, buscar } = servico(tudoCerto);
+    expect(await new AvisoPush({ banco, buscar }).avisarRevisao(tarefa)).toBe(1);
+    expect(Object.keys(recebidos[0]!.mensagens[0]!).sort()).toEqual(['body', 'channelId', 'data', 'priority', 'sound', 'title', 'to', 'ttl']);
+    expect(recebidos[0]!.mensagens[0]!.data).toEqual({ botId: bot.id, tarefaId: tarefa.id });
+    expect(String(recebidos[0]!.pedido.body)).not.toContain('hunter2');
+  });
+
+  it('a tarefa que já não espera a pessoa não é avisada: aprovada, devolvida, arquivada, com o juiz ou que não existe', async () => {
+    const { banco, aparelho, bot } = montar();
+    gravarEnderecoDeAviso(banco, aparelho('Celular'), ENDERECO_A);
+    const { recebidos, buscar } = servico(tudoCerto);
+    const aviso = new AvisoPush({ banco, buscar });
+    const tarefa = tarefaNaRevisao(banco, bot.id);
+
+    for (const mudanca of [
+      "coluna = 'concluida', desfecho = 'completa'",
+      "coluna = 'backlog'",
+      "coluna = 'revisao', desfecho = 'revisao_sem_acordo', arquivada_em = 5",
+      "coluna = 'revisao', desfecho = 'completa', arquivada_em = NULL",
+    ]) {
+      banco.exec(`UPDATE tarefas SET ${mudanca} WHERE id = '${tarefa.id}'`);
+      expect(await aviso.avisarRevisao(tarefa), mudanca).toBe(0);
+    }
+    expect(await aviso.avisarRevisao({ id: 'tarefaquenaoha01', botId: bot.id })).toBe(0);
+    expect(recebidos).toEqual([]);
+  });
+
+  it('a tarefa que a pessoa resolve enquanto o aviso espera a vez não é avisada', async () => {
+    const { banco, aparelho, bot } = montar();
+    gravarEnderecoDeAviso(banco, aparelho('Celular'), ENDERECO_A);
+    const { recebidos, buscar, soltar } = servicoQueSegura();
+    const aviso = new AvisoPush({ banco, buscar, simultaneos: 1 });
+    const primeira = tarefaNaRevisao(banco, bot.id);
+    const segunda = tarefaNaRevisao(banco, bot.id, 'revisao_sem_decisao', 'tarefa0000000002');
+    const daPrimeira = aviso.avisarRevisao(primeira);
+    const daSegunda = aviso.avisarRevisao(segunda);
+
+    await esperarQue(() => soltar.length === 1);
+    // A pessoa aprova a segunda no desktop enquanto o aviso da primeira está no serviço.
+    banco.exec(`UPDATE tarefas SET coluna = 'concluida', desfecho = 'completa' WHERE id = '${segunda.id}'`);
+    soltar[0]!();
+    expect([await daPrimeira, await daSegunda]).toEqual([1, 0]);
+    expect(recebidos).toHaveLength(1);
+  });
+
+  it('os dois avisos dividem a mesma fila, e a falha do serviço não vira erro', async () => {
+    const { banco, aparelho, bot } = montar();
+    gravarEnderecoDeAviso(banco, aparelho('Celular'), ENDERECO_A);
+    const tarefa = tarefaNaRevisao(banco, bot.id);
+    const seguro = servicoQueSegura();
+    const aviso = new AvisoPush({ banco, buscar: seguro.buscar, simultaneos: 1, esperaMaxima: 1 });
+    const doPedido = aviso.avisarPedido({ ...pedido(bot.id), criadaEm: Date.now() });
+    const daRevisao = aviso.avisarRevisao(tarefa);
+    // A fila está cheia com um pedido saindo e uma revisão esperando: o terceiro aviso é descartado.
+    await expect(aviso.avisarRevisao(tarefa)).resolves.toBe(0);
+    await esperarQue(() => seguro.soltar.length === 1);
+    seguro.soltar[0]!();
+    await esperarQue(() => seguro.soltar.length === 2);
+    seguro.soltar[1]!();
+    expect([await doPedido, await daRevisao]).toEqual([1, 1]);
+    expect(seguro.recebidos.map((recebido) => recebido.mensagens[0]!.title)).toEqual(['Scout pede aprovação', 'Scout espera a sua revisão']);
+
+    const quebrado = servico(() => new Response('fora do ar', { status: 503 }));
+    await expect(new AvisoPush({ banco, buscar: quebrado.buscar }).avisarRevisao(tarefa)).resolves.toBe(0);
+  });
+
+  it('com o banco já fechado, na saída do servidor, o aviso não sai nem quebra', async () => {
+    const { banco, aparelho, bot } = montar();
+    gravarEnderecoDeAviso(banco, aparelho('Celular'), ENDERECO_A);
+    const tarefa = tarefaNaRevisao(banco, bot.id);
+    const { recebidos, buscar } = servico(tudoCerto);
+    const aviso = new AvisoPush({ banco, buscar });
+    banco.close();
+    await expect(aviso.avisarRevisao(tarefa)).resolves.toBe(0);
+    await expect(aviso.avisarPedido(pedido(bot.id))).resolves.toBe(0);
+    expect(recebidos).toEqual([]);
   });
 });
