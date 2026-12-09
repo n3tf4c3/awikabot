@@ -1253,7 +1253,10 @@ impl Janela {
                     | Evento::TarefaTurnoIniciado { .. }
                     | Evento::TarefaTexto { .. }
                     | Evento::TarefaTurnoTerminado { .. }
-                    | Evento::EsteiraMudou { .. } => {}
+                    | Evento::EsteiraMudou { .. }
+                    // As rotinas ainda não têm tela no desktop: chegam e não mudam nada.
+                    | Evento::RotinaSalva { .. }
+                    | Evento::RotinaApagada { .. } => {}
                 }
                 // Todo evento passa pelo quadro, aberto ou não: a lateral conta as tarefas de cada
                 // ambiente, e o quadro que abrir depois já está em dia. A tarefa que passa a
@@ -1515,7 +1518,9 @@ fn do_bot(evento: &Evento) -> Option<&str> {
         | Evento::TarefaTurnoIniciado { .. }
         | Evento::TarefaTexto { .. }
         | Evento::TarefaTurnoTerminado { .. }
-        | Evento::EsteiraMudou { .. } => None,
+        | Evento::EsteiraMudou { .. }
+        | Evento::RotinaSalva { .. }
+        | Evento::RotinaApagada { .. } => None,
     }
 }
 

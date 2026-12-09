@@ -5,6 +5,7 @@ import {
   EsquemaListaAprovacoes,
   EsquemaListaBots,
   EsquemaListaMensagens,
+  EsquemaListaPendencias,
   EsquemaRespostaPareamento,
   EsquemaRespostaTurno,
   type Aprovacao,
@@ -17,6 +18,7 @@ import {
   type ListaAprovacoes,
   type ListaBots,
   type ListaMensagens,
+  type ListaPendencias,
   type PedidoPareamento,
   type PedidoTurno,
   type RespostaPareamento,
@@ -69,6 +71,11 @@ export interface Api {
   listarAprovacoes(): Promise<ListaAprovacoes>;
   /** Aprova ou nega um pedido. Devolve a aprovação já resolvida, como o servidor a gravou. */
   decidirAprovacao(id: string, decisao: DecisaoAprovacao): Promise<Aprovacao>;
+  /**
+   * Tudo o que espera a pessoa (`GET /v1/pendencias`): pedidos, fila parada, Revisão e Falhou. Um
+   * servidor anterior à rota responde 404 com `nao_encontrado`.
+   */
+  listarPendencias(): Promise<ListaPendencias>;
   /**
    * Invalida no servidor o token dado (`DELETE /v1/dispositivo`), com tempo limite curto.
    * Recebe a credencial em vez de ler a sessão: serve também para um token que nem chegou a ser guardado.
@@ -230,6 +237,11 @@ export function criarApi(opcoes: OpcoesApi): Api {
     async decidirAprovacao(id, decisao) {
       const { status, texto } = await pedir('POST', `/v1/aprovacoes/${encodeURIComponent(id)}`, decisao);
       return ler(EsquemaAprovacao, status, texto);
+    },
+
+    async listarPendencias() {
+      const { status, texto } = await pedir('GET', '/v1/pendencias');
+      return ler(EsquemaListaPendencias, status, texto);
     },
 
     async registrarAviso(aviso) {

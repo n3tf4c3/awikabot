@@ -288,6 +288,7 @@ describe('cliente do app depois de o servidor reiniciar', () => {
         barramento,
         turnos,
         esteira: new Esteira({ banco, turnos, barramento, raiz: pasta }),
+        agenda: { agora: Date.now, reprogramar: () => undefined },
         aprovacoes: new GestorDeAprovacoes({ banco, barramento }),
         limitador: new LimitadorDeTentativas(),
         intervaloPingMs: 50,

@@ -13,6 +13,8 @@ import {
   EsquemaMovimentoDaTarefa,
   EsquemaPedidoPareamento,
   EsquemaPedidoTurno,
+  EsquemaRotinaEdicao,
+  EsquemaRotinaEntrada,
   EsquemaTarefaEdicao,
   EsquemaTarefaEntrada,
   EsquemaTemplateEdicao,
@@ -58,6 +60,17 @@ import type { Esteira } from './esteira';
 import { FilaDeEventos, type Barramento, type LimitesDaFila } from './eventos';
 import { listarPendencias } from './pendencias';
 import {
+  apagarRotina,
+  criarRotina,
+  dispararRotina,
+  editarRotina,
+  limiteDeRotinasAtingido,
+  listarExecucoes,
+  listarRotinas,
+  obterRotina,
+  type ResultadoDeRotina,
+} from './rotinas';
+import {
   arquivarTarefa,
   criarTarefa,
   editarTarefa,
@@ -81,6 +94,11 @@ export interface Dependencias {
   turnos: GestorDeTurnos;
   /** A fila das tarefas. É a mesma que o gestor de turnos chama quando um turno termina. */
   esteira: Esteira;
+  /**
+   * A agenda das rotinas. As rotas de rotina leem a hora dela, com que o próximo horário é
+   * calculado, e pedem que ela olhe o próximo horário de novo depois de cada mudança.
+   */
+  agenda: { agora(): number; reprogramar(): void };
   aprovacoes: GestorDeAprovacoes;
   limitador: LimitadorDeTentativas;
   /** O acesso de cada motor (`acessos.ts`). Sem ele, as rotas de `/v1/motores` respondem 404. */
@@ -148,7 +166,7 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
     try {
       deps.banco
         .prepare(
-          'SELECT (SELECT 1 FROM dispositivos LIMIT 1), (SELECT 1 FROM codigos_pareamento LIMIT 1), (SELECT 1 FROM bots LIMIT 1), (SELECT 1 FROM mensagens LIMIT 1), (SELECT 1 FROM aprovacoes LIMIT 1), (SELECT 1 FROM templates LIMIT 1), (SELECT 1 FROM ambientes LIMIT 1), (SELECT 1 FROM tarefas LIMIT 1), (SELECT 1 FROM tarefa_passagens LIMIT 1)',
+          'SELECT (SELECT 1 FROM dispositivos LIMIT 1), (SELECT 1 FROM codigos_pareamento LIMIT 1), (SELECT 1 FROM bots LIMIT 1), (SELECT 1 FROM mensagens LIMIT 1), (SELECT 1 FROM aprovacoes LIMIT 1), (SELECT 1 FROM templates LIMIT 1), (SELECT 1 FROM ambientes LIMIT 1), (SELECT 1 FROM tarefas LIMIT 1), (SELECT 1 FROM tarefa_passagens LIMIT 1), (SELECT 1 FROM rotinas LIMIT 1), (SELECT 1 FROM rotina_execucoes LIMIT 1)',
         )
         .get();
     } catch {
@@ -406,7 +424,7 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
     const id = c.req.param('id');
     const apagado = apagarAmbiente(deps.banco, id);
     if (apagado === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
-    if (apagado === 'ambiente_com_tarefas') return c.json({ erro: 'ambiente_com_tarefas' }, 409);
+    if (apagado === 'ambiente_com_tarefas' || apagado === 'ambiente_com_rotinas') return c.json({ erro: apagado }, 409);
     deps.barramento.publicar({ tipo: 'ambiente_apagado', ambienteId: id });
     return c.body(null, 204);
   });
@@ -489,6 +507,60 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
   app.get('/v1/esteira', (c) => c.json(deps.esteira.estado()));
 
   app.post('/v1/esteira/retomar', (c) => c.json(deps.esteira.retomar()));
+
+  // As rotinas: um horário e o molde da tarefa que cada disparo cria em Pronta. A rotina nasce
+  // desligada; ligar e desligar é edição, com token de aparelho, como tudo aqui.
+  const responderRotina = (c: Contexto, resultado: ResultadoDeRotina, status: 200 | 201 = 200): Response => {
+    if (!resultado.ok) return c.json({ erro: resultado.motivo }, resultado.motivo === 'nao_encontrado' ? 404 : 400);
+    deps.barramento.publicar({ tipo: 'rotina_salva', rotina: resultado.rotina });
+    deps.agenda.reprogramar();
+    return c.json(resultado.rotina, status);
+  };
+
+  app.get('/v1/rotinas', (c) => c.json({ rotinas: listarRotinas(deps.banco) }));
+
+  app.post('/v1/rotinas', async (c) => {
+    const corpo = await lerCorpo(c, EsquemaRotinaEntrada);
+    if ('resposta' in corpo) return corpo.resposta;
+    // Como nos templates: a conta e a gravação no mesmo trecho síncrono, depois do corpo.
+    if (limiteDeRotinasAtingido(deps.banco)) return c.json({ erro: 'limite_de_rotinas' }, 409);
+    return responderRotina(c, criarRotina(deps.banco, corpo.dados, deps.agenda.agora()), 201);
+  });
+
+  app.patch('/v1/rotinas/:id', async (c) => {
+    const corpo = await lerCorpo(c, EsquemaRotinaEdicao);
+    if ('resposta' in corpo) return corpo.resposta;
+    return responderRotina(c, editarRotina(deps.banco, c.req.param('id'), corpo.dados, deps.agenda.agora()));
+  });
+
+  // Apaga a rotina e o histórico dela; as tarefas que ela criou ficam no quadro.
+  app.delete('/v1/rotinas/:id', (c) => {
+    const id = c.req.param('id');
+    if (!apagarRotina(deps.banco, id)) return c.json({ erro: 'nao_encontrado' }, 404);
+    deps.barramento.publicar({ tipo: 'rotina_apagada', rotinaId: id });
+    deps.agenda.reprogramar();
+    return c.body(null, 204);
+  });
+
+  // "Rodar agora": um disparo fora do horário, também com a rotina desligada, para a pessoa ver a
+  // tarefa antes de ligar. Segue a regra de não acumular, e o próximo horário não muda. A resposta é
+  // o registro do disparo, que diz se a tarefa nasceu.
+  app.post('/v1/rotinas/:id/rodar', (c) => {
+    const agora = deps.agenda.agora();
+    const disparo = dispararRotina(deps.banco, c.req.param('id'), 'agora', agora, agora);
+    if (!disparo) return c.json({ erro: 'nao_encontrado' }, 404);
+    if (disparo.tarefa) {
+      deps.barramento.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(disparo.tarefa) });
+      deps.esteira.despachar();
+    }
+    return c.json(disparo.execucao, 201);
+  });
+
+  app.get('/v1/rotinas/:id/execucoes', (c) => {
+    const rotina = obterRotina(deps.banco, c.req.param('id'));
+    if (!rotina) return c.json({ erro: 'nao_encontrado' }, 404);
+    return c.json({ execucoes: listarExecucoes(deps.banco, rotina.id) });
+  });
 
   // "Precisa de você": tudo o que espera a pessoa, em todos os bots e ambientes. Só ids e momentos:
   // a lista leva ao cartão ou à tarefa, e não decide nada.

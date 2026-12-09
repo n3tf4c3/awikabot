@@ -62,7 +62,7 @@ async function montar(opcoes: { esperaMs?: number } = {}) {
     aoLiberar: () => esteira?.despachar(),
   });
   esteira = new Esteira({ banco, turnos, barramento, raiz: pastaTemporaria });
-  const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, aprovacoes, limitador: new LimitadorDeTentativas() });
+  const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, agenda: { agora: Date.now, reprogramar: () => undefined }, aprovacoes, limitador: new LimitadorDeTentativas() });
 
   const eventos: Evento[] = [];
   barramento.assinar(undefined, (item) => eventos.push(item.evento));

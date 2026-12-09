@@ -33,6 +33,12 @@ export const LIMITES = {
   notaDaPassagem: 2000,
   /** Pendências que `GET /v1/pendencias` devolve numa resposta; passando disso, a lista diz que há mais. */
   pendenciasNaLista: 500,
+  /** Rotinas que um servidor guarda: é um dos freios do gasto sem ninguém olhando. */
+  rotinas: 50,
+  /** Execuções que o histórico de uma rotina guarda; as mais antigas saem. */
+  execucoesPorRotina: 100,
+  /** O nome de um fuso da IANA, como `America/Sao_Paulo`. */
+  fuso: 64,
 } as const;
 
 /** Quanto tempo um pedido de aprovação espera pela pessoa antes de ser negado sozinho. */
@@ -496,6 +502,11 @@ export const EsquemaTarefa = z.object({
   arquivadaEm: Instante.nullable(),
   criadaEm: Instante,
   atualizadaEm: Instante,
+  /**
+   * A rotina cujo disparo criou a tarefa; `null` na criada pela pessoa e depois que a rotina é
+   * apagada. Um servidor anterior ao campo não o manda.
+   */
+  rotinaId: Id.nullable().default(null),
 });
 export type Tarefa = z.infer<typeof EsquemaTarefa>;
 
@@ -605,6 +616,134 @@ export type Pendencia = z.infer<typeof EsquemaPendencia>;
 export const EsquemaListaPendencias = z.object({ pendencias: z.array(EsquemaPendencia), temMais: z.boolean() });
 export type ListaPendencias = z.infer<typeof EsquemaListaPendencias>;
 
+// --- Rotinas ----------------------------------------------------------------
+
+/**
+ * De quanto em quanto tempo uma rotina dispara. `de_hora_em_hora`, no minuto escolhido de cada hora;
+ * `todo_dia`, `dias_uteis` (de segunda a sexta) e `toda_semana`, na hora e no minuto escolhidos, no
+ * fuso da rotina. Não há cron: o intervalo mínimo é uma hora.
+ */
+export const FREQUENCIAS_DE_ROTINA = ['de_hora_em_hora', 'todo_dia', 'dias_uteis', 'toda_semana'] as const;
+export type FrequenciaDeRotina = (typeof FREQUENCIAS_DE_ROTINA)[number];
+/** O que o servidor aceita gravar. */
+export const EsquemaFrequenciaDeRotina = z.enum(FREQUENCIAS_DE_ROTINA);
+
+/**
+ * O nome de um fuso da IANA. Só o formato: quem diz se ele existe é o servidor, com o mesmo `Intl`
+ * que calcula o horário (`horario.ts`).
+ */
+const Fuso = z.string().regex(/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/).max(LIMITES.fuso);
+const Hora = z.number().int().min(0).max(23);
+const Minuto = z.number().int().min(0).max(59);
+/** De 0, domingo, a 6, sábado, como `Date.getDay`. Só vale em `toda_semana`. */
+const DiaDaSemana = z.number().int().min(0).max(6);
+
+/**
+ * O horário tem de fechar: `toda_semana` pede o dia da semana, e as outras frequências não o têm.
+ * Vale para a entrada e para a rotina depois de uma edição, que o servidor confere de novo.
+ */
+export function horarioCompleto(horario: { frequencia: string; diaDaSemana: number | null }): boolean {
+  return (horario.frequencia === 'toda_semana') === (horario.diaDaSemana !== null);
+}
+
+/**
+ * Corpo de `POST /v1/rotinas`: o horário e o molde da tarefa que cada disparo cria em Pronta. A
+ * rotina nasce desligada: só a pessoa liga, depois de ver a tarefa pelo "rodar agora".
+ */
+export const EsquemaRotinaEntrada = z
+  .object({
+    ambienteId: Id,
+    botId: Id,
+    templateId: Id.nullable().default(null),
+    titulo: TituloTarefa,
+    descricao: DescricaoTarefa.default(''),
+    prioridade: Prioridade.default(PRIORIDADE_PADRAO),
+    frequencia: EsquemaFrequenciaDeRotina,
+    /** Ignorada em `de_hora_em_hora`. */
+    hora: Hora.default(0),
+    minuto: Minuto.default(0),
+    diaDaSemana: DiaDaSemana.nullable().default(null),
+    fuso: Fuso,
+  })
+  .refine(horarioCompleto, { message: 'o dia da semana vale só, e sempre, em toda_semana', path: ['diaDaSemana'] });
+export type RotinaEntrada = z.infer<typeof EsquemaRotinaEntrada>;
+
+/** Corpo de `PATCH /v1/rotinas/:id`. Ligar e desligar também são edição: `ligada`. */
+export const EsquemaRotinaEdicao = z
+  .object({
+    ambienteId: Id.optional(),
+    botId: Id.optional(),
+    templateId: Id.nullable().optional(),
+    titulo: TituloTarefa.optional(),
+    descricao: DescricaoTarefa.optional(),
+    prioridade: Prioridade.optional(),
+    frequencia: EsquemaFrequenciaDeRotina.optional(),
+    hora: Hora.optional(),
+    minuto: Minuto.optional(),
+    diaDaSemana: DiaDaSemana.nullable().optional(),
+    fuso: Fuso.optional(),
+    ligada: z.boolean().optional(),
+  })
+  .refine((edicao) => Object.values(edicao).some((valor) => valor !== undefined), { message: 'edição vazia' });
+export type RotinaEdicao = z.infer<typeof EsquemaRotinaEdicao>;
+
+export const EsquemaRotina = z.object({
+  id: Id,
+  ambienteId: Id,
+  botId: Id,
+  templateId: Id.nullable(),
+  titulo: TituloTarefa,
+  descricao: DescricaoTarefa,
+  prioridade: Prioridade,
+  /** Texto, não enum, como a revisão do template: uma frequência nova não invalida a rotina num cliente antigo. */
+  frequencia: Rotulo,
+  hora: Hora,
+  minuto: Minuto,
+  diaDaSemana: DiaDaSemana.nullable(),
+  fuso: Fuso,
+  ligada: z.boolean(),
+  /** O próximo horário em que a rotina dispara; `null` com ela desligada. */
+  proximoDisparo: Instante.nullable(),
+  criadaEm: Instante,
+  atualizadaEm: Instante,
+});
+export type Rotina = z.infer<typeof EsquemaRotina>;
+
+/** Resposta de `GET /v1/rotinas`, da mais antiga para a mais nova. */
+export const EsquemaListaRotinas = z.object({ rotinas: z.array(EsquemaRotina) });
+export type ListaRotinas = z.infer<typeof EsquemaListaRotinas>;
+
+/**
+ * Como terminou um disparo. `criada`: a tarefa nasceu em Pronta. `pulada`: a tarefa não nasceu, e
+ * `causa` diz por quê. `perdida`: o horário passou com o servidor fora, e nada rodou.
+ */
+export const RESULTADOS_DE_EXECUCAO = { criada: 'criada', pulada: 'pulada', perdida: 'perdida' } as const;
+
+/** De onde veio um disparo: o horário da rotina ou o "rodar agora" da pessoa. */
+export const ORIGENS_DE_EXECUCAO = { horario: 'horario', agora: 'agora' } as const;
+
+/** O registro de um disparo, do horário ou do "rodar agora". */
+export const EsquemaExecucaoDeRotina = z.object({
+  id: Id,
+  rotinaId: Id,
+  /** O horário do disparo; no "rodar agora", o momento do pedido. */
+  momento: Instante,
+  /** Texto, não enum: ver `ORIGENS_DE_EXECUCAO`. */
+  origem: Rotulo,
+  /** Texto, não enum: ver `RESULTADOS_DE_EXECUCAO`. */
+  resultado: Rotulo,
+  /** Por que a tarefa não nasceu, num `pulada`; `null` nos outros. Vocabulário que pode crescer. */
+  causa: Rotulo.nullable(),
+  /** A tarefa criada; `null` se não nasceu nenhuma, ou se ela não existe mais. */
+  tarefaId: Id.nullable(),
+  criadaEm: Instante,
+});
+export type ExecucaoDeRotina = z.infer<typeof EsquemaExecucaoDeRotina>;
+
+/** Resposta de `GET /v1/rotinas/:id/execucoes`, da mais nova para a mais antiga, até `LIMITES.execucoesPorRotina`. */
+export const EsquemaListaExecucoes = z.object({ execucoes: z.array(EsquemaExecucaoDeRotina) });
+export type ListaExecucoes = z.infer<typeof EsquemaListaExecucoes>;
+
 // --- Eventos (GET /v1/eventos, text/event-stream) ---------------------------
 
 /**
@@ -649,6 +788,9 @@ export const EsquemaEvento = z.discriminatedUnion('tipo', [
   }),
   z.object({ tipo: z.literal('tarefa_turno_terminado'), tarefaId: Id, mensagem: EsquemaMensagem }),
   z.object({ tipo: z.literal('esteira_mudou'), andando: z.boolean() }),
+  /** Criação, edição, ligar e desligar e cada disparo, que muda o próximo horário. */
+  z.object({ tipo: z.literal('rotina_salva'), rotina: EsquemaRotina }),
+  z.object({ tipo: z.literal('rotina_apagada'), rotinaId: Id }),
   z.object({ tipo: z.literal('ressincronizar') }),
 ]);
 export type Evento = z.infer<typeof EsquemaEvento>;

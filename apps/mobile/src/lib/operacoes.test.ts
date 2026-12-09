@@ -72,6 +72,7 @@ function montar(parcial: Partial<Api> = {}) {
     pararTurno: naoUsada('pararTurno'),
     listarAprovacoes: naoUsada('listarAprovacoes'),
     decidirAprovacao: naoUsada('decidirAprovacao'),
+    listarPendencias: naoUsada('listarPendencias'),
     revogarDispositivo: naoUsada('revogarDispositivo'),
     registrarAviso: naoUsada('registrarAviso'),
     esquecerAviso: naoUsada('esquecerAviso'),
@@ -635,5 +636,25 @@ describe('decidirAprovacao', () => {
 
     expect(armazem.estado()).toBe(antes);
     expect(listarAprovacoes).not.toHaveBeenCalled();
+  });
+});
+
+describe('carregarPendencias', () => {
+  const tarefaQueFalhou = { tipo: 'falhou', desde: 10, botId: BOT, tarefaId: 'tar0000000000001', ambienteId: 'amb0000000000001', aprovacaoId: null };
+
+  it('põe a lista no armazém', async () => {
+    const { armazem, operacoes } = montar({ listarPendencias: async () => ({ pendencias: [tarefaQueFalhou], temMais: false }) });
+    await operacoes.carregarPendencias();
+    expect(armazem.estado().pendencias).toMatchObject({ carga: 'pronta', tarefas: { tar0000000000001: { tipo: 'falhou', desde: 10 } } });
+  });
+
+  it('num servidor sem a rota marca sem_rota e resolve; numa falha de rede marca falhou e rejeita', async () => {
+    const semRota = montar({ listarPendencias: () => Promise.reject(new ErroApi('nao_encontrado', 404)) });
+    await expect(semRota.operacoes.carregarPendencias()).resolves.toBeUndefined();
+    expect(semRota.armazem.estado().pendencias.carga).toBe('sem_rota');
+
+    const semRede = montar({ listarPendencias: () => Promise.reject(new ErroApi('rede', null)) });
+    await expect(semRede.operacoes.carregarPendencias()).rejects.toThrow();
+    expect(semRede.armazem.estado().pendencias.carga).toBe('falhou');
   });
 });

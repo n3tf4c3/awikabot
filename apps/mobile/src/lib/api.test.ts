@@ -433,6 +433,26 @@ describe('aprovações', () => {
     expect((await erroDe(api.listarAprovacoes())).codigo).toBe('resposta_invalida');
   });
 
+  it('listarPendencias faz GET em /v1/pendencias com o token e aceita um tipo que o app não conhece', async () => {
+    const corpo = {
+      pendencias: [
+        { tipo: 'aprovacao', desde: 10, botId: BOT_ID, tarefaId: null, ambienteId: null, aprovacaoId: pendente.id },
+        { tipo: 'um_tipo_novo', desde: 11, botId: null, tarefaId: null, ambienteId: null, aprovacaoId: null },
+      ],
+      temMais: false,
+    };
+    const { api, chamados } = montar(() => ({ status: 200, corpo }));
+    await expect(api.listarPendencias()).resolves.toEqual(corpo);
+    expect(chamados[0]?.url).toBe(`${SERVIDOR}/v1/pendencias`);
+    expect(chamados[0]?.pedido.method).toBe('GET');
+    expect(chamados[0]?.pedido.headers.authorization).toBe(`Bearer ${TOKEN_A}`);
+  });
+
+  it('listarPendencias num servidor anterior à rota falha com nao_encontrado', async () => {
+    const { api } = montar(() => ({ status: 404, corpo: { erro: 'nao_encontrado' } }));
+    expect(await erroDe(api.listarPendencias())).toMatchObject({ codigo: 'nao_encontrado', status: 404 });
+  });
+
   it.each(['aprovar', 'negar'] as const)('decidirAprovacao manda "%s" em POST e devolve a aprovação resolvida', async (decisao) => {
     const { api, chamados } = montar(() => ({ status: 200, corpo: aprovada }));
     await expect(api.decidirAprovacao(pendente.id, { decisao })).resolves.toEqual(aprovada);

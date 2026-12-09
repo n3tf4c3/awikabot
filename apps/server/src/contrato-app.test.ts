@@ -18,6 +18,7 @@ import { CODIGOS_DO_APP, ErroApi, mensagemDeErro, temCodigo } from '../../mobile
 import { iniciarFluxoEventos, type BuscarFluxo, type FluxoEventos } from '../../mobile/src/lib/fluxo-eventos';
 import { CAMPOS_BOT_VAZIOS, camposDoBot, edicaoDoBot, validarBot } from '../../mobile/src/lib/formulario-bot';
 import { criarOperacoes } from '../../mobile/src/lib/operacoes';
+import { linhasDePendencias } from '../../mobile/src/lib/pendencias';
 import { criarRecarga } from '../../mobile/src/lib/recarga';
 import type { Sessao } from '../../mobile/src/lib/sessao';
 import { AcessosDosMotores } from './acessos';
@@ -63,7 +64,7 @@ const turnos = new GestorDeTurnos({
 });
 const esteira = new Esteira({ banco, turnos, barramento, raiz: pasta });
 fila.esteira = esteira;
-const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, aprovacoes, limitador: new LimitadorDeTentativas(), acessos, intervaloPingMs: 50 });
+const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, agenda: { agora: Date.now, reprogramar: () => undefined }, aprovacoes, limitador: new LimitadorDeTentativas(), acessos, intervaloPingMs: 50 });
 
 const buscar: Buscar = (url, pedido) => fetch(url, pedido);
 const buscarFluxo: BuscarFluxo = (url, pedido) => fetch(url, pedido) as unknown as ReturnType<BuscarFluxo>;
@@ -414,7 +415,18 @@ describe('cliente do app contra o servidor', () => {
     // em diante só o que o fluxo de eventos traz.
     const armazem = criarArmazemDados();
     const operacoes = criarOperacoes(api, armazem);
-    await Promise.all([operacoes.carregarBots(), operacoes.carregarAprovacoes(), operacoes.carregarConversa(botId)]);
+    await Promise.all([operacoes.carregarBots(), operacoes.carregarAprovacoes(), operacoes.carregarPendencias(), operacoes.carregarConversa(botId)]);
+    // "Precisa de você", como o app a mostra e como a rota a dá, na mesma forma: o tipo e o id.
+    const naTela = (estado = armazem.estado()) =>
+      linhasDePendencias(estado.pendencias, estado.aprovacoes, estado.bots).map((linha) => [linha.chave, linha.botDaConversa]);
+    const naRota = async () =>
+      (await api.listarPendencias()).pendencias.map((p) => [
+        p.tipo === 'aprovacao' ? `aprovacao:${p.aprovacaoId}` : p.tipo === 'esteira_parada' ? 'esteira_parada' : `${p.tipo}:${p.tarefaId}`,
+        p.tipo === 'aprovacao' ? p.botId : null,
+      ]);
+    expect(armazem.estado().pendencias.carga).toBe('pronta');
+    expect(naTela()).toEqual([]);
+    expect(await naRota()).toEqual([]);
     let lidos = eventos.length;
     const inicio = lidos;
     const receber = () => {
@@ -454,6 +466,9 @@ describe('cliente do app contra o servidor', () => {
     // A lista vai da mais nova para a mais antiga: o primeiro item é o fim da conversa.
     expect(comCartao[0]).toEqual(pedido);
     expect(comCartao.filter((item) => ehAprovacao(item) && item.estado === 'pendente')).toHaveLength(1);
+    // O pedido que chega com o app aberto entra na lista na hora, e o toque leva à conversa do bot, onde está o cartão.
+    expect(naTela()).toEqual([[`aprovacao:${pedido.id}`, botId]]);
+    expect(await naRota()).toEqual(naTela());
     // A resposta da tarefa não é mensagem da conversa do bot.
     expect(paginaAntes.mensagens.map((m) => m.id)).not.toContain(pedido.mensagemId);
     expect(await api.listarMensagens(botId)).toEqual(paginaAntes);
@@ -508,6 +523,14 @@ describe('cliente do app contra o servidor', () => {
     });
     expect(armazem.estado().conversas[botId]).toBe(conversaAntes);
     expect(await api.listarMensagens(botId)).toEqual(paginaAntes);
+    // A tarefa parada caiu em Falhou: entra na lista pelo `tarefa_salva`, sem levar a lugar nenhum no
+    // celular, e o pedido decidido saiu. Um app recém-aberto vê o mesmo pela rota.
+    expect(naTela()).toEqual([[`falhou:${longa.id}`, null]]);
+    expect(await naRota()).toEqual(naTela());
+    const recemAberto = criarArmazemDados();
+    const operacoesDoRecemAberto = criarOperacoes(api, recemAberto);
+    await Promise.all([operacoesDoRecemAberto.carregarBots(), operacoesDoRecemAberto.carregarAprovacoes(), operacoesDoRecemAberto.carregarPendencias()]);
+    expect(naTela(recemAberto.estado())).toEqual(naTela());
     // Nada da esteira fica pendente para os casos seguintes.
     expect((await api.listarAprovacoes()).aprovacoes).toEqual([]);
     expect(EsquemaEsteira.parse((await direto('GET', '/v1/esteira')).corpo)).toEqual({ andando: true });

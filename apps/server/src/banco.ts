@@ -197,6 +197,46 @@ const MIGRACOES: string[] = [
   ALTER TABLE tarefas ADD COLUMN tokens_entrada INTEGER;
   ALTER TABLE tarefas ADD COLUMN tokens_saida INTEGER;
   `,
+  // As rotinas: um horário e o molde de uma tarefa que cada disparo cria em Pronta. A frequência e
+  // o resultado de uma execução são texto, como o desfecho da tarefa: quem confere é o contrato. A
+  // rotina ligada sempre sabe o próximo horário. O histórico some com a rotina; a tarefa criada
+  // fica, e perde a referência. O índice das tarefas por rotina serve à regra de não acumular.
+  `
+  CREATE TABLE rotinas (
+    id TEXT PRIMARY KEY,
+    ambiente_id TEXT NOT NULL REFERENCES ambientes (id),
+    bot_id TEXT NOT NULL REFERENCES bots (id),
+    template_id TEXT REFERENCES templates (id),
+    titulo TEXT NOT NULL,
+    descricao TEXT NOT NULL,
+    prioridade INTEGER NOT NULL CHECK (prioridade >= 0),
+    frequencia TEXT NOT NULL,
+    hora INTEGER NOT NULL CHECK (hora BETWEEN 0 AND 23),
+    minuto INTEGER NOT NULL CHECK (minuto BETWEEN 0 AND 59),
+    dia_da_semana INTEGER CHECK (dia_da_semana BETWEEN 0 AND 6),
+    fuso TEXT NOT NULL,
+    ligada INTEGER NOT NULL DEFAULT 0 CHECK (ligada IN (0, 1)),
+    proximo_disparo INTEGER,
+    criada_em INTEGER NOT NULL,
+    atualizada_em INTEGER NOT NULL,
+    CHECK (ligada = 0 OR proximo_disparo IS NOT NULL)
+  ) STRICT;
+
+  CREATE TABLE rotina_execucoes (
+    id TEXT PRIMARY KEY,
+    rotina_id TEXT NOT NULL REFERENCES rotinas (id) ON DELETE CASCADE,
+    momento INTEGER NOT NULL,
+    origem TEXT NOT NULL,
+    resultado TEXT NOT NULL,
+    causa TEXT,
+    tarefa_id TEXT REFERENCES tarefas (id),
+    criada_em INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE INDEX execucoes_por_rotina ON rotina_execucoes (rotina_id, criada_em, id);
+  ALTER TABLE tarefas ADD COLUMN rotina_id TEXT REFERENCES rotinas (id) ON DELETE SET NULL;
+  CREATE INDEX tarefas_por_rotina ON tarefas (rotina_id) WHERE rotina_id IS NOT NULL;
+  `,
 ];
 
 /** A versão do esquema que este servidor grava: o `user_version` depois de todas as migrações. */
@@ -229,6 +269,8 @@ const OBJETOS_DO_ESQUEMA: readonly { tipo: 'table' | 'index'; nome: string }[] =
   { tipo: 'table', nome: 'ambientes' },
   { tipo: 'table', nome: 'tarefas' },
   { tipo: 'table', nome: 'tarefa_passagens' },
+  { tipo: 'table', nome: 'rotinas' },
+  { tipo: 'table', nome: 'rotina_execucoes' },
   { tipo: 'index', nome: 'aprovacoes_pendentes' },
   { tipo: 'index', nome: 'aprovacoes_por_mensagem' },
   { tipo: 'index', nome: 'tarefas_por_ambiente' },
@@ -236,6 +278,8 @@ const OBJETOS_DO_ESQUEMA: readonly { tipo: 'table' | 'index'; nome: string }[] =
   { tipo: 'index', nome: 'tarefa_rodando_por_ambiente' },
   { tipo: 'index', nome: 'tarefa_rodando_por_bot' },
   { tipo: 'index', nome: 'mensagens_por_tarefa' },
+  { tipo: 'index', nome: 'execucoes_por_rotina' },
+  { tipo: 'index', nome: 'tarefas_por_rotina' },
 ];
 
 /**

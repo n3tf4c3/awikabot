@@ -344,6 +344,7 @@ mod testes {
             arquivada_em: None,
             criada_em: n,
             atualizada_em: n,
+            rotina_id: None,
         }
     }
 

@@ -113,7 +113,7 @@ async function montar(
       })
     : opcoes.juiz;
   esteira = new Esteira({ banco, turnos, barramento, raiz, juiz, relogio: opcoes.relogio, aoPararNaPessoa: opcoes.aoPararNaPessoa, agora: opcoes.agora });
-  const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, aprovacoes, limitador: new LimitadorDeTentativas() });
+  const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, agenda: { agora: Date.now, reprogramar: () => undefined }, aprovacoes, limitador: new LimitadorDeTentativas() });
 
   // Os eventos como saem do barramento, sem passar pelo esquema: um campo a mais apareceria aqui.
   const eventos: Evento[] = [];

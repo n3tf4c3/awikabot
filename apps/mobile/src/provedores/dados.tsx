@@ -16,12 +16,20 @@ interface DadosDaSessao {
   operacoes: Operacoes;
   /** Busca os pedidos de aprovação pendentes e, se falhar, continua tentando enquanto a sessão durar. */
   recargaDeAprovacoes: Recarga;
+  /** Busca o que espera a pessoa, com a mesma insistência: a tarefa que já esperava não volta por evento. */
+  recargaDePendencias: Recarga;
 }
 
 function criarDados(sessao: Sessao | null): DadosDaSessao {
   const armazem = criarArmazemDados();
   const operacoes = criarOperacoes(api, armazem);
-  return { sessao, armazem, operacoes, recargaDeAprovacoes: criarRecarga({ carregar: operacoes.carregarAprovacoes }) };
+  return {
+    sessao,
+    armazem,
+    operacoes,
+    recargaDeAprovacoes: criarRecarga({ carregar: operacoes.carregarAprovacoes }),
+    recargaDePendencias: criarRecarga({ carregar: operacoes.carregarPendencias }),
+  };
 }
 
 const Contexto = createContext<DadosDaSessao | null>(null);
@@ -36,7 +44,7 @@ export function ProvedorDados({ sessao, children }: { sessao: Sessao | null; chi
   if (dados.sessao !== sessao) definirDados(criarDados(sessao));
 
   useEffect(() => {
-    const { armazem, operacoes, recargaDeAprovacoes } = dados;
+    const { armazem, operacoes, recargaDeAprovacoes, recargaDePendencias } = dados;
     const daSessao = dados.sessao;
     if (daSessao === null) return;
     const fluxo = iniciarFluxoEventos({
@@ -45,12 +53,15 @@ export function ProvedorDados({ sessao, children }: { sessao: Sessao | null; chi
       token: daSessao.token,
       aoEvento: (evento) => {
         armazem.despachar({ tipo: 'evento', evento });
-        // As conversas abertas se atualizam sozinhas ao ver a marca; a lista de bots e os pedidos
-        // de aprovação pendentes são buscados aqui.
+        // As conversas abertas se atualizam sozinhas ao ver a marca; a lista de bots, os pedidos
+        // de aprovação pendentes e o que espera a pessoa são buscados aqui.
         if (evento.tipo === 'ressincronizar') {
           operacoes.carregarBots().catch(() => {});
           recargaDeAprovacoes.pedir();
+          recargaDePendencias.pedir();
         }
+        // A fila que para não diz desde quando: a lista do servidor diz.
+        if (evento.tipo === 'esteira_mudou' && !evento.andando) recargaDePendencias.pedir();
       },
       aoNaoAutenticado: () => {
         void guardaSessao.sairSeAtual(daSessao);
@@ -61,6 +72,7 @@ export function ProvedorDados({ sessao, children }: { sessao: Sessao | null; chi
     // estar parado à espera de aprovação desde antes de o app abrir. Se a busca falha, a recarga
     // continua tentando: o pedido que já existia não volta por evento, só por esta lista.
     recargaDeAprovacoes.pedir();
+    recargaDePendencias.pedir();
     // Em segundo plano o sistema suspende o app e a conexão morre calada. O fluxo fecha ao sair
     // e, na volta, reconecta do ponto em que parou; `inactive` é passagem e não mexe em nada.
     if (AppState.currentState === 'background') fluxo.pausar();
@@ -70,12 +82,14 @@ export function ProvedorDados({ sessao, children }: { sessao: Sessao | null; chi
         fluxo.retomar();
         // Em segundo plano o sistema segura os relógios: na volta, a busca que tinha falhado sai na hora.
         if (armazem.estado().cargaDeAprovacoes === 'falhou') recargaDeAprovacoes.pedir();
+        if (armazem.estado().pendencias.carga === 'falhou') recargaDePendencias.pedir();
       }
     });
     return () => {
       estadoDoApp.remove();
       fluxo.parar();
       recargaDeAprovacoes.parar();
+      recargaDePendencias.parar();
     };
   }, [dados]);
 

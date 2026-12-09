@@ -25,6 +25,11 @@ export interface Operacoes {
   /** Busca os pedidos de aprovação pendentes de todos os bots. */
   carregarAprovacoes(): Promise<void>;
   /**
+   * Busca o que espera a pessoa (`GET /v1/pendencias`). Num servidor anterior à rota, marca
+   * `sem_rota` e resolve: não há o que tentar de novo.
+   */
+  carregarPendencias(): Promise<void>;
+  /**
    * Manda a decisão ao servidor. O pedido só muda no app com a resposta dele: `decidida` quando
    * o servidor aceitou, `ja_resolvida` quando o pedido já não estava pendente (aí a lista de
    * pendentes é buscada de novo). Falha de rede ou demora rejeita e não mexe em nada.
@@ -90,6 +95,24 @@ export function criarOperacoes(api: Api, armazem: ArmazemDados): Operacoes {
     return armazem.estado().aprovacoes.revisao !== revisao;
   });
 
+  const carregarPendencias = cargaUnica(async () => {
+    const revisao = armazem.estado().pendencias.revisao;
+    let lista;
+    try {
+      lista = await api.listarPendencias();
+    } catch (falha) {
+      if (temCodigo(falha, 'nao_encontrado')) {
+        armazem.despachar({ tipo: 'pendencias_sem_rota' });
+        return false;
+      }
+      armazem.despachar({ tipo: 'pendencias_falharam' });
+      throw falha;
+    }
+    // O armazém compara a revisão: o que um evento mudou durante o pedido vale mais que a lista.
+    armazem.despachar({ tipo: 'pendencias_carregadas', lista, revisao });
+    return false;
+  });
+
   const cargasDeConversa = new Map<string, () => Promise<void>>();
   function carregarConversa(botId: string): Promise<void> {
     let carga = cargasDeConversa.get(botId);
@@ -132,6 +155,7 @@ export function criarOperacoes(api: Api, armazem: ArmazemDados): Operacoes {
     carregarConversa,
     carregarAnteriores,
     carregarAprovacoes,
+    carregarPendencias,
 
     async decidirAprovacao(id, decisao) {
       try {

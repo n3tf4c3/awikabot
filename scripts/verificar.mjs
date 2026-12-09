@@ -11,7 +11,8 @@
 // uso da conta do motor e deixa um bot, um ambiente e uma tarefa de teste no
 // banco desse servidor. Da esteira (F8), só roda a tarefa simples: se a esteira
 // desse servidor estiver parada, a tarefa fica em Pronta e o passo falha. Do que
-// espera a pessoa (F9), só confere a rota, com e sem token.
+// espera a pessoa (F9), só confere a rota, com e sem token. As rotinas (F10) não
+// rodam: deixariam uma rotina ligada no servidor de verdade.
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -519,6 +520,8 @@ try {
       const frentes = [{ botId, ambienteId }];
       /** O template que pede a revisão do juiz, criado no passo da revisão e usado de novo na queda. */
       let templateDaRevisao = null;
+      // A rotina do F10, que a queda e a restauração conferem de novo.
+      let rotinaDoRunbook = null;
       if (local) {
         // Duas tarefas do mesmo bot: com o bot numa conversa, as duas esperam em Pronta; livre, começa a de maior prioridade.
         const marcaDaPrioridade = fluxo.eventos.length;
@@ -746,6 +749,44 @@ try {
             && quantas(comAVaga, 'rodando') === 4 && quantas(comAVaga, 'falhou') === 1 && todasParadas && livres,
           `com cinco na fila: ${quantas(comCinco, 'rodando')} rodando e ${quantas(comCinco, 'pronta')} em Pronta; parada uma, a quinta ${quintaComecou ? 'começou' : 'não começou'}: `
           + `${quantas(comAVaga, 'rodando')} rodando e ${quantas(comAVaga, 'falhou')} em Falhou; no fim, todas paradas: ${todasParadas}, bots livres: ${livres}`);
+
+        // F10: as rotinas. A agenda tem relógio próprio, e o horário mais curto é de hora em hora: o
+        // runbook não espera um horário chegar. Confere a rotina pelas rotas, o "rodar agora" até a
+        // tarefa concluída e, na queda, o horário que passou com o servidor fora.
+        const daRotina = frentes[3];
+        const rotinasSemToken = await pedir('/v1/rotinas');
+        const criadaRotina = await pedir('/v1/rotinas', {
+          token,
+          corpo: { ambienteId: daRotina.ambienteId, botId: daRotina.botId, titulo: 'Tarefa da rotina', frequencia: 'todo_dia', hora: 3, minuto: 0, fuso: 'America/Sao_Paulo' },
+        });
+        rotinaDoRunbook = criadaRotina.corpo?.id ?? null;
+        const ligadaRotina = await pedir(`/v1/rotinas/${rotinaDoRunbook}`, { token, metodo: 'PATCH', corpo: { ligada: true } });
+        const proximoDaRotina = ligadaRotina.corpo?.proximoDisparo;
+        // 03:00 em São Paulo, sem horário de verão, é 06:00 UTC.
+        const proximoCerto = Number.isInteger(proximoDaRotina) && proximoDaRotina > Date.now() && proximoDaRotina <= Date.now() + 86_400_000
+          && new Date(proximoDaRotina).getUTCHours() === 6 && new Date(proximoDaRotina).getUTCMinutes() === 0;
+        const foraDoFormato = await pedir('/v1/rotinas', { token, corpo: { ...criadaRotina.corpo, id: undefined, fuso: 'Marte/Olimpo' } });
+        registrar('F10', 'a rotina exige token, nasce desligada e, ligada, sabe o próximo horário no fuso dela',
+          rotinasSemToken.status === 401 && criadaRotina.status === 201 && criadaRotina.corpo?.ligada === false && criadaRotina.corpo?.proximoDisparo === null
+            && ligadaRotina.status === 200 && ligadaRotina.corpo?.ligada === true && proximoCerto && foraDoFormato.status === 400,
+          `sem token: status ${rotinasSemToken.status}; criada: status ${criadaRotina.status}, ligada ${criadaRotina.corpo?.ligada}; ligada: próximo horário ${Number.isInteger(proximoDaRotina) ? new Date(proximoDaRotina).toISOString() : proximoDaRotina}; `
+          + `fuso desconhecido: status ${foraDoFormato.status}`);
+
+        const rodada = await pedir(`/v1/rotinas/${rotinaDoRunbook}/rodar`, { token, metodo: 'POST' });
+        const tarefaDaRotina = rodada.corpo?.tarefaId;
+        const rotinaConcluiu = await esperar(async () => (await lerTarefa(tarefaDaRotina))?.coluna === 'concluida', LIMITE_TURNO_MS);
+        const tarefaDaRotinaNoFim = await lerTarefa(tarefaDaRotina);
+        const caminhoDaRotina = caminhoDe(await passagensDe(tarefaDaRotina));
+        const execucoesDaRotina = (await pedir(`/v1/rotinas/${rotinaDoRunbook}/execucoes`, { token })).corpo?.execucoes ?? [];
+        const rotinaDepoisDeRodar = ((await pedir('/v1/rotinas', { token })).corpo?.rotinas ?? []).find((rotina) => rotina.id === rotinaDoRunbook);
+        registrar('F10', '"rodar agora" cria a tarefa em Pronta, da rotina, a esteira a conclui, e o horário da rotina não muda',
+          rodada.status === 201 && rodada.corpo?.origem === 'agora' && rodada.corpo?.resultado === 'criada' && rotinaConcluiu
+            && tarefaDaRotinaNoFim?.rotinaId === rotinaDoRunbook && tarefaDaRotinaNoFim?.titulo === 'Tarefa da rotina'
+            && caminhoDaRotina === 'pronta (rotina), rodando (fila), concluida (turno_completo)'
+            && execucoesDaRotina.length === 1 && execucoesDaRotina[0]?.tarefaId === tarefaDaRotina
+            && rotinaDepoisDeRodar?.proximoDisparo === proximoDaRotina,
+          `rodar: status ${rodada.status}, ${rodada.corpo?.resultado}; a tarefa ${rotinaConcluiu ? 'concluiu' : 'não concluiu'}, passagens: ${caminhoDaRotina}; `
+          + `${execucoesDaRotina.length} execução(ões) no histórico; próximo horário igual: ${rotinaDepoisDeRodar?.proximoDisparo === proximoDaRotina}`);
       }
 
       if (local) {
@@ -780,6 +821,14 @@ try {
         fluxo = null;
         local.processo.kill('SIGKILL');
         await local.saiu;
+        // F10: com o servidor fora, o horário da rotina passa. O banco é mexido como o tempo mexeria:
+        // o próximo horário dela fica uma hora no passado.
+        const horarioPerdido = Date.now() - 3_600_000;
+        if (rotinaDoRunbook) {
+          const parado = new DatabaseSync(path.join(local.dados, 'awikabot.db'));
+          parado.prepare('UPDATE rotinas SET proximo_disparo = ? WHERE id = ?').run(horarioPerdido, rotinaDoRunbook);
+          parado.close();
+        }
         Object.assign(local, iniciarServidor(local.servidor, local.ambiente));
         const voltou = await esperar(responde, 10_000);
 
@@ -850,6 +899,18 @@ try {
           + `a que esperava o juiz: ${comoPendencia(pendenciasNaPartida, comOJuiz?.id)}; a da fila: ${comoPendencia(pendenciasNaPartida, naFila?.id)}; `
           + `retomada: ${pendenciasDepoisDeRetomar.length} pendência(s), esteira parada na lista: ${pendenciasDepoisDeRetomar.some((pendencia) => pendencia.tipo === 'esteira_parada')}`);
 
+        // F10: o horário que passou com o servidor fora fica no histórico como perdido, e nada roda.
+        if (rotinaDoRunbook) {
+          const rotinaNaPartida = ((await pedir('/v1/rotinas', { token })).corpo?.rotinas ?? []).find((rotina) => rotina.id === rotinaDoRunbook);
+          const execucoesNaPartida = (await pedir(`/v1/rotinas/${rotinaDoRunbook}/execucoes`, { token })).corpo?.execucoes ?? [];
+          const daRotinaNaPartida = ((await pedir(`/v1/ambientes/${rotinaNaPartida?.ambienteId}/tarefas`, { token })).corpo?.tarefas ?? []).filter((tarefa) => tarefa.rotinaId === rotinaDoRunbook);
+          registrar('F10', 'o horário que passou com o servidor fora vira perdida, e nada roda na partida',
+            execucoesNaPartida.length === 2 && execucoesNaPartida[0]?.resultado === 'perdida' && execucoesNaPartida[0]?.momento === horarioPerdido && execucoesNaPartida[0]?.tarefaId === null
+              && rotinaNaPartida?.ligada === true && rotinaNaPartida?.proximoDisparo > Date.now() && daRotinaNaPartida.length === 1,
+            `histórico: ${execucoesNaPartida.map((execucao) => execucao.resultado).join(', ')}; o perdido no horário certo: ${execucoesNaPartida[0]?.momento === horarioPerdido}; `
+            + `a rotina ligada, com o próximo horário no futuro: ${rotinaNaPartida?.ligada === true && rotinaNaPartida?.proximoDisparo > Date.now()}; ${daRotinaNaPartida.length} tarefa(s) da rotina`);
+        }
+
         fluxo = await abrirEventos(token);
         const deVolta = await pedir(`/v1/bots/${botId}/turnos`, { token, corpo: { texto: 'de volta' } });
         const respondeu = await fluxo.esperarEvento((e) => e.tipo === 'turno_terminado' && e.mensagem.texto === 'Você disse: de volta');
@@ -909,11 +970,13 @@ try {
             && conferenciaDoOrfao.status === 1 && /referências que não apontam para nada/.test(conferenciaDoOrfao.stderr),
           `conferir-banco do esquema ${esquemaAtual + 1}: saída ${conferenciaDoMaisNovo.status}; revogar-todos nele: saída ${revogacaoNoMaisNovo.status}, arquivo intocado: ${maisNovoIntocado ? 'sim' : 'não'}; conferir-banco com mensagens sem bot: saída ${conferenciaDoOrfao.status}`);
         const revogacao = comandoDoServidor(['revogar-todos'], ambienteRestaurado);
-        // O `restaurar.sh` leva só o `awikabot.db` para o lugar: a revogação tem de estar nele, não no diário.
+        // Como o `restaurar.sh`, logo depois: as rotinas do backup não disparam no servidor restaurado.
+        const desligamento = comandoDoServidor(['desligar-rotinas'], ambienteRestaurado);
+        // O `restaurar.sh` leva só o `awikabot.db` para o lugar: a revogação e o desligamento têm de estar nele, não no diário.
         const diario = `${bancoRestaurado}-wal`;
         const semDiario = !existsSync(diario) || statSync(diario).size === 0;
-        registrar('O1', 'depois de revogar, o arquivo do banco tem tudo', revogacao.status === 0 && semDiario,
-          `revogar-todos: saída ${revogacao.status}; diário pendente: ${semDiario ? 'não' : 'sim'}`);
+        registrar('O1', 'depois de revogar e de desligar as rotinas, o arquivo do banco tem tudo', revogacao.status === 0 && desligamento.status === 0 && semDiario,
+          `revogar-todos: saída ${revogacao.status}; desligar-rotinas: saída ${desligamento.status}, "${desligamento.stdout.trim()}"; diário pendente: ${semDiario ? 'não' : 'sim'}`);
         const segundo = iniciarServidor(local.servidor, ambienteRestaurado);
         extras.processos.push(segundo);
         const subiu = await esperar(() => responde(baseRestaurada), 10_000);
@@ -941,7 +1004,14 @@ try {
         };
         const quadroOriginal = await quadro(token);
         const quadroCopiado = tokenNovo ? await quadro(tokenNovo, baseRestaurada) : { ambientes: 0, tarefas: [] };
-        const quadroIgual = quadroOriginal.ambientes === 5 && quadroOriginal.tarefas.length === 16 && JSON.stringify(quadroCopiado) === JSON.stringify(quadroOriginal);
+        const quadroIgual = quadroOriginal.ambientes === 5 && quadroOriginal.tarefas.length === 17 && JSON.stringify(quadroCopiado) === JSON.stringify(quadroOriginal);
+        // As rotinas vêm junto, todas desligadas; a do servidor original continua ligada.
+        const rotinasOriginais = (await pedir('/v1/rotinas', { token })).corpo?.rotinas ?? [];
+        const rotinasCopiadas = tokenNovo ? (await pedir('/v1/rotinas', { token: tokenNovo, base: baseRestaurada })).corpo?.rotinas ?? [] : [];
+        registrar('O1', 'as rotinas do backup chegam desligadas ao servidor restaurado',
+          /^1 rotina\(s\) desligada\(s\)/.test(desligamento.stdout) && rotinasOriginais.length === 1 && rotinasOriginais[0]?.ligada === true
+            && rotinasCopiadas.length === 1 && rotinasCopiadas[0]?.id === rotinasOriginais[0]?.id && rotinasCopiadas[0]?.ligada === false && rotinasCopiadas[0]?.proximoDisparo === null,
+          `no original: ${rotinasOriginais.length} rotina(s), ligada: ${rotinasOriginais[0]?.ligada}; no restaurado: ${rotinasCopiadas.length}, ligada: ${rotinasCopiadas[0]?.ligada}, próximo horário: ${rotinasCopiadas[0]?.proximoDisparo}`);
         registrar('O1', 'restaurar o backup numa pasta nova',
           subiu && copiada.status === 200 && botsCopiados.corpo?.bots?.length === botsAntes.length && original.corpo.mensagens.length >= 4 && textos(copiada) === textos(original) && quadroIgual,
           `servidor restaurado ${subiu ? 'no ar' : 'não subiu'}; o aparelho pareado de novo entra: status ${copiada.status}; ${botsCopiados.corpo?.bots?.length} bots e ${copiada.corpo?.mensagens?.length} mensagens iguais às do original: ${textos(copiada) === textos(original)}; `
@@ -978,6 +1048,6 @@ if (local) {
 const falhas = resultados.filter((resultado) => !resultado.passou);
 console.log(`\n${resultados.length - falhas.length} de ${resultados.length} verificações passaram em ${((Date.now() - inicio) / 1000).toFixed(1)}s, com o motor ${motorReal ? `real (${MOTOR})` : 'simulado'}.`);
 console.log(motorReal
-  ? 'Não verificado por este comando: o app no aparelho; o aviso push; da esteira (F8), a prioridade, o pedido de aprovação e a parada de uma tarefa, a revisão da entrega pelo juiz, o gasto de uma tarefa, o limite de turnos e a partida com tarefa na fila; do que espera a pessoa (F9), tudo menos a rota com e sem token; a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
-  : 'Não verificado por este comando: o app no aparelho; o motor real, e com ele o juiz de verdade na revisão das tarefas e o custo e os tokens que um motor de verdade informa; o aviso push entregue pela Expo a um aparelho; a lista do que espera a pessoa na tela do desktop, que é coberta pelos testes dele, e no celular, que ainda não a mostra; o reinício do contêiner pelo Docker e a vigia derrubando um servidor travado.');
+  ? 'Não verificado por este comando: o app no aparelho; o aviso push; da esteira (F8), a prioridade, o pedido de aprovação e a parada de uma tarefa, a revisão da entrega pelo juiz, o gasto de uma tarefa, o limite de turnos e a partida com tarefa na fila; do que espera a pessoa (F9), tudo menos a rota com e sem token; as rotinas (F10); a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
+  : 'Não verificado por este comando: o app no aparelho; o motor real, e com ele o juiz de verdade na revisão das tarefas e o custo e os tokens que um motor de verdade informa; o aviso push entregue pela Expo a um aparelho; a lista do que espera a pessoa na tela dos apps, coberta pelos testes do desktop e, no celular, só na lógica; um horário de rotina chegando, que tem relógio próprio e é coberto pelos testes do servidor com um relógio de mentira; o reinício do contêiner pelo Docker e a vigia derrubando um servidor travado.');
 process.exit(falhas.length === 0 ? 0 : 1);

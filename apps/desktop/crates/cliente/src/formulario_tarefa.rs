@@ -275,6 +275,7 @@ mod testes {
             arquivada_em: None,
             criada_em: 1,
             atualizada_em: 2,
+            rotina_id: None,
         }
     }
 

@@ -34,6 +34,9 @@ pub mod limites {
     pub const CHAVE_DE_API: usize = 512;
     pub const NOTA_DA_PASSAGEM: usize = 2000;
     pub const PENDENCIAS_NA_LISTA: usize = 500;
+    pub const ROTINAS: usize = 50;
+    pub const EXECUCOES_POR_ROTINA: usize = 100;
+    pub const FUSO: usize = 64;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -358,6 +361,8 @@ pub struct Tarefa {
     pub arquivada_em: Option<u64>,
     pub criada_em: u64,
     pub atualizada_em: u64,
+    #[serde(default)]
+    pub rotina_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -409,6 +414,52 @@ pub struct Pendencia {
 pub struct ListaPendencias {
     pub pendencias: Vec<Pendencia>,
     pub tem_mais: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rotina {
+    pub id: String,
+    pub ambiente_id: String,
+    pub bot_id: String,
+    pub template_id: Option<String>,
+    pub titulo: String,
+    pub descricao: String,
+    pub prioridade: u64,
+    pub frequencia: String,
+    pub hora: u64,
+    pub minuto: u64,
+    pub dia_da_semana: Option<u64>,
+    pub fuso: String,
+    pub ligada: bool,
+    pub proximo_disparo: Option<u64>,
+    pub criada_em: u64,
+    pub atualizada_em: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaRotinas {
+    pub rotinas: Vec<Rotina>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecucaoDeRotina {
+    pub id: String,
+    pub rotina_id: String,
+    pub momento: u64,
+    pub origem: String,
+    pub resultado: String,
+    pub causa: Option<String>,
+    pub tarefa_id: Option<String>,
+    pub criada_em: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaExecucoes {
+    pub execucoes: Vec<ExecucaoDeRotina>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -484,6 +535,14 @@ pub enum Evento {
     #[serde(rename = "esteira_mudou", rename_all = "camelCase")]
     EsteiraMudou {
         andando: bool,
+    },
+    #[serde(rename = "rotina_salva", rename_all = "camelCase")]
+    RotinaSalva {
+        rotina: Rotina,
+    },
+    #[serde(rename = "rotina_apagada", rename_all = "camelCase")]
+    RotinaApagada {
+        rotina_id: String,
     },
     #[serde(rename = "ressincronizar")]
     Ressincronizar,
@@ -630,6 +689,69 @@ pub enum MovimentoDaTarefaPara {
 #[serde(rename_all = "camelCase")]
 pub struct MovimentoDaTarefa {
     pub para: MovimentoDaTarefaPara,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FrequenciaDeRotina {
+    #[serde(rename = "de_hora_em_hora")]
+    DeHoraEmHora,
+    #[serde(rename = "todo_dia")]
+    TodoDia,
+    #[serde(rename = "dias_uteis")]
+    DiasUteis,
+    #[serde(rename = "toda_semana")]
+    TodaSemana,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotinaEntrada {
+    pub ambiente_id: String,
+    pub bot_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
+    pub titulo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descricao: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prioridade: Option<u64>,
+    pub frequencia: FrequenciaDeRotina,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hora: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minuto: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dia_da_semana: Option<u64>,
+    pub fuso: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotinaEdicao {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambiente_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::opcional_nulo")]
+    pub template_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titulo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descricao: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prioridade: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequencia: Option<FrequenciaDeRotina>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hora: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minuto: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::opcional_nulo")]
+    pub dia_da_semana: Option<Option<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fuso: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ligada: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -54,6 +54,8 @@ export const CAUSAS = {
   revisaoReprovada: 'revisao_reprovada',
   revisaoSemAcordo: 'revisao_sem_acordo',
   revisaoSemDecisao: 'revisao_sem_decisao',
+  /** A tarefa nasceu em Pronta, do disparo de uma rotina. */
+  rotina: 'rotina',
 } as const;
 export type Causa = (typeof CAUSAS)[keyof typeof CAUSAS];
 
@@ -79,6 +81,7 @@ interface LinhaTarefa {
   arquivada_em: number | null;
   criada_em: number;
   atualizada_em: number;
+  rotina_id: string | null;
 }
 
 /**
@@ -95,7 +98,7 @@ export interface TarefaInterna extends Tarefa {
 }
 
 const COLUNAS =
-  'id, ambiente_id, bot_id, template_id, titulo, descricao, prioridade, coluna, desfecho, tentativas, sessao_motor, reprovacoes, nota_da_revisao, duracao_ms, custo_usd, tokens_entrada, tokens_saida, pronta_em, arquivada_em, criada_em, atualizada_em';
+  'id, ambiente_id, bot_id, template_id, titulo, descricao, prioridade, coluna, desfecho, tentativas, sessao_motor, reprovacoes, nota_da_revisao, duracao_ms, custo_usd, tokens_entrada, tokens_saida, pronta_em, arquivada_em, criada_em, atualizada_em, rotina_id';
 
 function deLinha(linha: LinhaTarefa): TarefaInterna {
   return {
@@ -117,6 +120,7 @@ function deLinha(linha: LinhaTarefa): TarefaInterna {
     arquivadaEm: linha.arquivada_em,
     criadaEm: linha.criada_em,
     atualizadaEm: linha.atualizada_em,
+    rotinaId: linha.rotina_id,
   };
 }
 
@@ -138,6 +142,7 @@ export function tarefaParaContrato(tarefa: TarefaInterna): Tarefa {
     arquivadaEm: tarefa.arquivadaEm,
     criadaEm: tarefa.criadaEm,
     atualizadaEm: tarefa.atualizadaEm,
+    rotinaId: tarefa.rotinaId,
   };
 }
 
@@ -691,11 +696,12 @@ export function esquecerSessoesDasTarefasDoMotor(banco: Banco, motor: string): n
  * Há tarefa viva com este template: não arquivada e fora de Concluída. Enquanto houver, o template
  * não se apaga, porque a tentativa seguinte dela rodaria sem o papel que a pessoa escolheu, e a que
  * está em Revisão seria julgada sem ele. Nas
- * concluídas e nas arquivadas, apagar o template só tira a referência.
+ * concluídas e nas arquivadas, apagar o template só tira a referência. A rotina que o usa também o
+ * segura: o disparo seguinte criaria a tarefa sem o papel.
  */
 export function templateEmUso(banco: Banco, templateId: string): boolean {
   return (
     banco.prepare("SELECT 1 FROM tarefas WHERE template_id = ? AND arquivada_em IS NULL AND coluna <> 'concluida' LIMIT 1").get(templateId) !==
-    undefined
+      undefined || banco.prepare('SELECT 1 FROM rotinas WHERE template_id = ? LIMIT 1').get(templateId) !== undefined
   );
 }
