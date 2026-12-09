@@ -2007,7 +2007,29 @@ Em 09/12 saiu a versão 0.1.13, de `5200d61` (merge do PR 169). O roteiro de rel
 | Publicação | Feita pelo titular em 09/12. A primeira tentativa não publicou: o rascunho seguiu rascunho e o `publicado.json` não saiu, e a segunda, da pasta das evidências, publicou. Lido no GitHub depois: o release é público e o mais recente, a etiqueta `desktop-v0.1.13` aponta para `5200d61`, e o `publicado.json` foi gravado. |
 | Atualização vista num app instalado, com `-Clicar` | 6 de 6 passos, da 0.1.12 para a 0.1.13, em cerca de 22 segundos do aviso ao app reaberto. Saíram e foram olhadas duas das três capturas, o aviso e o pacote conferido. A terceira, do app reaberto, não saiu: 1,5 segundo depois da reabertura o roteiro de dentro não achou a janela, e nesse caso ele não grava nem anota nada (`Fotografar` e `Guardar`, em `ver-atualizacao-dentro.ps1`). O veredito vem do disco e do registro. |
 
-Não coberto, desta versão: os dois consertos num app instalado. O da conversa no fim (PR 154) e o da recusa por bot (PR 165) só têm os testes da janela; o QA no Sandbox não passa por conversa com bot ocupado nem pelo limite de turnos.
+Não coberto, desta versão: os dois consertos num app instalado. O da conversa no fim (PR 154) e o da recusa por bot (PR 165) só têm os testes da janela; o QA no Sandbox não passa por conversa com bot ocupado nem pelo limite de turnos. Vistos depois, na máquina virtual (ver "A 0.1.13 na máquina virtual, com motor de verdade").
+
+### A 0.1.13 na máquina virtual, com motor de verdade (2026-12-09)
+
+Depois da publicação, o app da máquina virtual de teste, ainda na 0.1.12, foi atualizado pelo próprio aviso e usado no servidor do Pi para ver os dois consertos da versão. Conduzido por dentro da máquina, como nas rodadas anteriores. Ninguém aprovou nem negou nada, e nenhum pedido de aprovação foi feito.
+
+| Passo | Na tela | No servidor ou no disco |
+|---|---|---|
+| A consulta | Ao abrir, a lateral mostrou "Versão 0.1.13 disponível" com "Baixar" | A última consulta da 0.1.12 era de 07/12, mais de um dia antes (`INTERVALO_ENTRE_CONSULTAS_S`, em `atualizacao.rs`) |
+| O download | "Versão 0.1.13 baixada e conferida", com "Instalar e reabrir", menos de 20 segundos depois do clique | — |
+| A troca | O app reabriu sozinho na 0.1.13, sem o painel de versão nova, e o rascunho do bot Teste estava de volta no campo. Reabriu atrás de outra janela da máquina, que tinha vindo para a frente | No registro do Windows, a versão instalada passou a 0.1.13 |
+| Quatro turnos | Na lateral, Teste, teste2, Prova dos blocos e Quinto com "respondendo…", cada um pedindo um texto longo sem ferramentas | Quatro conversas em andamento |
+| O quinto envio | Na conversa do Scout 2, colada no fim, "O servidor já está com o máximo de respostas em andamento.", em âmbar, entre a conversa e o campo, que manteve o texto. A última resposta do bot continuou à vista, logo acima do aviso | A recusa; nenhuma mensagem gravada com o texto recusado |
+| Os outros bots | Nas conversas do Quinto e do teste2, abertas em seguida, nenhum aviso | — |
+| De volta ao recusado | Na conversa do Scout 2, o aviso e o texto no campo, como antes | — |
+
+Os dois consertos foram vistos num app instalado. A recusa ficou só embaixo da conversa do bot recusado (PR 165): o 0.1.12, na rodada de 08/12, a mostrava em qualquer conversa aberta depois. E a conversa colada no fim continuou no fim quando o aviso entrou abaixo dela e encolheu a área (PR 154). Esse conserto foi visto com o aviso da recusa, não com o "O bot ainda está respondendo." da rodada em que o defeito apareceu; o mecanismo é o mesmo, um aviso abaixo da conversa.
+
+Antes disso, a rodada levou três tentativas. As respostas longas terminam em um ou dois minutos, e as vagas se soltavam antes do quinto envio. Numa delas, o roteiro clicou no lugar do "Enviar" na conversa do teste2, que rodava uma tarefa, e o botão ali era o "Parar": a tarefa do Claude Code foi a Falhou, com "parada". A do Codex, no outro ambiente, chegou a Concluída. Duas vezes o clique no "Enviar", logo depois de digitar, não mandou nada: o texto ficou no campo, sem aviso e sem mensagem no banco. Numa das capturas, a barra de título do app aparecia como a de uma janela sem foco. O motivo não foi visto; com um clique no campo antes do "Enviar", o envio pegou todas as vezes.
+
+As capturas ficaram em `relatorios/motor-real-2026-12-06`, fora do Git, de `199` a `237`: da atualização às duas recusas, com os outros bots sem aviso. As tarefas ficaram sem arquivar.
+
+Não feito nem visto: o caso do "O bot ainda está respondendo.", com o "Ir para o fim" e o "Abrir a tarefa", refeito na 0.1.13; "Aprovar entrega", "Aprovar" e "Negar", que são da pessoa; o Antigravity na máquina virtual; o macOS e o celular.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
