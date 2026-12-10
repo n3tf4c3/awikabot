@@ -2062,6 +2062,24 @@ A 0.1.14 leva a quem já instalou o que a etapa 9 pôs no desktop: a lista "Prec
 
 Segue o roteiro: o merge do PR da versão, as conferências do candidato sobre o commit dele na `main`, o pacote assinado, os artefatos, as duas rodadas de QA com o pacote assinado e a aprovação do titular. O Pi roda a `dc240df`, sem o conserto do achado 78.
 
+### Release 0.1.14: resultado (2026-12-10)
+
+Em 10/12 saiu a versão 0.1.14, de `6583a60` (merge do PR 180). O roteiro de release rodou inteiro pela décima quinta vez, sem nenhuma etapa repetida.
+
+| Verificação | Resultado |
+|---|---|
+| PR 180 | A versão, o conserto do achado 78 e as observações 32 e 33; os três jobs da CI aprovados. |
+| Conferências do candidato, em `6583a60` | Aprovadas, sem mudança pendente, na primeira rodada, com os 14 passos. Rodadas pelo PowerShell, sem `sh` no PATH: o teste que roda `deploy/testes/testar.sh` se pula, e ele rodou à parte, pelo Git Bash, sobre o mesmo commit: 73 de 73 casos. |
+| Pacote assinado | Na primeira tentativa, executável e instalador, com o mesmo certificado da 0.1.13 e o Inno Setup 6.7.3. A sessão do certificado, aberta pelo titular, não caiu. |
+| Conferência dos artefatos | Aprovada. |
+| Sandbox, pacote assinado, partindo da 0.1.13 publicada, sem rede | 43 de 43 passos, com o Smart App Control ligado, de primeira. O pacote da 0.1.13 não estava mais neste computador: o instalador, o manifesto e o `SHA256SUMS` foram baixados do release dela e conferidos antes, com a assinatura do instalador válida. |
+| Sandbox, pacote assinado, partindo da 0.1.13 publicada, com rede e marca de download | 43 de 43 passos, com o Smart App Control ligado, de primeira. As capturas das duas rodadas foram olhadas: o rascunho de volta no campo e a tela de pareamento depois de desparear. O registro de erros do servidor de teste saiu vazio nas duas. |
+| Rascunho no GitHub | Ensaiado antes, sem enviar nada. Criado com os três arquivos, baixado de volta e comparado com os conferidos. O ensaio da aprovação passou. |
+| Publicação | Feita pelo titular em 10/12, na primeira tentativa. Lido no GitHub depois: o release é público e o mais recente, a etiqueta `desktop-v0.1.14` aponta para `6583a60`, e o `publicado.json` foi gravado. |
+| Atualização vista num app instalado, com `-Clicar` | 6 de 6 passos, da 0.1.13 para a 0.1.14, em cerca de sete segundos do aviso ao app reaberto. As três capturas saíram e foram olhadas: o aviso com "Baixar", o pacote conferido com "Instalar e reabrir" e o app reaberto na tela de pareamento. O veredito vem do disco e do registro. |
+
+Não coberto, desta versão: a lista "Precisa de você" e a tela de rotinas num app instalado, com o servidor do Pi e motor de verdade; o QA no Sandbox não pareia com um servidor que tenha tarefa parada nem rotina. O conserto do achado 78 é do servidor e só chega ao Pi no próximo deploy: o Pi segue na `dc240df`.
+
 ### Release 0.1.12: preparação (2026-12-07)
 
 A 0.1.12 leva a quem já instalou o conserto do PR 141: com a janela minimizada e o botão destacado pelo aviso de um pedido, um clique no botão da barra de tarefas volta a trazer a janela. O app passou a recolher os avisos do sistema só com a janela ativa e à mostra; antes ele os recolhia entre a ativação e a restauração, e o Windows perdia a restauração. Fora isso, do pacote da 0.1.11 para cá, o código do app só mudou em testes da janela, que deixaram de depender de quanto a resposta dura.
