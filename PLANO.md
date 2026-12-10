@@ -2078,7 +2078,22 @@ Em 10/12 saiu a versão 0.1.14, de `6583a60` (merge do PR 180). O roteiro de rel
 | Publicação | Feita pelo titular em 10/12, na primeira tentativa. Lido no GitHub depois: o release é público e o mais recente, a etiqueta `desktop-v0.1.14` aponta para `6583a60`, e o `publicado.json` foi gravado. |
 | Atualização vista num app instalado, com `-Clicar` | 6 de 6 passos, da 0.1.13 para a 0.1.14, em cerca de sete segundos do aviso ao app reaberto. As três capturas saíram e foram olhadas: o aviso com "Baixar", o pacote conferido com "Instalar e reabrir" e o app reaberto na tela de pareamento. O veredito vem do disco e do registro. |
 
-Não coberto, desta versão: a lista "Precisa de você" e a tela de rotinas num app instalado, com o servidor do Pi e motor de verdade; o QA no Sandbox não pareia com um servidor que tenha tarefa parada nem rotina. O conserto do achado 78 é do servidor e só chega ao Pi no próximo deploy: o Pi segue na `dc240df`.
+Não coberto, desta versão: a lista "Precisa de você" e a tela de rotinas num app instalado, com o servidor do Pi e motor de verdade; o QA no Sandbox não pareia com um servidor que tenha tarefa parada nem rotina. O conserto do achado 78 é do servidor e só chegava ao Pi no próximo deploy, e o Pi seguia na `dc240df`; o deploy veio no mesmo dia (seção seguinte).
+
+### Servidor no Pi na `70c1247` (2026-12-10)
+
+Pedido do titular em 10/12, depois da 0.1.14 publicada e do merge do PR 181: o deploy da `main` no Pi. As duas instâncias saíram da `dc240df` para a `70c1247`, no mesmo esquema 13. Chega ao servidor o conserto do achado 78: a rota de rotinas grava o fuso com o nome que o `Intl` dá, e o cache dos formatadores deixa de crescer a cada grafia nova. Da `dc240df` para cá, do que vai na imagem, só mudaram `horario.ts`, `rotinas.ts` e os testes deles; as migrações, o `Dockerfile`, o compose, o `backup-diario.sh` e o `restaurar.sh` são os mesmos.
+
+| Verificação | Resultado |
+|---|---|
+| Imagem `awikabot-server:70c1247` no Pi, num contêiner descartável, sem rede e com as travas do compose, sobre uma cópia do banco da instância do titular tirada pelo comando `backup` | `healthy`, `/healthz` 200, `/v1/bots`, `/v1/rotinas` e `/v1/pendencias` sem token com 401 e o comando `saude` com saída 0. Esquema 13, integridade sem erro e as mesmas contagens antes e depois. O fuso `America/Sao_Paulo` deu a hora certa dentro do contêiner. Contêiner, volume e cópia de prova removidos. |
+| O conserto no pacote | A leitura do nome do fuso pelo `Intl` aparece uma vez no `server.mjs` dos dois contêineres em execução e nenhuma vez no da `dc240df`. É leitura do pacote, não do comportamento: nenhuma rotina foi criada ou editada no Pi depois da troca. |
+| Antes da troca | A CI da `main` em `70c1247` aprovada. Nenhum turno em andamento, nenhum pedido pendente, nenhuma tarefa pronta ou rodando, nenhuma rotina ligada e nenhuma linha de log em dez minutos, nas duas instâncias. Cópia em `/data/backup/antes-70c1247.db` nos dois volumes. |
+| Depois da troca | As duas `healthy` na imagem nova; esquema 13, integridade sem erro e os mesmos dados. `/healthz` 200 e uma rota de `/v1` sem token com 401, por loopback e pelos dois endereços do túnel. O script do backup diário está no lugar e executável. |
+
+Volta: o esquema é o mesmo, então voltar é devolver a etiqueta e a pasta da `dc240df`, que ficaram no Pi com a imagem. A volta não foi ensaiada.
+
+Não feito nem visto: o desktop 0.1.14 instalado contra o servidor novo, com a lista "Precisa de você" e a tela de rotinas.
 
 ### Release 0.1.12: preparação (2026-12-07)
 
