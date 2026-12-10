@@ -35,14 +35,23 @@ function formatador(fuso: string): Intl.DateTimeFormat {
   return existente;
 }
 
-/** Um fuso que o `Intl` deste processo conhece. A rota confere com ele antes de gravar. */
-export function fusoValido(fuso: string): boolean {
+/**
+ * O nome do fuso como o `Intl` deste processo o escreve, ou `null` se ele não o conhece. O `Intl`
+ * aceita o nome sem diferença de maiúsculas, então a rota grava este nome, e não o que chegou: o
+ * cache dos formatadores só vê nomes gravados, e cada grafia nova de um aparelho não o faz crescer
+ * (achado 78). A conferência não passa pelo cache.
+ */
+export function fusoCanonico(fuso: string): string | null {
   try {
-    formatador(fuso);
-    return true;
+    return new Intl.DateTimeFormat('en-US', { timeZone: fuso }).resolvedOptions().timeZone;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** Um fuso que o `Intl` deste processo conhece. */
+export function fusoValido(fuso: string): boolean {
+  return fusoCanonico(fuso) !== null;
 }
 
 /**

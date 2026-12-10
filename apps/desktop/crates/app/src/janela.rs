@@ -1254,7 +1254,7 @@ impl Janela {
                     | Evento::TarefaTexto { .. }
                     | Evento::TarefaTurnoTerminado { .. }
                     | Evento::EsteiraMudou { .. }
-                    // As rotinas ainda não têm tela no desktop: chegam e não mudam nada.
+                    // As rotinas vivem no quadro: quem as aplica é o quadro, logo abaixo.
                     | Evento::RotinaSalva { .. }
                     | Evento::RotinaApagada { .. } => {}
                 }

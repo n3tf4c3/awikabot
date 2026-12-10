@@ -246,6 +246,19 @@ describe('a rotina pelas rotas', () => {
     expect(await s.editar(semanal.id, { frequencia: 'todo_dia', diaDaSemana: null })).toMatchObject({ frequencia: 'todo_dia', diaDaSemana: null });
   });
 
+  it('grava o fuso como o Intl o escreve, e confere a rotina antes do fuso (achado 78)', async () => {
+    const s = await montar();
+    // Duas grafias do mesmo fuso viram o mesmo nome, na criação e na edição.
+    const rotina = await s.criarRotina({ fuso: 'america/sao_paulo' });
+    expect(rotina.fuso).toBe('America/Sao_Paulo');
+    expect((await s.editar(rotina.id, { fuso: 'ASIA/TOKYO' })).fuso).toBe('Asia/Tokyo');
+    expect((await s.rotinas()).map((r) => r.fuso)).toEqual(['Asia/Tokyo']);
+    // A edição de uma rotina que não existe é 404 antes de o fuso ser lido, conhecido ou não.
+    for (const fuso of ['Marte/Olimpo', 'america/sao_paulo']) {
+      expect(await s.erroDe(await s.pedir('/v1/rotinas/abcdefgh12345678', { metodo: 'PATCH', corpo: { fuso } })), fuso).toEqual([404, 'nao_encontrado']);
+    }
+  });
+
   it('para no teto de rotinas do servidor', async () => {
     const s = await montar();
     for (let i = 0; i < LIMITES.rotinas; i += 1) await s.criarRotina({ titulo: `Rotina ${i}` });

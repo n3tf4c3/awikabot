@@ -3,7 +3,7 @@
 // março (às 07:00 UTC) e volta das 02:00 para a 01:00 em 1º de novembro (às 06:00 UTC). São Paulo
 // não tem horário de verão desde 2019; Kolkata é UTC+5:30. 9 de dezembro de 2026 é uma quarta.
 import { describe, expect, it } from 'vitest';
-import { fusoValido, instanteDaParede, proximoDisparo, type Horario } from './horario';
+import { fusoCanonico, fusoValido, instanteDaParede, proximoDisparo, type Horario } from './horario';
 
 const em = (iso: string): number => Date.parse(iso);
 
@@ -90,5 +90,15 @@ describe('o fuso de uma rotina', () => {
     ['', false],
   ])('%s é conhecido: %s', (fuso, conhecido) => {
     expect(fusoValido(fuso)).toBe(conhecido);
+  });
+
+  it.each([
+    ['America/Sao_Paulo', 'America/Sao_Paulo'],
+    ['america/sao_paulo', 'America/Sao_Paulo'],
+    ['AMERICA/SAO_PAULO', 'America/Sao_Paulo'],
+    ['utc', 'UTC'],
+    ['Marte/Olimpo', null],
+  ])('%s se escreve %s', (fuso, nome) => {
+    expect(fusoCanonico(fuso)).toBe(nome);
   });
 });
