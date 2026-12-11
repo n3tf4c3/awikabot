@@ -2093,6 +2093,8 @@ Pedido do titular em 10/12, depois da 0.1.14 publicada e do merge do PR 181: o d
 
 Volta: o esquema é o mesmo, então voltar é devolver a etiqueta e a pasta da `dc240df`, que ficaram no Pi com a imagem. A volta não foi ensaiada.
 
+Limpeza, ainda em 10/12: no Pi, só ficaram as pastas e as imagens da `70c1247`, em uso, e da `dc240df`, a da volta. Saíram as seis imagens anteriores do servidor (`01e6b74`, `2b434e6`, `427b0d2`, `5627599`, `5b71b45` e `de2b319`) e as quatro pastas que restavam delas, depois de conferir que nenhum contêiner usava essas imagens e que nenhum script ou ambiente citava essas pastas. As imagens dividiam quase todas as camadas, e o disco ganhou cerca de 1 GB. As duas instâncias seguiram `healthy`, com `/healthz` 200 e o comando `saude` com saída 0. Os registros de build e os backups ficaram onde estavam.
+
 Não feito nem visto, na hora do deploy: o desktop 0.1.14 instalado contra o servidor novo, com a lista "Precisa de você" e a tela de rotinas. Veio em seguida, no mesmo dia (seção seguinte).
 
 ### A 0.1.14 na máquina virtual: o "Precisa de você" e uma rotina pela tela (2026-12-10)
