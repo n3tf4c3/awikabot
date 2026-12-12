@@ -32,13 +32,13 @@ falhas=()
 # mesmas coordenadas da prova visual do Windows. O y negativo conta do pé da área: o que fica preso
 # embaixo continua no lugar se a janela abrir mais baixa.
 novo_bot=(190 27)          # no alto da lateral
-primeiro_bot=(120 70)      # as linhas da lista de bots
-terceiro_bot=(120 138)
-campo=(560 -27)            # o campo de mensagem
+primeiro_bot=(120 85)      # as linhas da lista de bots
+terceiro_bot=(120 185)
+campo=(560 -37)            # o campo de mensagem
 meio_da_conversa=(610 350)
-carregar_anteriores=(610 88) # no alto da conversa, rolada até o começo
-descer=(884 -86)           # no canto de baixo da conversa, acima do campo
-parar=(938 -27)            # à direita do campo, no lugar do "Enviar"
+carregar_anteriores=(610 116) # no alto da conversa, rolada até o começo
+descer=(884 -93)           # no canto de baixo da conversa, acima do campo
+parar=(925 -37)            # à direita do campo, no lugar do "Enviar"
 desparear=(119 -27)        # no pé da lateral
 tentar_desparear=(356 274) # abaixo do aviso do despareamento sem servidor
 # A lista "Precisa de você", medida no Windows em 09/12: a entrada fica presa acima da seção
@@ -48,7 +48,7 @@ primeira_pendencia=(576 148)
 entre_pendencias=74
 # O quadro de tarefas, com as mesmas coordenadas da prova do Windows. Com um ambiente só, ele é a
 # única linha da seção "Ambientes", entre a lista de bots e o rodapé da lateral.
-quarto_bot=(120 166)
+quarto_bot=(120 235)
 novo_ambiente=(169 498)      # o botão da seção; com um ambiente na lista ele sobe quatro pontos, e o clique ainda o pega
 primeiro_ambiente=(60 530)   # a linha do ambiente
 cabecalho_templates=(632 27) # os botões do cabeçalho do quadro
@@ -60,7 +60,7 @@ tarefa_prioridade_alta=(421 552)  # a prioridade "Alta"
 salvar_tarefa=(286 616)
 parar_do_cartao=(610 185)    # o botão do primeiro cartão da coluna Rodando, com o selo de espera
 cartao_rodando=(610 125)     # o título do mesmo cartão
-abrir_tarefa_do_bot=(900 99) # na conversa de um bot sem mensagens, que roda uma tarefa: a linha da tarefa fica no alto
+abrir_tarefa_do_bot=(893 129) # na conversa de um bot sem mensagens, que roda uma tarefa: a linha da tarefa fica no alto
 voltar_ao_quadro=(286 82)    # na tarefa aberta
 arquivar_do_cartao=(899 182) # o botão do primeiro cartão da coluna Concluída
 primeira_arquivada=(500 127) # a primeira linha da lista de arquivadas

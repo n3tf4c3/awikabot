@@ -836,7 +836,7 @@ impl Janela {
             .iter()
             .enumerate()
             .map(|(indice, item)| match item {
-                Item::Mensagem(mensagem) => Self::desenhar_mensagem(mensagem, nome, cor_do_bot, "Tarefa"),
+                Item::Mensagem(mensagem) => Self::desenhar_mensagem(mensagem, nome, cor_do_bot, "Tarefa", &da_tarefa),
                 Item::Aprovacao(aprovacao) => self.desenhar_aprovacao(sessao, aprovacao, indice, cx),
             })
             .collect();

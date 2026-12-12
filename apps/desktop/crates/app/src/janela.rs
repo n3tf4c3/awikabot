@@ -280,7 +280,7 @@ struct SessaoAberta {
     pendencias: Option<TelaDePendencias>,
     /// Quantas vezes a tela "Motores" foi aberta nesta sessão.
     aberturas_dos_motores: u64,
-    /// O catálogo de motores, buscado ao abrir o formulário. `None` enquanto não chega, ou quando o
+    /// O catálogo de motores, buscado ao entrar e ao abrir o formulário. `None` enquanto não chega, ou quando o
     /// servidor é anterior a ele: o formulário segue com o "Auto", o "Outro" e o motor padrão.
     catalogo: Option<Catalogo>,
     compositor: Entity<CampoDeTexto>,
@@ -547,6 +547,7 @@ impl Janela {
             _fluxo: FluxoAtivo { parar, _escuta: escuta },
         }));
         self.carregar_bots(&credencial, cx);
+        self.carregar_catalogo(&credencial, cx);
         self.carregar_aprovacoes(&credencial, cx);
         self.carregar_quadro(&credencial, cx);
         cx.notify();
@@ -1671,7 +1672,7 @@ impl Render for Janela {
                     (None, None, Some(formulario), _) => self.desenhar_formulario(formulario, sessao.catalogo.as_ref(), cx),
                     (None, None, None, Some(formulario)) => self.desenhar_formulario_do_quadro(sessao, formulario, cx),
                     (None, None, None, None) => match &sessao.lugar {
-                        Lugar::Conversa => self.desenhar_conversa(sessao, descendo, cx),
+                        Lugar::Conversa => self.desenhar_conversa(sessao, descendo, window, cx),
                         Lugar::Quadro(aberto) => self.desenhar_quadro(sessao, aberto, descendo_na_tarefa, cx),
                     },
                 };

@@ -262,14 +262,14 @@ function Exigir([bool]$condicao, [string]$oQue) {
 
 # Onde ficam os botões, na janela do tamanho em que o app abre (980 por 680).
 $novoBot = @(190, 27)        # no alto da lateral
-$aprovar = @(305, 295)       # no cartão de aprovação de uma conversa nova: uma mensagem de uma linha, a resposta e o cartão
-$negar = @(380, 295)
-$segundoBot = @(120, 104)    # a segunda linha da lista de bots
-$terceiroBot = @(120, 138)   # a terceira
+$aprovar = @(315, 336)       # no cartão de aprovação de uma conversa nova: uma mensagem de uma linha, a resposta e o cartão
+$negar = @(392, 336)
+$segundoBot = @(120, 135)    # a segunda linha da lista de bots
+$terceiroBot = @(120, 185)   # a terceira
 $meioDaConversa = @(610, 350)
-$carregarAnteriores = @(610, 88) # no alto da conversa, rolada até o começo
-$descer = @(884, 594)        # no canto de baixo da conversa, acima do campo de mensagem
-$parar = @(938, 653)         # à direita do campo de mensagem, no lugar do "Enviar"
+$carregarAnteriores = @(610, 116) # no alto da conversa, rolada até o começo
+$descer = @(884, 587)        # no canto de baixo da conversa, acima do campo de mensagem
+$parar = @(925, 643)         # à direita do campo de mensagem, no lugar do "Enviar"
 $desparear = @(119, 653)     # no pé da lateral
 $motores = @(119, 615)       # acima do "Desparear"
 $recolherBarra = @(212, 577) # à direita do estado da conexão, acima do "Motores"
@@ -288,8 +288,8 @@ $tarefaPrioridadeAlta = @(421, 552)   # a prioridade "Alta"
 $salvarTarefa = @(286, 616)
 $pararDoCartao = @(610, 185)     # o botão do primeiro cartão da coluna Rodando, com o selo de espera
 $cartaoRodando = @(610, 125)     # o título do mesmo cartão
-$quartoBot = @(120, 166)          # a quarta linha da lista de bots
-$abrirTarefaDoBot = @(900, 99)   # na conversa de um bot sem mensagens, que roda uma tarefa: a linha da tarefa fica no alto
+$quartoBot = @(120, 235)          # a quarta linha da lista de bots
+$abrirTarefaDoBot = @(893, 129)   # na conversa de um bot sem mensagens, que roda uma tarefa: a linha da tarefa fica no alto
 $voltarAoQuadro = @(286, 82)     # na tarefa aberta
 $arquivarDoCartao = @(899, 182)  # o botão do primeiro cartão da coluna Concluída
 $primeiraArquivada = @(500, 127) # a primeira linha da lista de arquivadas

@@ -207,6 +207,34 @@ pub fn cor_de_bot(indice: usize) -> Rgba {
     rgb(paleta().bots[indice % CORES_DE_BOT])
 }
 
+impl Paleta {
+    fn superficie_do_bot(&self, cor: Rgba) -> Rgba {
+        rgb(self.painel).blend(cor.opacity(0.12))
+    }
+
+    fn fundo_da_pergunta(&self) -> Rgba {
+        rgb(self.fundo).blend(rgb(self.destaque).opacity(0.16))
+    }
+
+    fn legenda(&self, fundo: Rgba) -> Rgba {
+        fundo.blend(rgb(self.texto_forte).opacity(0.76))
+    }
+}
+
+/// A mesma tinta identifica o bot na lateral e no início do cabeçalho.
+pub fn superficie_do_bot(cor: Rgba) -> Rgba {
+    paleta().superficie_do_bot(cor)
+}
+
+pub fn fundo_da_pergunta() -> Rgba {
+    paleta().fundo_da_pergunta()
+}
+
+/// Texto pequeno precisa de mais contraste que o desenho do bot.
+pub fn legenda(fundo: Rgba) -> Rgba {
+    paleta().legenda(fundo)
+}
+
 pub fn olho() -> Rgba {
     rgb(OLHO)
 }
@@ -271,6 +299,24 @@ mod testes {
             }
             // O cursor e a borda de foco só precisam se destacar do campo.
             assert!(contraste(paleta.destaque, paleta.elevado) >= 3.0, "tema {nome}: destaque sobre o campo");
+        }
+    }
+
+    #[test]
+    fn os_textos_contrastam_com_a_tinta_da_conversa_e_da_lateral() {
+        for paleta in [&ESCURA, &CLARA] {
+            let forte = rgb(paleta.texto_forte);
+            let pergunta = paleta.fundo_da_pergunta();
+            for cor in paleta.bots {
+                let faixa = paleta.superficie_do_bot(rgb(cor));
+                let rgb24 = |cor: Rgba| u32::from(cor) >> 8;
+                assert!(contraste(cor, rgb24(faixa)) >= 3.);
+                for fundo in [pergunta, faixa] {
+                    for texto in [forte, paleta.legenda(fundo)] {
+                        assert!(contraste(rgb24(texto), rgb24(fundo)) >= 4.5);
+                    }
+                }
+            }
         }
     }
 

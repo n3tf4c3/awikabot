@@ -924,6 +924,10 @@ fn buscar_pedidos_de_novo_traz_o_cartao_na_hora(cx: &mut TestAppContext) {
 #[gpui::test]
 fn o_cartao_aprova_pelo_botao_e_o_bot_segue(cx: &mut TestAppContext) {
     let (_servidor, _guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Scout");
+    esperar(&mut cx, &janela, "catálogo e histórico ao iniciar a conversa", |janela| {
+        com_catalogo(janela) && aberta(janela).is_some_and(|sessao| !sessao.leitura.abrir_no_fim)
+    });
+    assert!(na_tela(&mut cx, "motor-da-conversa") && na_tela(&mut cx, "inicio-da-conversa"));
     cx.simulate_input("!comando ls -la");
     cx.simulate_keystrokes("enter");
     esperar(&mut cx, &janela, "pedido de aprovação pendente", |janela| estados_dos_pedidos(janela) == [AprovacaoEstado::Pendente]);
@@ -937,12 +941,18 @@ fn o_cartao_aprova_pelo_botao_e_o_bot_segue(cx: &mut TestAppContext) {
         assert!(pedido.resumo.contains("ls -la"), "o cartão mostra o comando: {:?}", pedido.resumo);
     });
     assert!(na_tela(&mut cx, "aprovar") && na_tela(&mut cx, "negar"));
+    assert!(na_tela(&mut cx, "resposta-em-pausa") && !na_tela(&mut cx, "inicio-da-conversa"));
+    let pergunta = cx.debug_bounds("pergunta").expect("pergunta na conversa");
+    let lista = cx.debug_bounds("mensagens").expect("conversa");
+    assert!(pergunta.left() > lista.center().x && pergunta.right() <= lista.right(), "pergunta curta à direita");
+    assert!(pergunta.size.height <= px(70.), "a pergunta de uma linha ficou espremida: {pergunta:?}");
 
     clicar(&mut cx, "aprovar");
     esperar(&mut cx, &janela, "pedido aprovado e resposta completa", |janela| {
         estados_dos_pedidos(janela) == [AprovacaoEstado::Aprovada] && resposta_completa(janela)
     });
     assert!(!na_tela(&mut cx, "aprovar"), "resolvido, o cartão vira uma linha, sem botões");
+    assert!(!na_tela(&mut cx, "resposta-em-pausa"));
     janela.read_with(&cx, |janela, _| {
         let sessao = aberta(janela).expect("sessão");
         assert_eq!(situacao_do_bot(&sessao.bots[0], &sessao.aprovacoes), None);
