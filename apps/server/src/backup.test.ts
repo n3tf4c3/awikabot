@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { normalizarCodigoPareamento } from '@awikabot/core';
 import { criarAmbiente, listarAmbientes } from './ambientes';
 import { BackupRecusado, conferirBanco, fazerBackup } from './backup';
@@ -14,11 +14,14 @@ import { criarTarefa, listarPassagens, listarTarefas } from './tarefas';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-backup-'));
 afterAll(() => {
-  rmSync(pasta, { recursive: true, force: true });
+  rmSync(pasta, { recursive: true, force: true, maxRetries: 5 });
 });
 
 function bancoComDados(nome: string) {
   const banco = abrirBanco(path.join(pasta, nome, 'awikabot.db'));
+  onTestFinished(() => {
+    if (banco.isOpen) banco.close();
+  });
   const novoAparelho = (nome: string) => parear(banco, normalizarCodigoPareamento(criarCodigo(banco)), nome)!;
   const ativo = novoAparelho('Celular');
   const revogado = novoAparelho('Antigo');
@@ -186,7 +189,7 @@ describe('backup do banco', () => {
     const copia = path.join(pasta, 'esquema-mais-novo-copias', 'a.db');
     fazerBackup(origem.banco, copia);
     origem.banco.close();
-    const futuro = new DatabaseSync(copia);
+    using futuro = new DatabaseSync(copia);
     futuro.exec(`PRAGMA user_version = ${VERSAO_DO_ESQUEMA + 1}`);
     futuro.close();
     const antes = readFileSync(copia);
@@ -201,7 +204,7 @@ describe('backup do banco', () => {
     const copia = path.join(pasta, 'orfao-copias', 'a.db');
     fazerBackup(origem.banco, copia);
     origem.banco.close();
-    const adulterado = new DatabaseSync(copia);
+    using adulterado = new DatabaseSync(copia);
     adulterado.exec('PRAGMA foreign_keys = OFF');
     adulterado.prepare('DELETE FROM bots WHERE id = ?').run(origem.bot.id);
     adulterado.close();
@@ -237,7 +240,7 @@ describe('backup do banco', () => {
     const adulterar = (nome: string, comando: string, id: string): string => {
       const copia = path.join(copias, nome);
       copyFileSync(inteira, copia);
-      const adulterado = new DatabaseSync(copia);
+      using adulterado = new DatabaseSync(copia);
       adulterado.exec('PRAGMA foreign_keys = OFF');
       adulterado.prepare(comando).run(id);
       adulterado.close();

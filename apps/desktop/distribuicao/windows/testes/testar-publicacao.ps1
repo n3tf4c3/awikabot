@@ -8,6 +8,7 @@
 # nem publicar. Nada toca o GitHub nem a pasta relatorios/. O que é de verdade é o Git: o commit
 # do pacote de mentira é um commit da `main`, e a `main` do remoto é buscada.
 . (Join-Path $PSScriptRoot '..\comum.ps1')
+. (Join-Path $PSScriptRoot 'temporarios.ps1')
 
 $publicar = Join-Path $PSScriptRoot '..\publicar-rascunho.ps1'
 $aprovar = Join-Path $PSScriptRoot '..\aprovar.ps1'
@@ -34,7 +35,6 @@ if ([version]$versao -le [version]'0.0.2') { throw "o teste precisa de uma versa
 
 # Um candidato inteiro e sem defeito: pacote, evidências e um GitHub de mentira vazio. Com
 # -ComVersaoPublica, o GitHub de mentira já tem uma versão pública, e o QA partiu dela.
-$area = New-PastaTemporaria 'teste-publicacao'
 $numero = 0
 function Montar([switch]$ComVersaoPublica) {
     $script:numero++
@@ -130,6 +130,7 @@ function Tornar-Publica($caso, [string]$qual, [string]$hash) {
     Gravar-Json (Join-Path $guardados $nomes[1]) ([ordered]@{ versao = $qual; plataforma = 'windows-x64'; arquivo = "awikabot-$qual-windows-x64.exe"; tamanho = 1; sha256 = $hash })
 }
 
+$area = New-PastaTemporaria 'teste-publicacao'
 try {
     "commit de teste: $($commit.Substring(0, 7)); versao $versao; etiqueta $etiqueta"
 
@@ -286,7 +287,7 @@ try {
 
 } finally {
     Remove-Item Env:\AWIKA_GH_DE_MENTIRA -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $area -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-AreaDeTeste $area
 }
 
 if ($falhas.Count -gt 0) { throw "teste da publicacao: $($falhas.Count) de $casos casos falharam: $($falhas -join '; ')" }

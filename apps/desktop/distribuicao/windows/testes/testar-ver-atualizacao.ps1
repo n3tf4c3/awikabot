@@ -14,6 +14,7 @@
 # dele. As recusas da versão anterior rodam contra uma pasta temporária, com um instalador de
 # mentira. Nada é instalado, e o Sandbox não abre. Faz parte das conferências do candidato.
 . (Join-Path $PSScriptRoot '..\comum.ps1')
+. (Join-Path $PSScriptRoot 'temporarios.ps1')
 
 $de = '0.0.1'
 $para = '0.0.2'
@@ -87,6 +88,15 @@ function Esperar-Recusa([string]$nome, [string]$trecho, [scriptblock]$tentativa)
 
 $area = New-PastaTemporaria 'teste-ver-atualizacao'
 try {
+    $bloqueada = New-PastaTemporaria 'teste-ver-atualizacao'
+    try {
+        $arquivoAberto = [IO.File]::Create((Join-Path $bloqueada 'ocupado'))
+        try {
+            Esperar-Recusa 'limpeza: arquivo ocupado acusa erro' 'Falha ao limpar' { Remove-AreaDeTeste $bloqueada }
+        } finally { $arquivoAberto.Dispose() }
+    } finally { Remove-AreaDeTeste $bloqueada }
+    if (Test-Path -LiteralPath $bloqueada) { throw 'A pasta liberada ficou para tras' }
+
     # --- O julgamento do histórico ---
     Esperar-Passos 'a atualizacao inteira' (Julgar (Instalacao) (Historico)) '111111'
     Esperar-Passos 'so ate a consulta: dois passos, e passam' (Julgar (Instalacao) (Historico | Select-Object -First 2) $true) '11'
@@ -430,7 +440,7 @@ try {
     Esperar-Problema 'analisador: bloco que roda antes' 'ha um bloco que rodaria antes da guarda' "begin { 'antes' }`nend { $certa }"
     Esperar-Problema 'analisador: roteiro que nao se deixa analisar' 'o roteiro nao se deixa analisar' "if (`$env:USERNAME -ne 'WDAGUtilityAccount') { throw 'fora do Sandbox'"
 } finally {
-    Remove-Item -LiteralPath $area -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-AreaDeTeste $area
 }
 
 if ($falhas.Count -gt 0) { throw "teste da conferencia da atualizacao: $($falhas.Count) de $casos casos falharam: $($falhas -join '; ')" }

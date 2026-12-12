@@ -53,6 +53,8 @@ O roteiro de release do desktop, etapa por etapa, está em `docs/release-desktop
 
 ## Janela e testes
 
+O servidor de teste do Rust guarda a pasta desde a criação, inclusive se o Node falhar ao iniciar. Ao sair, encerra o processo e espera por ele antes de remover a pasta. Os testes de publicação e de atualização do Windows removem as próprias áreas no `finally` com `testes/temporarios.ps1`. Tanto o Rust quanto o PowerShell repetem a remoção em caso de bloqueio temporário e avisam se a falha persistir.
+
 - **Lateral em janelas baixas**. Com menos de 540 pontos de altura, a barra aberta reduz os espaçamentos, coloca “Motores” e “Desparear” lado a lado e mostra até dois ambientes antes de rolar. A lista de bots e a de ambientes rolam separadamente. A barra recolhida continua igual.
 - **Isolamento dos testes de contrato e janela**. Cada tentativa de `ServidorDeTeste` cria uma pasta exclusiva. Antes de consultar a saúde, o teste espera o próprio Node anunciar que está ouvindo na porta escolhida. Se a mensagem de partida mudar em `apps/server/src/main.ts`, ajuste também a conferência em `servidor_de_teste.rs`. O teste `uma_api_ja_saudavel_na_porta_nao_passa_pelo_servidor_do_teste` força a disputa pela mesma porta.
 

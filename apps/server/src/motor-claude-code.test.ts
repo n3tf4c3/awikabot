@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { abrirBanco } from './banco';
 import { criarBot } from './bots';
 import { listarMensagens } from './conversa';
@@ -27,9 +27,10 @@ const vivo = (pid: number): boolean => {
 
 /** Os processos que o `claude` de mentira deixou, para o teste conferir e, no fim, não deixar nada para trás. */
 const deixados: number[] = [];
-afterAll(() => {
+afterAll(async () => {
   for (const pid of deixados) if (vivo(pid)) process.kill(pid, 'SIGKILL');
-  rmSync(raiz, { recursive: true, force: true });
+  await esperar(() => deixados.every((pid) => !vivo(pid)));
+  rmSync(raiz, { recursive: true, force: true, maxRetries: 5 });
 });
 
 const esperar = async (condicao: () => boolean, limiteMs = 5000): Promise<void> => {
@@ -324,6 +325,8 @@ describe('motor do Claude Code', () => {
     const banco = abrirBanco(':memory:');
     const barramento = new Barramento();
     const turnos = new GestorDeTurnos({ banco, barramento, motor, limite: 1, pastaDosBots: raiz });
+    onTestFinished(() => banco.close());
+    onTestFinished(() => turnos.pararTodos());
     const bot = criarBot(banco, { nome: 'Scout', instrucoes: '', modelo: null });
 
     // A parada é pedida quando o primeiro trecho chega: o processo já está de pé e ignorando o sinal.
@@ -332,6 +335,8 @@ describe('motor do Claude Code', () => {
     });
     expect(turnos.iniciar(bot, 'oi').ok).toBe(true);
     await esperar(() => !turnos.ativo(bot.id));
+    const { claude, neto } = JSON.parse(readFileSync(registro, 'utf8')) as { claude: number; neto: number };
+    deixados.push(claude, neto);
 
     // A vaga voltou, e a resposta ficou com o que tinha chegado, como parada.
     const resposta = listarMensagens(banco, bot.id, null, 10).mensagens.at(-1);
@@ -340,9 +345,6 @@ describe('motor do Claude Code', () => {
     expect(turnos.ativo(outro.id)).toBe(false);
 
     // Nem o processo do motor nem o que ele abriu ficaram vivos.
-    const { claude, neto } = JSON.parse(readFileSync(registro, 'utf8')) as { claude: number; neto: number };
-    deixados.push(claude, neto);
     await esperar(() => !vivo(claude) && !vivo(neto));
-    banco.close();
   });
 });

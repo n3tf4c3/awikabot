@@ -12,21 +12,46 @@ pub struct ServidorDeTeste {
     processo: Child,
     /// Endereço do servidor, pronto para o cliente.
     pub base: String,
-    dados: PathBuf,
+    dados: PastaDeTeste,
     pacote: PathBuf,
     ambiente: Vec<(&'static str, String)>,
 }
 
-fn pasta_de_teste() -> PathBuf {
+// A pasta já precisa de limpeza antes mesmo de conseguir criar o processo do Node.
+struct PastaDeTeste(PathBuf);
+
+fn pasta_de_teste() -> PastaDeTeste {
     // A porta pode se repetir entre tentativas e entre testes no mesmo processo.
     static PROXIMA: AtomicUsize = AtomicUsize::new(0);
     loop {
         let numero = PROXIMA.fetch_add(1, Ordering::Relaxed);
         let pasta = std::env::temp_dir().join(format!("awikabot-teste-rust-{}-{numero}", std::process::id()));
         match std::fs::create_dir(&pasta) {
-            Ok(()) => return pasta,
+            Ok(()) => return PastaDeTeste(pasta),
             Err(erro) if erro.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(erro) => panic!("pasta de dados do teste: {erro}"),
+        }
+    }
+}
+
+fn falha_na_limpeza(pasta: &Path, erro: std::io::Error) {
+    // Um segundo panic durante a saída de um teste que já falhou abortaria a suíte.
+    if std::thread::panicking() {
+        eprintln!("falha na limpeza de {}: {erro}", pasta.display());
+    } else {
+        panic!("falha na limpeza de {}: {erro}", pasta.display());
+    }
+}
+
+impl Drop for PastaDeTeste {
+    fn drop(&mut self) {
+        for tentativa in 0..=5 {
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) => return,
+                Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => return,
+                Err(erro) if tentativa == 5 => falha_na_limpeza(&self.0, erro),
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
         }
     }
 }
@@ -58,13 +83,13 @@ impl ServidorDeTeste {
     /// Sobe o servidor em duas portas livres. `None` se o processo saiu antes de responder.
     fn tentar_subir(pacote: &Path, extras: &[(&'static str, &str)], porta: u16, gancho: u16) -> Option<Self> {
         let dados = pasta_de_teste();
-        let partida = dados.join("partida.log");
+        let partida = dados.0.join("partida.log");
         let mut ambiente = vec![
             ("NODE_ENV", "test".to_owned()),
             ("AWIKA_HOST", "127.0.0.1".to_owned()),
             ("AWIKA_PORTA", porta.to_string()),
             ("AWIKA_PORTA_GANCHO", gancho.to_string()),
-            ("AWIKA_DADOS", dados.display().to_string()),
+            ("AWIKA_DADOS", dados.0.display().to_string()),
             ("AWIKA_MOTOR", "simulado".to_owned()),
         ];
         ambiente.extend(extras.iter().map(|&(nome, valor)| (nome, valor.to_owned())));
@@ -108,21 +133,37 @@ impl ServidorDeTeste {
 }
 
 #[test]
+fn limpa_a_pasta_mesmo_se_a_partida_falhar_antes_de_criar_o_servidor() {
+    let dados = pasta_de_teste();
+    let caminho = dados.0.clone();
+    std::fs::write(caminho.join("partida.log"), "teste").unwrap();
+    let falha = std::panic::catch_unwind(move || {
+        let _dados = dados;
+        panic!("partida interrompida");
+    });
+    assert!(falha.is_err());
+    assert!(!caminho.try_exists().unwrap());
+}
+
+#[test]
 fn uma_api_ja_saudavel_na_porta_nao_passa_pelo_servidor_do_teste() {
     let primeiro = ServidorDeTeste::subir();
     let porta = primeiro.base.rsplit_once(':').unwrap().1.parse().unwrap();
     let gancho = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     assert!(ServidorDeTeste::tentar_subir(&primeiro.pacote, &[], porta, gancho).is_none());
-    assert!(primeiro.dados.is_dir());
+    assert!(primeiro.dados.0.is_dir());
     Api::new().saude(&primeiro.base).expect("a tentativa não afetou o primeiro servidor");
+    let pasta = primeiro.dados.0.clone();
+    drop(primeiro);
+    assert!(!pasta.try_exists().unwrap());
 }
 
 impl Drop for ServidorDeTeste {
     fn drop(&mut self) {
-        let _ = self.processo.kill();
-        let _ = self.processo.wait();
-        // Só a pasta que este teste criou, com o nome que ele mesmo montou.
-        let _ = std::fs::remove_dir_all(&self.dados);
+        // Os campos (inclusive a pasta) são descartados depois deste método.
+        if let Err(erro) = self.processo.kill().and_then(|()| self.processo.wait()) {
+            falha_na_limpeza(&self.dados.0, erro);
+        }
     }
 }
 
