@@ -84,7 +84,7 @@ function Get-Marcas {
                 $cliente = [BitConverter]::ToString([BitConverter]::GetBytes([uint64]$ids[0])).Replace('-', '').ToLowerInvariant()
             }
         }
-        # Lista fechada de nomes simples. Nunca apagar os .d, .o ou as marcas.
+        # Os objetos intermediarios tem uma regra separada. Nunca apagar .d ou marcas.
         $base = "$nome-$hash"
         $nomes = if ($classe -ne 'lib') { "$base.exe"; "$base.pdb" }
                  elseif ($local) { "lib$base.rlib"; "lib$base.rmeta" }
@@ -96,7 +96,63 @@ function Get-Marcas {
     }
 }
 
+function Test-FalhaDeLink([string]$base, [datetime]$ultimo) {
+    # So o hash de um teste permite localizar o diagnostico desta tentativa.
+    if ($base -cnotmatch '^([a-z_]+)-([0-9a-f]{16})$') { return $false }
+    $nome = $Matches[1]
+    $hash = $Matches[2]
+    $pacote = if ($nome -ceq 'awikabot') { 'awikabot-desktop' } else { 'awikabot-cliente' }
+    $tipo = switch ($nome) {
+        'awikabot' { 'test-bin-awikabot' }
+        'awikabot_cliente' { 'test-lib-awikabot_cliente' }
+        default { "test-integration-test-$nome" }
+    }
+    $pasta = [IO.DirectoryInfo](Join-Path $marcas "$pacote-$hash")
+    if (!$pasta.Exists -or ($pasta.Attributes -band $reparse)) { return $false }
+    $saida = [IO.FileInfo](Join-Path $pasta.FullName "output-$tipo")
+    if (!$saida.Exists -or ($saida.Attributes -band $reparse) -or $saida.LastWriteTimeUtc -lt $ultimo) { return $false }
+    foreach ($linha in [IO.File]::ReadLines($saida.FullName)) {
+        try { $aviso = $linha | ConvertFrom-Json -ErrorAction Stop } catch { return $false }
+        if ($aviso.level -ceq 'error' -and $aviso.message -cmatch '^(linker `[^`]+` not found|linking with `[^`]+` failed:)') {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Get-ObjetosAntigos {
+    # Formato incremental do rustc no Windows. So o app e os testes locais em deps.
+    $padrao = '^(awikabot|(?:awikabot|awikabot_cliente|atualizacao|contrato|fluxo)-[0-9a-f]{16})\.[a-z0-9]{25}\.[a-z0-9]{7}\.rcgu\.o$'
+    $objetos = $arquivos.Values | Where-Object { $_.Name -cmatch $padrao }
+    foreach ($grupo in $objetos | Group-Object { $_.Name.Split('.')[0] }) {
+        if ($grupo.Group | Where-Object { $_.LastWriteTimeUtc -ge $limite -or $_.LinkType -or ($_.Attributes -band $reparse) }) {
+            continue
+        }
+        $base = $grupo.Name
+        $d = $arquivos["$base.d"]
+        if (!$d -or ($d.Attributes -band $reparse) -or $d.LinkType) { continue }
+        $texto = [IO.File]::ReadAllText($d.FullName)
+        $alvo = [regex]::Escape("$base.exe: ")
+        if ($texto -cnotmatch "(?m)(^|[\\/])$alvo" -or $texto -match '\.rcgu\.o') { continue }
+
+        $ultimo = ($grupo.Group | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc
+        $exe = $arquivos["$base.exe"]
+        $pdb = $arquivos["$base.pdb"]
+        if ($exe -and $pdb) {
+            # O executavel e os simbolos do app podem ter hard links na raiz de debug.
+            if (@($exe, $pdb) | Where-Object { !$_.Length -or ($_.Attributes -band $reparse) -or $_.LastWriteTimeUtc -le $ultimo }) {
+                continue
+            }
+            $motivo = 'rcgu.o anterior ao executavel e aos simbolos'
+        } elseif (!$exe -and !$pdb -and (Test-FalhaDeLink $base $ultimo)) {
+            $motivo = 'rcgu.o de falha de link'
+        } else { continue }
+        foreach ($item in $grupo.Group) { [pscustomobject]@{ Arquivo = $item; Motivo = $motivo } }
+    }
+}
+
 function Get-Candidatos {
+    Get-ObjetosAntigos
     $registros = @(Get-Marcas)
     $versoes = @{}
     $atuais = @{}
@@ -150,7 +206,7 @@ if ($config -cnotmatch '(?m)^\[target\.x86_64-pc-windows-msvc\]\s+rustflags\s*=\
 $trava = $null
 try {
     if ($Limpar -and !$WhatIfPreference) {
-        if (Get-Process -Name cargo,rustc -ErrorAction SilentlyContinue) { throw 'Cargo ou rustc em atividade.' }
+        if (Get-Process -Name cargo,rustc,link,rust-lld -ErrorAction SilentlyContinue) { throw 'Cargo, rustc ou linker em atividade.' }
         $lock = Get-Item -LiteralPath (Join-Path $debug '.cargo-build-lock') -Force
         if ($lock.LinkType -or ($lock.Attributes -band $reparse)) { throw 'Trava redirecionada.' }
         $trava = [IO.File]::Open($lock.FullName, 'Open', 'Read', 'None')

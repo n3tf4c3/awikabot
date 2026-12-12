@@ -51,16 +51,18 @@ O `pnpm desktop:test` mostra um resumo após os testes bem-sucedidos no Windows.
 
 | Comando na raiz | Efeito |
 |---|---|
-| `pnpm desktop:cache` | lista candidatos, motivo e tamanho. Use após uma mudança de versão |
+| `pnpm desktop:cache` | lista candidatos, motivo e tamanho. Use após uma mudança de versão ou uma falha do linker |
 | `pnpm desktop:cache -Resumo` | mostra apenas os totais |
 | `pnpm desktop:cache -Limpar -WhatIf` | simula a remoção |
 | `pnpm desktop:cache -Limpar` | com o Cargo parado, reavalia e remove apenas os candidatos |
 
-O prazo padrão é de sete dias desde a última gravação. Por exemplo, `-Dias 14` exige duas semanas. A idade sozinha nunca autoriza a remoção. O script examina apenas arquivos diretamente em `target/debug/deps` e exige uma variante correspondente com `+crt-static`, do mesmo alvo, perfil, compilador e conjunto de recursos.
+O prazo padrão é de sete dias desde a última gravação. Por exemplo, `-Dias 14` exige duas semanas. A idade sozinha nunca autoriza a remoção. O script examina apenas arquivos diretamente em `target/debug/deps`.
 
-- Para testes e bibliotecas locais, exige uma versão anterior à do workspace e outra compilação da versão atual. A versão vem do `.d` do cliente, associado ao teste pelas marcas do Cargo em `.fingerprint`.
-- Para dependências externas, considera somente variantes sem opções de compilação e com equivalente na configuração do projeto.
-- Ficam preservados o executável de debug, os símbolos atuais, `incremental`, arquivos com links, dados de distribuição e evidências. Marcas ausentes ou incompatíveis podem deixar sobras. Uma mudança no formato interno do Cargo exige rever a identificação.
+- Para binários de teste e bibliotecas, exige uma variante correspondente com `+crt-static` do mesmo alvo, perfil, compilador e conjunto de recursos. Nos pacotes locais, só considera versões anteriores à do workspace com outra compilação da versão atual. A versão vem do `.d` do cliente, associado ao teste pelas marcas do Cargo em `.fingerprint`. Nas dependências externas, só considera variantes sem opções de compilação.
+- Para objetos `.rcgu.o` do app e dos testes locais, o `.d` precisa identificar o executável e não pode citar objetos desse tipo. O executável e seus símbolos (`.pdb`) devem ser mais novos que todos os objetos do grupo. Se ambos faltarem, o script exige que o Cargo tenha registrado uma falha do linker para o mesmo teste e hash depois de gerar os objetos.
+- Um objeto recente ou com link protege o grupo inteiro do mesmo alvo e hash. Isso preserva objetos ainda ligados ao cache incremental. O script nunca remove objetos de `build`, de `incremental` ou de outras subpastas.
+
+Ficam preservados o executável de debug, os símbolos atuais, `incremental`, arquivos com links, dados de distribuição e evidências. Marcas ausentes ou incompatíveis podem deixar sobras. Uma mudança no formato interno do Cargo ou nos nomes gerados pelo rustc exige rever a identificação.
 
 O diagnóstico usa `scripts/limpar-cache-desktop.ps1`. A suíte `node --test scripts/desktop.test.mjs` exercita a limpeza em cópias descartáveis no Windows. Para preservar o incremental, evite `cargo clean` como rotina.
 
