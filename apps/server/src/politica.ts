@@ -162,13 +162,46 @@ function resumir(ferramenta: string, entrada: Record<string, unknown>, pastaDoBo
  */
 export const FERRAMENTA_DA_RESPOSTA = 'StructuredOutput';
 const DECISOR_SEM_FERRAMENTA = 'o turno de um decisor não usa ferramentas';
+const REVISOR_SO_LEITURA = 'o turno do bot revisor só lê arquivos da pasta do ambiente';
+
+/** Confere se uma ferramenta de leitura fica inteira dentro da pasta permitida. */
+function leituraNaPasta(
+  ferramenta: string,
+  entrada: Record<string, unknown>,
+  pasta: string,
+): Extract<Veredito, { acao: 'permitir' | 'negar' }> {
+  for (const campo of ['file_path', 'path', 'notebook_path']) {
+    const valor = entrada[campo];
+    if (valor === undefined || valor === null) continue;
+    if (typeof valor !== 'string' || !dentroDaPasta(pasta, valor)) return { acao: 'negar', motivo: FORA_DA_PASTA };
+  }
+  for (const campo of ['pattern', 'glob']) {
+    const valor = entrada[campo];
+    // Em Grep, `pattern` é uma expressão regular, não um caminho: só o `glob` dele filtra arquivos.
+    if (campo === 'pattern' && ferramenta !== 'Glob') continue;
+    if (valor === undefined || valor === null) continue;
+    if (typeof valor !== 'string' || !padraoContido(valor)) return { acao: 'negar', motivo: FORA_DA_PASTA };
+  }
+  return { acao: 'permitir' };
+}
 
 /**
- * O turno de um decisor (o juiz) não usa ferramenta nem pede aprovação: só a entrega da resposta
- * passa; todo o resto é negado sem cartão. Nada aqui vai para a pessoa.
+ * O turno de um decisor (juiz ou bot revisor) nunca pede aprovação nem chega a um cartão. Sem
+ * `pastaDeLeitura`, só a entrega da resposta (`StructuredOutput`) passa. Com `pastaDeLeitura`
+ * (bot revisor no Claude Code), a leitura dentro da pasta do ambiente também passa; gravação,
+ * comando, rede e leitura fora da pasta são negados sem cartão.
  */
-export function avaliarFerramentaDoDecisor(ferramenta: string): Extract<Veredito, { acao: 'permitir' | 'negar' }> {
-  return ferramenta === FERRAMENTA_DA_RESPOSTA ? { acao: 'permitir' } : { acao: 'negar', motivo: DECISOR_SEM_FERRAMENTA };
+export function avaliarFerramentaDoDecisor(
+  ferramenta: string,
+  entrada: Record<string, unknown> = {},
+  pastaDeLeitura: string | null = null,
+): Extract<Veredito, { acao: 'permitir' | 'negar' }> {
+  if (ferramenta === FERRAMENTA_DA_RESPOSTA) return { acao: 'permitir' };
+  if (pastaDeLeitura !== null) {
+    if (SO_LEITURA.has(ferramenta)) return leituraNaPasta(ferramenta, entrada, pastaDeLeitura);
+    return { acao: 'negar', motivo: REVISOR_SO_LEITURA };
+  }
+  return { acao: 'negar', motivo: DECISOR_SEM_FERRAMENTA };
 }
 
 /**
@@ -179,21 +212,7 @@ export function avaliarFerramentaDoDecisor(ferramenta: string): Extract<Veredito
 export function avaliarFerramenta(ferramenta: string, entrada: Record<string, unknown>, pastaDoBot: string): Veredito {
   if (SEM_EFEITO.has(ferramenta)) return { acao: 'permitir' };
 
-  if (SO_LEITURA.has(ferramenta)) {
-    for (const campo of ['file_path', 'path', 'notebook_path']) {
-      const valor = entrada[campo];
-      if (valor === undefined || valor === null) continue;
-      if (typeof valor !== 'string' || !dentroDaPasta(pastaDoBot, valor)) return { acao: 'negar', motivo: FORA_DA_PASTA };
-    }
-    for (const campo of ['pattern', 'glob']) {
-      const valor = entrada[campo];
-      // Em Grep, `pattern` é uma expressão regular, não um caminho: só o `glob` dele filtra arquivos.
-      if (campo === 'pattern' && ferramenta !== 'Glob') continue;
-      if (valor === undefined || valor === null) continue;
-      if (typeof valor !== 'string' || !padraoContido(valor)) return { acao: 'negar', motivo: FORA_DA_PASTA };
-    }
-    return { acao: 'permitir' };
-  }
+  if (SO_LEITURA.has(ferramenta)) return leituraNaPasta(ferramenta, entrada, pastaDoBot);
 
   if (DE_ESCRITA.has(ferramenta)) {
     // Sem um caminho legível não dá para saber onde a gravação cai: não vai nem para a pessoa.

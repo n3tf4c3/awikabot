@@ -6,10 +6,10 @@ import type { Bot } from '@awikabot/core';
 import { Aviso } from '@/components/Aviso';
 import { Botao } from '@/components/Botao';
 import { FormularioBot } from '@/components/FormularioBot';
-import { useBot } from '@/hooks/use-lista-bots';
+import { useListaBots } from '@/hooks/use-lista-bots';
 import { mensagemDoCodigo } from '@/lib/erros';
 import { camposDoBot, edicaoDoBot } from '@/lib/formulario-bot';
-import { useDados, useSelecao } from '@/provedores/dados';
+import { useDados } from '@/provedores/dados';
 import { cores, espaco } from '@/tema';
 
 function Edicao({ bot, aoTerminar }: { bot: Bot; aoTerminar: () => void }) {
@@ -34,19 +34,25 @@ function Edicao({ bot, aoTerminar }: { bot: Bot; aoTerminar: () => void }) {
 export default function EditarBot() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const bot = useBot(id);
-  const listaCarregada = useSelecao((estado) => estado.bots !== null);
+  const { bots, erro, atualizar, atualizando } = useListaBots();
+  const bot = bots?.find((item) => item.id === id);
 
   const voltar = (): void => {
     if (router.canGoBack()) router.back();
     else router.replace('/');
   };
 
-  if (bot !== null) return <Edicao key={bot.id} bot={bot} aoTerminar={voltar} />;
+  if (bot) return <Edicao key={bot.id} bot={bot} aoTerminar={voltar} />;
 
   return (
     <View style={estilos.tela}>
-      {listaCarregada ? (
+      {erro && !atualizando ? (
+        <>
+          <Aviso texto={erro} />
+          <Botao rotulo="Tentar de novo" aoTocar={atualizar} />
+          <Botao rotulo="Voltar" variante="secundaria" aoTocar={voltar} />
+        </>
+      ) : bots !== null ? (
         <>
           <Aviso texto={mensagemDoCodigo('nao_encontrado')} />
           <Botao rotulo="Voltar" variante="secundaria" aoTocar={voltar} />

@@ -27,6 +27,7 @@ import {
   type InfoDoServidor,
   type ListaMensagens,
   type ListaPendencias,
+  type ListaTarefasArquivadas,
   type ModoDeAcesso,
   type Saude,
 } from '@awikabot/core';
@@ -34,7 +35,7 @@ import type { ZodType } from 'zod';
 import { AcessosDosMotores } from './acessos';
 import { apagarAmbiente, criarAmbiente, editarAmbiente, limiteDeAmbientesAtingido, listarAmbientes, obterAmbiente } from './ambientes';
 import type { GestorDeAprovacoes } from './aprovacoes';
-import type { Banco } from './banco';
+import { emTransacao, type Banco } from './banco';
 import {
   criarBot,
   editarBot,
@@ -76,8 +77,10 @@ import {
   editarTarefa,
   esquecerSessoesDasTarefas,
   esquecerSessoesDasTarefasDoMotor,
+  lerCursorDeArquivadas,
   listarPassagens,
   listarTarefas,
+  listarTarefasArquivadas,
   moverTarefa,
   obterTarefa,
   tarefaParaContrato,
@@ -251,8 +254,12 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
   // A conversa de cada tarefa com o modelo mora na mesma pasta que a do bot que a executa: quando a
   // dos bots se perde, a das tarefas deles também.
   const esquecerSessoesDoMotorEDasTarefas = (motor: string): void => {
-    esquecerSessoesDoMotor(deps.banco, motor);
-    esquecerSessoesDasTarefasDoMotor(deps.banco, motor);
+    // O modo fica em arquivo. Confirmar primeiro a limpeza no SQLite: mesmo com queda
+    // entre os dois, nenhuma conversa fica apontando para a pasta errada.
+    emTransacao(deps.banco, () => {
+      esquecerSessoesDoMotor(deps.banco, motor);
+      esquecerSessoesDasTarefasDoMotor(deps.banco, motor);
+    });
   };
 
   /** O bot como sai pela API: ocupado se roda um turno, e com a tarefa, se o turno é de uma. */
@@ -266,11 +273,9 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
     const motor = c.req.param('id');
     if (!acessos.acesso(motor)) return c.json({ erro: 'nao_encontrado' }, 404);
     if (motorEmUso(motor)) return c.json({ erro: 'motor_em_uso' }, 409);
-    const escolhido = acessos.escolher(motor, corpo.dados.modo);
+    const escolhido = acessos.escolher(motor, corpo.dados.modo, esquecerSessoesDoMotorEDasTarefas);
     if (escolhido === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
     if (escolhido === 'sem_chave') return c.json({ erro: 'sem_chave' }, 409);
-    // Com o acesso trocado, as conversas do Codex ficam na outra pasta: cada bot dele começa uma nova.
-    if (escolhido.mudou && AcessosDosMotores.trocaAsConversas(motor)) esquecerSessoesDoMotorEDasTarefas(motor);
     return c.json(escolhido.acesso);
   });
 
@@ -294,9 +299,8 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
     const motor = c.req.param('id');
     if (!acessos.acesso(motor)) return c.json({ erro: 'nao_encontrado' }, 404);
     if (motorEmUso(motor)) return c.json({ erro: 'motor_em_uso' }, 409);
-    const apagado = acessos.apagarChave(motor);
+    const apagado = acessos.apagarChave(motor, esquecerSessoesDoMotorEDasTarefas);
     if (apagado === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
-    if (apagado.mudou && AcessosDosMotores.trocaAsConversas(motor)) esquecerSessoesDoMotorEDasTarefas(motor);
     return c.json(apagado.acesso);
   });
 
@@ -353,13 +357,15 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
       if (muda && deps.turnos.ativo(atual.id)) return c.json({ erro: 'turno_em_andamento' }, 409);
       esquecerSessao = muda;
     }
-    const editado = editarBot(deps.banco, atual.id, corpo.dados);
+    const editado = emTransacao(deps.banco, () => {
+      const salvo = editarBot(deps.banco, atual.id, corpo.dados);
+      if (salvo && esquecerSessao) {
+        gravarSessaoMotor(deps.banco, salvo.id, null);
+        esquecerSessoesDasTarefas(deps.banco, salvo.id);
+      }
+      return salvo;
+    });
     if (!editado) return c.json({ erro: 'nao_encontrado' }, 404);
-    if (esquecerSessao) {
-      gravarSessaoMotor(deps.banco, editado.id, null);
-      // As tarefas dele guardam a conversa na mesma pasta: a tentativa seguinte de cada uma começa outra.
-      esquecerSessoesDasTarefas(deps.banco, editado.id);
-    }
     const bot = botDoContrato(editado);
     deps.barramento.publicar({ tipo: 'bot_salvo', bot });
     return c.json(bot);
@@ -373,18 +379,21 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
     if ('resposta' in corpo) return corpo.resposta;
     // A conta vem depois do corpo, no mesmo trecho síncrono da gravação: dois pedidos juntos não passam do teto.
     if (limiteDeTemplatesAtingido(deps.banco)) return c.json({ erro: 'limite_de_templates' }, 409);
-    const template = criarTemplate(deps.banco, corpo.dados);
-    deps.barramento.publicar({ tipo: 'template_salvo', template });
-    return c.json(template, 201);
+    const criado = criarTemplate(deps.banco, corpo.dados);
+    if (!criado.ok) return c.json({ erro: criado.motivo }, 400);
+    deps.barramento.publicar({ tipo: 'template_salvo', template: criado.template });
+    return c.json(criado.template, 201);
   });
 
   app.patch('/v1/templates/:id', async (c) => {
     const corpo = await lerCorpo(c, EsquemaTemplateEdicao);
     if ('resposta' in corpo) return corpo.resposta;
-    const template = editarTemplate(deps.banco, c.req.param('id'), corpo.dados);
-    if (!template) return c.json({ erro: 'nao_encontrado' }, 404);
-    deps.barramento.publicar({ tipo: 'template_salvo', template });
-    return c.json(template);
+    const editado = editarTemplate(deps.banco, c.req.param('id'), corpo.dados);
+    if (!editado.ok) return c.json({ erro: editado.motivo }, editado.motivo === 'nao_encontrado' ? 404 : 400);
+    deps.barramento.publicar({ tipo: 'template_salvo', template: editado.template });
+    // Uma tarefa em Revisão pode estar esperando o bot revisor que acabou de ser trocado aqui.
+    deps.esteira.despachar();
+    return c.json(editado.template);
   });
 
   app.delete('/v1/templates/:id', (c) => {
@@ -450,6 +459,20 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
     return c.json({ tarefas: tarefas.map(tarefaParaContrato) });
   });
 
+  // Página das tarefas arquivadas do ambiente, da última arquivada para a mais antiga.
+  app.get('/v1/ambientes/:id/tarefas/arquivadas', (c) => {
+    const ambiente = obterAmbiente(deps.banco, c.req.param('id'));
+    if (!ambiente) return c.json({ erro: 'nao_encontrado' }, 404);
+    const antes = lerCursorDeArquivadas(c.req.query('antes'));
+    const limite = inteiroDaQuery(c.req.query('limite'), 1, LIMITES.arquivadasPorPagina);
+    if (antes === 'invalido' || limite === 'invalido') return c.json({ erro: 'dados_invalidos' }, 400);
+    const pagina = listarTarefasArquivadas(deps.banco, ambiente.id, antes, limite ?? LIMITES.arquivadasPorPagina);
+    return c.json({
+      tarefas: pagina.tarefas.map(tarefaParaContrato),
+      temMais: pagina.temMais,
+    } satisfies ListaTarefasArquivadas);
+  });
+
   // A tarefa nasce no Backlog: criar não põe nada para rodar.
   app.post('/v1/ambientes/:id/tarefas', async (c) => {
     const corpo = await lerCorpo(c, EsquemaTarefaEntrada);
@@ -484,7 +507,7 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
   app.post('/v1/tarefas/:id/mover', async (c) => {
     const corpo = await lerCorpo(c, EsquemaMovimentoDaTarefa);
     if ('resposta' in corpo) return corpo.resposta;
-    return responderEDespachar(c, moverTarefa(deps.banco, c.req.param('id'), corpo.dados.para));
+    return responderEDespachar(c, moverTarefa(deps.banco, c.req.param('id'), corpo.dados.para, Date.now(), corpo.dados.tentativa));
   });
 
   app.post('/v1/tarefas/:id/arquivar', (c) => responderTarefa(c, arquivarTarefa(deps.banco, c.req.param('id'))));
@@ -549,6 +572,7 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
     const agora = deps.agenda.agora();
     const disparo = dispararRotina(deps.banco, c.req.param('id'), 'agora', agora, agora);
     if (!disparo) return c.json({ erro: 'nao_encontrado' }, 404);
+    deps.barramento.publicar({ tipo: 'rotina_salva', rotina: disparo.rotina });
     if (disparo.tarefa) {
       deps.barramento.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(disparo.tarefa) });
       deps.esteira.despachar();

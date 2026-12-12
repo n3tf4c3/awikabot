@@ -70,7 +70,9 @@ primeira_rotina=(304 152)    # o título da primeira linha da lista de rotinas
 ligar_primeira_rotina=(919 161) # e o "Ligar" dela, no fim da linha
 rodar_rotina=(767 112)       # no formulário da rotina que existe, ao lado do estado dela; medido no Windows em 09/12
 novo_template=(831 82)       # na tela de templates
-salvar_template=(286 500)    # no formulário de template, abaixo da lista "Revisão" e da frase dela; medido no Windows em 05/12
+template_pelo_bot=(478 401)  # no formulário de template: a terceira opção ("Pelo bot"),
+nome_do_template=(350 134)   # o campo "Nome", onde Enter salva mesmo com o formulário rolado,
+salvar_template=(286 500)    # e o "Salvar", abaixo da lista "Revisão" e da frase dela; medido no Windows em 05/12 e 11/12
 fechar_templates=(932 82)
 
 anota() { echo "$*" | tee -a "$relato"; }
@@ -125,6 +127,7 @@ esperar_turno() {
 # Tarefas do quadro, como outro aparelho as poria no servidor: nascem no Backlog e vão para Pronta.
 nova_tarefa_no_servidor() { pedir "/v1/ambientes/$1/tarefas" "{\"botId\":\"$2\",\"titulo\":\"$3\"}" "$token_de_fora" | jq -r .id; }
 mover_tarefa() { pedir "/v1/tarefas/$1/mover" "{\"para\":\"$2\"}" "$token_de_fora" > /dev/null; }
+arquivar_tarefa() { curl -s -X POST -H "authorization: Bearer $token_de_fora" "$endereco/v1/tarefas/$1/arquivar" > /dev/null; }
 # Espera a tarefa chegar a uma coluna, como outro aparelho a veria: só o servidor diz que chegou.
 esperar_coluna() {
   for _ in $(seq 1 80); do
@@ -422,9 +425,10 @@ if [ -n "$pid_do_app" ]; then
   anota "--- arquivar pelo cartao, a lista de arquivadas e uma arquivada aberta"
   clicar "${arquivar_do_cartao[@]}"
   sleep 1.5
-  # Com arquivadas=1 o servidor traz todas as tarefas; as arquivadas são as que têm arquivadaEm.
-  arquivadas="$(consultar "/v1/ambientes/$ambiente/tarefas?arquivadas=1" | jq -r '[.tarefas[] | select(.arquivadaEm != null) | .id] | join(" ")')"
+  pagina_arquivadas="$(consultar "/v1/ambientes/$ambiente/tarefas/arquivadas")"
+  arquivadas="$(jq -r '[.tarefas[].id] | join(" ")' <<<"$pagina_arquivadas")"
   confere "tarefa arquivada pelo botao do cartao" "$t5" "$arquivadas"
+  confere "primeira pagina sem mais arquivadas" false "$(jq -r .temMais <<<"$pagina_arquivadas")"
   capturar 42-quadro-depois-de-arquivar.png
   clicar "${cabecalho_arquivadas[@]}"
   sleep 1
@@ -437,8 +441,25 @@ if [ -n "$pid_do_app" ]; then
   sleep 0.5
   teclas "<esc>"
   sleep 0.5
+  # Mais 50 arquivadas para ver a paginação ("Carregar mais") no pé da lista.
+  for i in $(seq 1 50); do
+    extra="$(nova_tarefa_no_servidor "$ambiente" "$bot" "Arquivo historico $i")"
+    arquivar_tarefa "$extra"
+  done
+  pagina1="$(consultar "/v1/ambientes/$ambiente/tarefas/arquivadas")"
+  cursor="$(jq -r '.tarefas[-1] | "\(.arquivadaEm)-\(.id)"' <<<"$pagina1")"
+  pagina2="$(consultar "/v1/ambientes/$ambiente/tarefas/arquivadas?antes=$cursor")"
+  confere "primeira pagina de arquivadas cheia" "50 true" "$(jq -r '"\(.tarefas | length) \(.temMais)"' <<<"$pagina1")"
+  confere "segunda pagina de arquivadas com a mais antiga" "1 $t5 false" "$(jq -r '"\(.tarefas | length) \(.tarefas[0].id) \(.temMais)"' <<<"$pagina2")"
+  clicar "${cabecalho_arquivadas[@]}"
+  sleep 1.2
+  clicar rolar "${meio_da_conversa[@]}" -45
+  sleep 1
+  capturar 44b-arquivadas-com-carregar-mais.png
+  teclas "<esc>"
+  sleep 0.5
 
-  anota "--- templates: a lista, o formulario e o template novo"
+  anota "--- templates: a lista, o formulario e os templates novos"
   clicar "${cabecalho_templates[@]}"
   sleep 1
   capturar 45-templates.png
@@ -452,6 +473,18 @@ if [ -n "$pid_do_app" ]; then
   confere "templates no servidor, com os tres de fabrica" 4 "$(consultar /v1/templates | jq '.templates | length')"
   confere "template criado pelo formulario" 1 "$(consultar /v1/templates | jq '[.templates[] | select(.nome == "Documentador")] | length')"
   capturar 47-template-criado.png
+  clicar "${novo_template[@]}"
+  sleep 1
+  teclas "Revisado por bot" "<tab>" "Revise a entrega antes de concluir."
+  clicar "${template_pelo_bot[@]}"
+  sleep 0.8
+  capturar 47c-formulario-de-template-por-bot.png
+  clicar "${nome_do_template[@]}"
+  teclas "<enter>"
+  sleep 1.5
+  confere "templates no servidor com o bot revisor" 5 "$(consultar /v1/templates | jq '.templates | length')"
+  confere "template com revisao por bot no servidor" "bot $bot" "$(consultar /v1/templates | jq -r '[.templates[] | select(.nome == "Revisado por bot")][0] | "\(.revisao) \(.revisorBotId)"')"
+  capturar 47d-template-por-bot-criado.png
   clicar "${fechar_templates[@]}"
   sleep 1
 

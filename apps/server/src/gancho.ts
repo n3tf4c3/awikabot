@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { ESPERA_APROVACAO_MS, LIMITES } from '@awikabot/core';
 import type { GestorDeAprovacoes } from './aprovacoes';
 import { novoToken } from './ids';
-import { avaliarFerramenta, avaliarFerramentaDoDecisor } from './politica';
+import { avaliarFerramenta, avaliarFerramentaDoDecisor, FERRAMENTA_DA_RESPOSTA } from './politica';
 
 export interface TurnoDeBot {
   botId: string;
@@ -15,9 +15,14 @@ export interface TurnoDeBot {
   tarefaId?: string | null;
 }
 
-/** O turno de um decisor: não tem bot nem mensagem, e nada dele vai para um cartão. */
+/**
+ * O turno de um decisor: não tem bot nem mensagem, e nada dele vai para um cartão. Quando
+ * `pastaDeLeitura` vem preenchida (bot revisor com leitura no ambiente), o gancho deixa passar
+ * também a leitura dentro dessa pasta.
+ */
 export interface TurnoDeDecisor {
   decisor: true;
+  pastaDeLeitura: string | null;
 }
 
 export type TurnoRegistrado = TurnoDeBot | TurnoDeDecisor;
@@ -32,10 +37,13 @@ export class Ganchos {
     return token;
   }
 
-  /** Um token para o turno de um decisor: com ele, o gancho só deixa a resposta passar. */
-  registrarDecisor(): string {
+  /**
+   * Um token para o turno de um decisor: sem pasta, só a entrega da resposta passa; com pasta, a
+   * leitura dentro dela também passa. Nada vai para um cartão.
+   */
+  registrarDecisor(pastaDeLeitura: string | null = null): string {
     const token = novoToken();
-    this.turnos.set(token, { decisor: true });
+    this.turnos.set(token, { decisor: true, pastaDeLeitura });
     return token;
   }
 
@@ -79,10 +87,11 @@ export function criarAppDoGancho(deps: { ganchos: Ganchos; aprovacoes: GestorDeA
       typeof pedido.tool_input === 'object' && pedido.tool_input !== null ? (pedido.tool_input as Record<string, unknown>) : {};
 
     if ('decisor' in turno) {
-      // O turno de um decisor nunca chega à pessoa nem às aprovações: só a resposta passa.
-      const veredito = avaliarFerramentaDoDecisor(ferramenta);
+      // O turno de um decisor nunca chega à pessoa nem às aprovações.
+      const veredito = avaliarFerramentaDoDecisor(ferramenta, entrada, turno.pastaDeLeitura);
+      const motivoPermitido = ferramenta === FERRAMENTA_DA_RESPOSTA ? 'entrega da resposta' : 'leitura dentro da pasta do ambiente';
       return c.json<RespostaDoGancho>(
-        veredito.acao === 'permitir' ? { decisao: 'allow', motivo: 'entrega da resposta' } : { decisao: 'deny', motivo: veredito.motivo },
+        veredito.acao === 'permitir' ? { decisao: 'allow', motivo: motivoPermitido } : { decisao: 'deny', motivo: veredito.motivo },
       );
     }
 

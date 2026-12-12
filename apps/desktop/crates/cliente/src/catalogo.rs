@@ -5,7 +5,7 @@
 //! da família dos agentes para criar. Sem catálogo (um servidor anterior à rota, ou fora do ar),
 //! o formulário segue com o "Auto", o "Outro" e o motor padrão.
 
-use crate::contrato::{Bot, Catalogo, MOTOR_PADRAO, MotorDoCatalogo, MotorDoCatalogoFamilia};
+use crate::contrato::{Bot, Catalogo, MOTOR_PADRAO, MotorDoCatalogo, MotorDoCatalogoFamilia, MotorDoCatalogoPapeis};
 use crate::formulario_bot::CamposBot;
 
 /// Um item de uma lista. `valor` é o que vai para o campo; vazio é o padrão do motor.
@@ -32,6 +32,14 @@ pub fn motor_do_catalogo<'a>(catalogo: Option<&'a Catalogo>, id: &str) -> Option
 /// O nome do motor para a tela; sem catálogo, o próprio id.
 pub fn nome_do_motor(catalogo: Option<&Catalogo>, id: &str) -> String {
     motor_do_catalogo(catalogo, id).map_or_else(|| id.to_owned(), |motor| motor.nome.clone())
+}
+
+/// O motor sabe responder a uma pergunta fechada, como bot revisor. Sem catálogo, só o motor padrão.
+pub fn motor_decide(catalogo: Option<&Catalogo>, id: &str) -> bool {
+    match catalogo {
+        Some(_) => motor_do_catalogo(catalogo, id).is_some_and(|motor| motor.papeis.contains(&MotorDoCatalogoPapeis::Decisao)),
+        None => id == MOTOR_PADRAO,
+    }
 }
 
 /// O que o bot roda quando não tem modelo gravado.
@@ -120,7 +128,7 @@ pub fn trocar_motor(catalogo: Option<&Catalogo>, campos: &CamposBot, motor: &str
 #[cfg(test)]
 mod testes {
     use super::*;
-    use crate::contrato::{EsforcoDoMotor, ModeloSugerido, MotorDoCatalogoPapeis};
+    use crate::contrato::{EsforcoDoMotor, ModeloSugerido};
     use crate::formulario_bot::validar_bot;
 
     fn motor(id: &str, nome: &str, modelos: &[(&str, &str)], esforcos: &[(&str, &str)]) -> MotorDoCatalogo {
@@ -241,5 +249,16 @@ mod testes {
         let trocado = trocar_motor(Some(&catalogo), &digitado, "outro");
         assert_eq!((trocado.modelo.as_str(), trocado.esforco.as_str()), ("meu-modelo", "high"));
         assert_eq!(trocar_motor(Some(&catalogo), &digitado, "claude-code"), digitado);
+    }
+
+    #[test]
+    fn motor_decide_so_para_motor_com_papel_de_decisao() {
+        let mut catalogo = catalogo();
+        catalogo.motores[0].papeis.push(MotorDoCatalogoPapeis::Decisao);
+        assert!(motor_decide(Some(&catalogo), "claude-code"));
+        assert!(!motor_decide(Some(&catalogo), "outro"));
+        assert!(!motor_decide(Some(&catalogo), "desconhecido"));
+        assert!(motor_decide(None, MOTOR_PADRAO));
+        assert!(!motor_decide(None, "outro"));
     }
 }

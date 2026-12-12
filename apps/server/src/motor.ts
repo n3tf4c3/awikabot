@@ -25,10 +25,12 @@ export interface PedidoMotor {
   gancho: Gancho | null;
   aoTexto: (trecho: string) => void;
   /**
-   * Turno de decisão (o juiz): sem ferramentas, e a resposta final presa a este esquema (JSON
-   * Schema). O driver a devolve crua em `estruturada`; quem confere contra o esquema é quem perguntou.
+   * Turno de decisão (juiz ou bot revisor): resposta final presa a este esquema (JSON Schema). Sem
+   * `permitirLeitura`, o turno roda sem ferramentas; com ela, o driver que a suporta (Claude Code)
+   * libera só leitura dentro da pasta do turno, ainda sob o gancho. O driver devolve a resposta
+   * crua em `estruturada`; quem confere contra o esquema é quem perguntou.
    */
-  saida?: { esquema: Record<string, unknown> };
+  saida?: { esquema: Record<string, unknown>; permitirLeitura?: boolean };
   /**
    * O acesso escolhido para o motor (`acessos.ts`), aplicado sobre o ambiente que o driver recebeu
    * na partida. Sem ele, o motor roda com esse ambiente como está.

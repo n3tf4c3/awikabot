@@ -46,16 +46,15 @@ function Separador() {
  */
 export default function Pendencias() {
   const router = useRouter();
-  const { linhas, carregando, incompleta, semRota, atualizando, atualizar } = usePendencias();
+  const { linhas, carregando, falhou, truncada, semRota, atualizando, atualizar } = usePendencias();
   const abrir = (botId: string): void => router.push({ pathname: '/bots/[id]', params: { id: botId } });
 
   return (
     <View style={estilos.tela}>
-      {incompleta || semRota ? (
+      {falhou || truncada || semRota ? (
         <View style={estilos.avisos}>
-          {incompleta ? (
-            <Aviso texto="Não foi possível buscar tudo do servidor: a lista pode estar incompleta. O app tenta de novo sozinho." />
-          ) : null}
+          {falhou ? <Aviso texto="Não foi possível atualizar tudo. O app tentará de novo automaticamente." /> : null}
+          {truncada ? <Aviso tipo="informacao" texto="Há mais pendências do que o servidor consegue mostrar nesta lista." /> : null}
           {semRota ? (
             <Aviso tipo="informacao" texto="Este servidor não informa as tarefas que esperam você: aparecem só os pedidos de aprovação." />
           ) : null}
@@ -73,12 +72,12 @@ export default function Pendencias() {
           ItemSeparatorComponent={Separador}
           refreshControl={<RefreshControl refreshing={atualizando} onRefresh={atualizar} tintColor={cores.primaria} />}
           contentContainerStyle={estilos.lista}
-          ListEmptyComponent={
+          ListEmptyComponent={falhou || truncada || semRota ? undefined : (
             <View style={estilos.vazio}>
               <Text style={estilos.vazioTitulo}>Nada espera por você.</Text>
               <Text style={estilos.vazioTexto}>Um pedido de aprovação aparece aqui assim que chega.</Text>
             </View>
-          }
+          )}
         />
       )}
     </View>

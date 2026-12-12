@@ -140,7 +140,7 @@ describe('carregarBots', () => {
     await operacoes.carregarBots();
 
     expect(listarBots).toHaveBeenCalledTimes(3);
-    expect(armazem.estado().bots?.[0]?.nome).toBe('rodada 3');
+    expect(armazem.estado().bots?.[0]?.nome).toBe('Ajudante');
   });
 
   it('chamadas simultâneas dividem a carga e pedem mais uma rodada', async () => {
@@ -189,6 +189,29 @@ describe('criarBot e editarBot', () => {
 
     expect(criarBot).toHaveBeenCalledWith({ nome: 'Ajudante', instrucoes: '', modelo: null, motor: 'claude-code', esforco: null, acesso: null });
     expect(armazem.estado().bots).toEqual([bot()]);
+  });
+
+  it.each([true, false])('resposta de edição atrasada conserva o bot mais recente e a tarefa ativa (%s)', async (ativa) => {
+    const primeira = adiada<Bot>();
+    const atual = bot({ nome: 'Mais recente', turnoAtivo: ativa, tarefaAtiva: ativa ? 'tarefa0000000001' : null });
+    const listarBots = vi.fn(async () => ({ bots: [atual] }));
+    const { armazem, operacoes } = montar({ editarBot: () => primeira.promessa, listarBots });
+    armazem.despachar({ tipo: 'bots_carregados', bots: [bot()] });
+    const pedido = operacoes.editarBot(BOT, { nome: 'Anterior' });
+    armazem.despachar({ tipo: 'evento', evento: { tipo: 'bot_salvo', bot: atual } });
+    primeira.resolver(bot({ nome: 'Anterior', turnoAtivo: !ativa, tarefaAtiva: ativa ? null : 'tarefa0000000001' }));
+    await pedido;
+    expect(armazem.estado().bots).toEqual([atual]);
+    expect(listarBots).toHaveBeenCalledOnce();
+  });
+
+  it('a edição consegue recuperar a lista depois de falha sem trocar a sessão', async () => {
+    const listarBots = vi.fn(async () => ({ bots: [bot()] })).mockRejectedValueOnce(new ErroApi('rede', null));
+    const { armazem, operacoes } = montar({ listarBots });
+    await expect(operacoes.carregarBots()).rejects.toMatchObject({ codigo: 'rede' });
+    expect(armazem.estado().bots).toBeNull();
+    await operacoes.carregarBots();
+    expect(armazem.estado().bots?.find((item) => item.id === BOT)).toEqual(bot());
   });
 
   it('editarBot troca o bot na lista', async () => {

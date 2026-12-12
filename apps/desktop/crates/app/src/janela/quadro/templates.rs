@@ -1,10 +1,11 @@
 //! A tela de templates do quadro e o formulário de criar, editar e apagar um template.
 
 use awikabot_cliente::api::{Credencial, ErroApi};
-use awikabot_cliente::contrato::{Template, limites};
+use awikabot_cliente::catalogo::rotulo_do_bot;
+use awikabot_cliente::contrato::{RevisaoDeTemplate, Template, limites};
 use awikabot_cliente::formulario_tarefa::{
-    AJUDA_DA_REVISAO, CamposTemplate, ErrosTemplate, REVISOES, campos_do_template, edicao_do_template, revisao_do_valor, revisao_na_lista,
-    rotulo_da_revisao, validar_template, valor_da_revisao,
+    CamposTemplate, ErrosTemplate, REVISOES, ajuda_da_revisao, bots_revisores, campos_do_template, revisao_do_valor,
+    revisao_na_lista_com_bots, rotulo_da_revisao, validar_template, validar_template_em_edicao, valor_da_revisao,
 };
 use awikabot_cliente::quadro::mensagem_da_recusa;
 use gpui::{App, Context, Entity, Focusable, SharedString, Subscription, div, prelude::*, px};
@@ -46,6 +47,10 @@ pub(super) struct FormularioDeTemplate {
     /// A revisão escolhida, no valor do contrato. Num template de um servidor mais novo, pode ser
     /// uma que a lista não tem: fica como veio até a pessoa escolher outra.
     pub(super) revisao: String,
+    /// O bot escolhido para revisar quando `revisao` é `bot`.
+    pub(super) revisor_bot_id: Option<String>,
+    /// O template opcional que o bot revisor segue quando `revisao` é `bot`.
+    pub(super) revisor_template_id: Option<String>,
     /// A pessoa já tentou salvar: daí em diante o aviso de cada campo acompanha o que está nele.
     pub(super) tentou: bool,
     pub(super) pedido: Option<PedidoDoTemplate>,
@@ -59,6 +64,8 @@ impl FormularioDeTemplate {
             nome: self.nome.read(cx).texto().to_owned(),
             instrucoes: self.instrucoes.read(cx).texto().to_owned(),
             revisao: self.revisao.clone(),
+            revisor_bot_id: self.revisor_bot_id.clone(),
+            revisor_template_id: self.revisor_template_id.clone(),
         }
     }
 
@@ -68,7 +75,11 @@ impl FormularioDeTemplate {
         if !self.tentou {
             return ErrosTemplate::default();
         }
-        validar_template(&self.campos(cx)).err().unwrap_or_default()
+        let campos = self.campos(cx);
+        match &self.template {
+            Some(original) => validar_template_em_edicao(original, &campos).err().unwrap_or_default(),
+            None => validar_template(&campos).err().unwrap_or_default(),
+        }
     }
 }
 
@@ -167,6 +178,8 @@ impl Janela {
             nome,
             instrucoes,
             revisao: campos.revisao,
+            revisor_bot_id: campos.revisor_bot_id,
+            revisor_template_id: campos.revisor_template_id,
             tentou: false,
             pedido: None,
             _confirmado: confirmado,
@@ -177,9 +190,36 @@ impl Janela {
     /// O clique num item da lista de revisão do formulário de template.
     fn escolher_revisao_do_template(&mut self, revisao: &str, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
+        let primeiro_revisor = bots_revisores(&sessao.bots, sessao.catalogo.as_ref()).first().map(|bot| bot.id.clone());
         let Lugar::Quadro(aberto) = &mut sessao.lugar else { return };
         let Some(formulario) = aberto.templates.as_mut().and_then(|templates| templates.formulario.as_mut()) else { return };
         formulario.revisao = revisao.to_owned();
+        if revisao_do_valor(revisao) == Some(RevisaoDeTemplate::Bot) {
+            if formulario.revisor_bot_id.is_none() {
+                formulario.revisor_bot_id = primeiro_revisor;
+            }
+        } else {
+            formulario.revisor_bot_id = None;
+            formulario.revisor_template_id = None;
+        }
+        cx.notify();
+    }
+
+    /// O clique num bot na lista "Bot revisor" do formulário de template.
+    fn escolher_revisor_bot(&mut self, bot_id: &str, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        let Lugar::Quadro(aberto) = &mut sessao.lugar else { return };
+        let Some(formulario) = aberto.templates.as_mut().and_then(|templates| templates.formulario.as_mut()) else { return };
+        formulario.revisor_bot_id = Some(bot_id.to_owned());
+        cx.notify();
+    }
+
+    /// O clique num item da lista "Template do revisor" do formulário de template.
+    fn escolher_revisor_template(&mut self, template_id: Option<&str>, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        let Lugar::Quadro(aberto) = &mut sessao.lugar else { return };
+        let Some(formulario) = aberto.templates.as_mut().and_then(|templates| templates.formulario.as_mut()) else { return };
+        formulario.revisor_template_id = template_id.map(str::to_owned);
         cx.notify();
     }
 
@@ -247,19 +287,22 @@ impl Janela {
         }
         formulario.tentou = true;
         sessao.aviso_do_quadro = None;
-        let entrada = match validar_template(&formulario.campos(cx)) {
-            Ok(entrada) => entrada,
-            Err(erros) => {
-                // O teclado vai para o primeiro campo a corrigir.
-                let a_corrigir = if erros.nome.is_some() { &formulario.nome } else { &formulario.instrucoes };
-                self.foco_pendente = Some(a_corrigir.focus_handle(cx));
-                cx.notify();
-                return;
-            }
-        };
+        let campos = formulario.campos(cx);
         let abertura = formulario.abertura;
         match &formulario.template {
             None => {
+                let entrada = match validar_template(&campos) {
+                    Ok(entrada) => entrada,
+                    Err(erros) => {
+                        if erros.nome.is_some() {
+                            self.foco_pendente = Some(formulario.nome.focus_handle(cx));
+                        } else if erros.instrucoes.is_some() {
+                            self.foco_pendente = Some(formulario.instrucoes.focus_handle(cx));
+                        }
+                        cx.notify();
+                        return;
+                    }
+                };
                 formulario.pedido = Some(PedidoDoTemplate::Salvar);
                 // O template que o app ainda não conhecia tem a revisão 0; se o fluxo o trouxe antes
                 // da resposta, vale o do fluxo.
@@ -270,10 +313,19 @@ impl Janela {
                     move |janela, resposta, cx| janela.ao_salvar_template(&pedido, resposta, cx),
                 );
             }
-            Some(template) => match edicao_do_template(template, &entrada) {
+            Some(template) => match validar_template_em_edicao(template, &campos) {
+                Err(erros) => {
+                    if erros.nome.is_some() {
+                        self.foco_pendente = Some(formulario.nome.focus_handle(cx));
+                    } else if erros.instrucoes.is_some() {
+                        self.foco_pendente = Some(formulario.instrucoes.focus_handle(cx));
+                    }
+                    cx.notify();
+                    return;
+                }
                 // Nada mudou: salvar é só fechar.
-                None => self.fechar_formulario_de_template(None, cx),
-                Some(edicao) => {
+                Ok(None) => self.fechar_formulario_de_template(None, cx),
+                Ok(Some(edicao)) => {
                     let template_id = template.id.clone();
                     let revisao = sessao.quadro.revisao_do_template(&template_id);
                     formulario.pedido = Some(PedidoDoTemplate::Salvar);
@@ -350,7 +402,7 @@ impl Janela {
     /// A tela de templates, no lugar do que o quadro mostra: a lista, ou o formulário de um.
     pub(super) fn desenhar_templates(sessao: &SessaoAberta, templates: &TelaDeTemplates, cx: &mut Context<Self>) -> gpui::Div {
         if let Some(formulario) = &templates.formulario {
-            return Self::desenhar_formulario_de_template(formulario, cx);
+            return Self::desenhar_formulario_de_template(sessao, formulario, cx);
         }
         let linhas: Vec<_> = sessao
             .quadro
@@ -362,7 +414,7 @@ impl Janela {
                 // A primeira linha das instruções diz do que o template trata.
                 let resumo = template.instrucoes.lines().next().unwrap_or_default().to_owned();
                 // Só o template que pede revisão diz isso na linha dele.
-                let revisao = revisao_na_lista(template).map(|revisao| {
+                let revisao = revisao_na_lista_com_bots(template, &sessao.bots).map(|revisao| {
                     texto_pequeno(revisao, tema::texto_secundario())
                         .flex_none()
                         .max_w(px(180.))
@@ -448,7 +500,7 @@ impl Janela {
 
     /// O formulário de template: o título, o corpo, que rola, e os botões. Mesma forma dos outros
     /// formulários do quadro.
-    fn desenhar_formulario_de_template(formulario: &FormularioDeTemplate, cx: &mut Context<Self>) -> gpui::Div {
+    fn desenhar_formulario_de_template(sessao: &SessaoAberta, formulario: &FormularioDeTemplate, cx: &mut Context<Self>) -> gpui::Div {
         let erros = formulario.erros(cx);
         let titulo: SharedString = match &formulario.template {
             Some(template) => format!("Editar {}", template.nome).into(),
@@ -481,10 +533,85 @@ impl Janela {
                     .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_revisao_do_template(&valor, cx)))
             },
         ));
-        let revisao =
-            div().flex().flex_col().gap_1().child(rotulo_do_campo("Revisão")).child(lista_de_revisoes).child(
-                texto_pequeno(AJUDA_DA_REVISAO, tema::texto_apagado()).whitespace_normal().debug_selector(|| "ajuda-da-revisao".into()),
-            );
+        let revisao = div().flex().flex_col().gap_1().child(rotulo_do_campo("Revisão")).child(lista_de_revisoes).child(
+            texto_pequeno(ajuda_da_revisao(&formulario.revisao), tema::texto_apagado())
+                .whitespace_normal()
+                .debug_selector(|| "ajuda-da-revisao".into()),
+        );
+        // Os campos do bot revisor só aparecem quando a revisão escolhida é "Pelo bot".
+        let do_revisor_bot = (revisao_do_valor(&formulario.revisao) == Some(RevisaoDeTemplate::Bot)).then(|| {
+            let elegiveis = bots_revisores(&sessao.bots, sessao.catalogo.as_ref());
+            let lista_de_bots = if elegiveis.is_empty() {
+                div().child(
+                    texto_pequeno("Nenhum bot com motor que faz revisão (Claude Code ou Codex).", tema::texto_apagado())
+                        .whitespace_normal()
+                        .debug_selector(|| "sem-bot-revisor".into()),
+                )
+            } else {
+                div().flex().flex_wrap().gap_2().children(elegiveis.iter().enumerate().map(|(indice, bot)| {
+                    let bot_id = bot.id.clone();
+                    let marcado = formulario.revisor_bot_id.as_deref() == Some(bot.id.as_str());
+                    opcao_da_lista(
+                        ("template-revisor-bot", indice),
+                        format!("template-revisor-bot-{indice}"),
+                        rotulo_do_bot(sessao.catalogo.as_ref(), bot),
+                        marcado,
+                    )
+                    .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_revisor_bot(&bot_id, cx)))
+                }))
+            };
+            let aviso_do_bot = erros
+                .revisor_bot
+                .map(|aviso| texto_pequeno(aviso, tema::estado_de_aviso()).debug_selector(|| "aviso-do-revisor-bot".into()));
+            let proprio_id = formulario.template.as_ref().map(|template| template.id.as_str());
+            let outros_templates: Vec<_> =
+                sessao.quadro.templates().iter().filter(|template| Some(template.id.as_str()) != proprio_id).collect();
+            let lista_de_templates = div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    opcao_da_lista(
+                        "template-revisor-template-nenhum",
+                        "template-revisor-template-nenhum".to_owned(),
+                        "Sem template".to_owned(),
+                        formulario.revisor_template_id.is_none(),
+                    )
+                    .on_click(cx.listener(|janela, _, _, cx| janela.escolher_revisor_template(None, cx))),
+                )
+                .children(outros_templates.iter().enumerate().map(|(indice, template)| {
+                    let template_id = template.id.clone();
+                    let marcado = formulario.revisor_template_id.as_deref() == Some(template.id.as_str());
+                    opcao_da_lista(
+                        ("template-revisor-template", indice),
+                        format!("template-revisor-template-{indice}"),
+                        template.nome.clone(),
+                        marcado,
+                    )
+                    .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_revisor_template(Some(&template_id), cx)))
+                }));
+            let aviso_do_template = erros
+                .revisor_template
+                .map(|aviso| texto_pequeno(aviso, tema::estado_de_aviso()).debug_selector(|| "aviso-do-revisor-template".into()));
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(div().flex().flex_col().gap_1().child(rotulo_do_campo("Bot revisor")).child(lista_de_bots).children(aviso_do_bot))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(rotulo_do_campo("Template do revisor"))
+                        .child(lista_de_templates)
+                        .child(
+                            texto_pequeno("Opcional: as instruções deste template vão junto com as do bot revisor.", tema::texto_apagado())
+                                .whitespace_normal(),
+                        )
+                        .children(aviso_do_template),
+                )
+        });
         let corpo = div()
             .w_full()
             .max_w(px(560.))
@@ -506,6 +633,7 @@ impl Janela {
                 "aviso-das-instrucoes-do-template",
             ))
             .child(revisao)
+            .children(do_revisor_bot)
             .child(
                 div()
                     .flex()

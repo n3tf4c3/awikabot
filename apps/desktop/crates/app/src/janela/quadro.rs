@@ -12,7 +12,7 @@ use awikabot_cliente::aprovacoes::Aprovacoes;
 use awikabot_cliente::contrato::{ColunaDaTarefa, Esteira, PassagemDaTarefa, Tarefa};
 use awikabot_cliente::conversa::Conversa;
 use awikabot_cliente::quadro::{
-    Acao, Foto, SERVIDOR_ANTERIOR, Selo, Suporte, buscar_foto, mensagem_da_recusa, rotulo_da_coluna, valor_da_coluna,
+    Acao, EfeitoNoQuadro, Foto, SERVIDOR_ANTERIOR, Selo, Suporte, buscar_foto, mensagem_da_recusa, rotulo_da_coluna, valor_da_coluna,
 };
 use awikabot_cliente::recarga::Carga;
 use gpui::{App, Context, FocusHandle, Focusable, SharedString, div, prelude::*, px};
@@ -142,13 +142,17 @@ impl TarefaAberta {
     }
 }
 
-/// A lista de arquivadas do ambiente aberto: só de leitura, buscada a cada abertura. O fluxo de
-/// eventos não a mantém.
+/// A lista de arquivadas do ambiente aberto: só de leitura, buscada a cada abertura e paginada
+/// sob demanda. O fluxo de eventos não a mantém.
 struct Arquivadas {
     /// Qual abertura é esta: a lista pedida por outra abertura não entra nesta.
     abertura: u64,
     carga: Carga,
     tarefas: Vec<Tarefa>,
+    /// Há página seguinte no servidor além da última tarefa carregada.
+    tem_mais: bool,
+    /// O pedido da próxima página já saiu e ainda não voltou.
+    carregando_mais: bool,
     /// A frase da busca que não deu certo.
     aviso: Option<SharedString>,
     /// A arquivada aberta, por cima da lista.
@@ -177,6 +181,7 @@ const AVISO_DE_TAREFA_ARQUIVADA: &str = "A tarefa foi arquivada em outro aparelh
 
 /// De onde saiu um pedido sobre uma tarefa, e a revisão dela lida antes de ele sair.
 struct PedidoDeTarefa {
+    tentativa: u64,
     credencial: Credencial,
     tarefa_id: String,
     /// O ambiente da tarefa: a frase de uma recusa só aparece no quadro dele.
@@ -262,9 +267,15 @@ impl SessaoAberta {
 
     /// A tarefa está aberta e à vista: é a que foi aberta pelo cartão, sem a lista de arquivadas
     /// nem outra tela por cima. Só nela a pessoa aprova uma entrega.
-    fn com_a_tarefa_a_vista(&self, tarefa_id: &str) -> bool {
+    fn entrega_a_vista(&self, tarefa: &Tarefa) -> bool {
         let Lugar::Quadro(aberto) = &self.lugar else { return false };
-        !self.com_algo_por_cima() && aberto.tarefa_com_botoes().is_some_and(|aberta| aberta.tarefa_id == tarefa_id)
+        !self.com_algo_por_cima()
+            && aberto.tarefa_com_botoes().is_some_and(|aberta| {
+                aberta.tarefa_id == tarefa.id
+                    && aberta.carga_da_conversa == Carga::Pronta
+                    && aberta.carga_do_historico == Carga::Pronta
+                    && awikabot_cliente::quadro::entrega_carregada(tarefa, &aberta.passagens, &aberta.conversa.mensagens)
+            })
     }
 
     /// Para onde o teclado vai quando o que estava por cima fecha: o primeiro campo do formulário
@@ -289,7 +300,7 @@ impl SessaoAberta {
 fn cor_do_selo(selo: &Selo) -> gpui::Rgba {
     match selo {
         Selo::EsperaAprovacao => tema::estado_de_aviso(),
-        Selo::Rodando | Selo::JuizRevisando => tema::texto_secundario(),
+        Selo::Rodando | Selo::AguardaParecer => tema::texto_secundario(),
         // A revisão que parou na pessoa chama por ela como o pedido de aprovação.
         Selo::EsperaVoce => tema::estado_de_aviso(),
         // As mesmas cores da resposta que falhou e da que foi interrompida, na conversa.
@@ -353,6 +364,9 @@ impl Janela {
             }
         };
         let Some(sessao) = self.sessao_de(credencial) else { return };
+        if !sessao.recarga_do_quadro.vale(rodada) {
+            return;
+        }
         sessao.carga_do_quadro = Carga::Pronta;
         let em_dia = sessao.quadro.aplicar_foto(foto, revisao);
         // A foto em dia toma o lugar de tudo: o ambiente do quadro aberto pode não estar mais nela.
@@ -466,10 +480,19 @@ impl Janela {
         if sessao.quadro.em_curso(tarefa_id) || !sessao.quadro.acoes(tarefa).contains(&acao) {
             return;
         }
-        if acao == Acao::AprovarEntrega && !sessao.com_a_tarefa_a_vista(tarefa_id) {
-            return;
-        }
         match acao {
+            Acao::AprovarEntrega => {
+                if !sessao.entrega_a_vista(tarefa) {
+                    return;
+                }
+                let tentativa = tarefa.tentativas;
+                self.pedir_na_tarefa(
+                    tarefa_id,
+                    move |api, credencial, id| api.aprovar_entrega(credencial, id, tentativa),
+                    Self::ao_mudar_tarefa,
+                    cx,
+                );
+            }
             Acao::Editar => self.abrir_formulario_de_tarefa(Some(tarefa_id), cx),
             Acao::Parar => {
                 // O servidor já aceitou parar: falta a tarefa sair de Rodando.
@@ -480,7 +503,7 @@ impl Janela {
             Acao::Arquivar => {
                 self.pedir_na_tarefa(tarefa_id, |api, credencial, id| api.arquivar_tarefa(credencial, id), Self::ao_mudar_tarefa, cx);
             }
-            Acao::PorNaFila | Acao::TirarDaFila | Acao::MandarDeNovo | Acao::AprovarEntrega | Acao::RodarDeNovo | Acao::VoltarAoBacklog => {
+            Acao::PorNaFila | Acao::TirarDaFila | Acao::MandarDeNovo | Acao::RodarDeNovo | Acao::VoltarAoBacklog => {
                 let Some(para) = acao.movimento() else { return };
                 self.pedir_na_tarefa(
                     tarefa_id,
@@ -501,12 +524,16 @@ impl Janela {
         cx: &mut Context<Self>,
     ) {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
-        let Some(ambiente_id) = sessao.quadro.tarefa(tarefa_id).map(|tarefa| tarefa.ambiente_id.clone()) else { return };
+        let Some((ambiente_id, tentativa)) = sessao.quadro.tarefa(tarefa_id).map(|tarefa| (tarefa.ambiente_id.clone(), tarefa.tentativas))
+        else {
+            return;
+        };
         if !sessao.quadro.comecar(tarefa_id) {
             return;
         }
         sessao.aviso_do_quadro = None;
         let pedido = PedidoDeTarefa {
+            tentativa,
             credencial: sessao.credencial.clone(),
             tarefa_id: tarefa_id.to_owned(),
             ambiente_id,
@@ -537,7 +564,18 @@ impl Janela {
                     self.buscar_historico_da_tarefa_aberta(&pedido.credencial, &pedido.tarefa_id, cx);
                 }
             }
-            Err(erro) => self.recusa_no_quadro(&pedido.credencial, Some(&pedido.ambiente_id), &erro, cx),
+            Err(erro) => {
+                if matches!(&erro, ErroApi::Servidor { codigo, .. } if codigo == "entrega_desatualizada") {
+                    self.carregar_quadro(&pedido.credencial, cx);
+                    self.tarefa_aberta_do_fluxo(
+                        &pedido.credencial,
+                        &awikabot_cliente::contrato::Evento::Ressincronizar,
+                        &EfeitoNoQuadro::Nada,
+                        cx,
+                    );
+                }
+                self.recusa_no_quadro(&pedido.credencial, Some(&pedido.ambiente_id), &erro, cx);
+            }
         }
     }
 
@@ -547,7 +585,7 @@ impl Janela {
         sessao.quadro.terminar(&pedido.tarefa_id);
         match resposta {
             Ok(()) => {
-                sessao.quadro.marcar_parando(&pedido.tarefa_id);
+                sessao.quadro.marcar_parando(&pedido.tarefa_id, pedido.tentativa);
                 cx.notify();
             }
             // A tarefa terminou sozinha antes de o pedido chegar: não há o que avisar.

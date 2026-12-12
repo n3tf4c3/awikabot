@@ -15,6 +15,12 @@ describe('contarCaracteres', () => {
     expect(contarCaracteres(texto)).toBe(esperado);
   });
 
+  it('conta o nome bruto sem os espaços das pontas e preserva os das instruções', () => {
+    const bruto = '  ' + '😀'.repeat(LIMITES.nomeBot) + ' ';
+    expect(contarCaracteres(bruto, true)).toBe(LIMITES.nomeBot);
+    expect(contarCaracteres(bruto)).toBe(LIMITES.nomeBot + 3);
+  });
+
   it('conta como o esquema do contrato: o nome que o contador mostra dentro do limite é aceito, e o de fora é recusado', () => {
     const nome = EsquemaBotEntrada.shape.nome;
     for (const emojis of [1, 31, 59, 60, 61, 90]) {
@@ -30,13 +36,13 @@ describe('contarCaracteres', () => {
     typeof texto === 'string' ? texto : texto.map((parte) => (typeof parte === 'string' ? parte : parte.repete.repeat(parte.vezes))).join('');
   const casos = (tabela.casos as { caso: string; nome: Texto; instrucoes: Texto; erros?: string[] }[]).map((caso) => ({
     caso: caso.caso,
-    nome: montar(caso.nome).trim(),
+    nome: montar(caso.nome),
     instrucoes: montar(caso.instrucoes),
     erros: caso.erros ?? [],
   }));
 
-  it.each(casos.filter((caso) => caso.nome !== '').map((caso) => [caso.caso, caso] as const))('nome da tabela: %s', (_nome, caso) => {
-    expect(contarCaracteres(caso.nome) <= LIMITES.nomeBot).toBe(!caso.erros.includes('nome'));
+  it.each(casos.filter((caso) => caso.nome.trim() !== '').map((caso) => [caso.caso, caso] as const))('nome da tabela: %s', (_nome, caso) => {
+    expect(contarCaracteres(caso.nome, true) <= LIMITES.nomeBot).toBe(!caso.erros.includes('nome'));
   });
 
   it.each(casos.map((caso) => [caso.caso, caso] as const))('instruções da tabela: %s', (_nome, caso) => {

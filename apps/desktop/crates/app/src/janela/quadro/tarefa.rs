@@ -2,13 +2,13 @@
 
 use awikabot_cliente::api::{Credencial, ErroApi};
 use awikabot_cliente::aprovacoes::{Item, intercalar};
-use awikabot_cliente::contrato::{AprovacaoEstado, Evento, ListaMensagens, ListaPassagens, ListaTarefas, Tarefa};
+use awikabot_cliente::contrato::{AprovacaoEstado, Evento, ListaMensagens, ListaPassagens, ListaTarefasArquivadas, Tarefa};
 use awikabot_cliente::conversa::Efeito;
 use awikabot_cliente::cor_do_bot::cor_automatica;
 use awikabot_cliente::gasto::{ROTULO_DA_CONTA, conta_da_tarefa};
 use awikabot_cliente::quadro::{
-    Acao, EfeitoNoQuadro, JUIZ_REVISANDO, NotaDaPassagem, RevisaoNaTela, dados_da_tarefa, linha_da_passagem, mensagem_da_recusa,
-    revisao_na_tela, rotulo_da_coluna, so_as_arquivadas,
+    AGUARDA_PARECER, Acao, EfeitoNoQuadro, NotaDaPassagem, RevisaoNaTela, buscar_arquivadas, cursor_das_arquivadas, dados_da_tarefa,
+    frase_do_bot_revisando, juntar_arquivadas, linha_da_passagem, mensagem_da_recusa, revisao_na_tela_com_revisor, rotulo_da_coluna,
 };
 use awikabot_cliente::recarga::Carga;
 use gpui::{Context, div, prelude::*, px};
@@ -91,7 +91,10 @@ fn desenhar_conta(partes: Vec<String>) -> gpui::Div {
 fn desenhar_revisao(revisao: RevisaoNaTela) -> gpui::Div {
     let bloco = div().w_full().min_w_0().flex().flex_col().gap_1().debug_selector(|| "revisao-da-tarefa".into());
     match revisao {
-        RevisaoNaTela::JuizRevisando => bloco.child(texto_pequeno(JUIZ_REVISANDO, tema::texto_secundario()).whitespace_normal()),
+        RevisaoNaTela::AguardaParecer => bloco.child(texto_pequeno(AGUARDA_PARECER, tema::texto_secundario()).whitespace_normal()),
+        RevisaoNaTela::BotRevisando { nome_do_bot } => {
+            bloco.child(texto_pequeno(frase_do_bot_revisando(nome_do_bot.as_deref()), tema::texto_secundario()).whitespace_normal())
+        }
         RevisaoNaTela::EsperaVoce { motivo, nota } => {
             let nota = nota.as_ref().and_then(desenhar_nota).map(|nota| {
                 div()
@@ -561,13 +564,21 @@ impl Janela {
         }
         sessao.aberturas_de_tarefa += 1;
         let abertura = sessao.aberturas_de_tarefa;
-        aberto.arquivadas = Some(Arquivadas { abertura, carga: Carga::Carregando, tarefas: Vec::new(), aviso: None, aberta: None });
+        aberto.arquivadas = Some(Arquivadas {
+            abertura,
+            carga: Carga::Carregando,
+            tarefas: Vec::new(),
+            tem_mais: false,
+            carregando_mais: false,
+            aviso: None,
+            aberta: None,
+        });
         sessao.aviso_do_quadro = None;
         let (do_pedido, da_resposta, ambiente_id) = (sessao.credencial.clone(), sessao.credencial.clone(), aberto.ambiente_id.clone());
         cx.notify();
         self.em_segundo_plano(
             cx,
-            move |api| api.listar_tarefas(&do_pedido, &ambiente_id, true),
+            move |api| buscar_arquivadas(&api, &do_pedido, &ambiente_id, None),
             move |janela, resposta, cx| janela.ao_listar_arquivadas(&da_resposta, abertura, resposta, cx),
         );
     }
@@ -576,7 +587,7 @@ impl Janela {
         &mut self,
         credencial: &Credencial,
         abertura: u64,
-        resposta: Result<ListaTarefas, ErroApi>,
+        resposta: Result<ListaTarefasArquivadas, ErroApi>,
         cx: &mut Context<Self>,
     ) {
         let Some(sessao) = self.sessao_de(credencial) else { return };
@@ -584,9 +595,10 @@ impl Janela {
         // A lista de uma abertura que já fechou não entra na que a pessoa abriu depois.
         let Some(arquivadas) = aberto.arquivadas.as_mut().filter(|arquivadas| arquivadas.abertura == abertura) else { return };
         match resposta {
-            // O servidor manda as arquivadas junto com as ativas, que o quadro já tem.
-            Ok(lista) => {
-                arquivadas.tarefas = so_as_arquivadas(lista.tarefas);
+            Ok(pagina) => {
+                arquivadas.tarefas = pagina.tarefas;
+                arquivadas.tem_mais = pagina.tem_mais;
+                arquivadas.carregando_mais = false;
                 arquivadas.carga = Carga::Pronta;
                 arquivadas.aviso = None;
             }
@@ -596,6 +608,56 @@ impl Janela {
             }
             Err(erro) => {
                 arquivadas.carga = Carga::Falhou;
+                arquivadas.aviso = Some(mensagem_da_recusa(&erro).into());
+            }
+        }
+        cx.notify();
+    }
+
+    /// "Carregar mais", no fim da lista de arquivadas: pede a página seguinte a partir da última
+    /// tarefa já listada.
+    fn carregar_mais_arquivadas(&mut self, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        let Lugar::Quadro(aberto) = &mut sessao.lugar else { return };
+        let Some(arquivadas) = aberto.arquivadas.as_mut() else { return };
+        if !arquivadas.tem_mais || arquivadas.carregando_mais {
+            return;
+        }
+        let Some(cursor) = cursor_das_arquivadas(&arquivadas.tarefas) else { return };
+        arquivadas.carregando_mais = true;
+        arquivadas.aviso = None;
+        let abertura = arquivadas.abertura;
+        let (do_pedido, da_resposta, ambiente_id) = (sessao.credencial.clone(), sessao.credencial.clone(), aberto.ambiente_id.clone());
+        cx.notify();
+        self.em_segundo_plano(
+            cx,
+            move |api| buscar_arquivadas(&api, &do_pedido, &ambiente_id, Some(&cursor)),
+            move |janela, resposta, cx| janela.ao_carregar_mais_arquivadas(&da_resposta, abertura, resposta, cx),
+        );
+    }
+
+    fn ao_carregar_mais_arquivadas(
+        &mut self,
+        credencial: &Credencial,
+        abertura: u64,
+        resposta: Result<ListaTarefasArquivadas, ErroApi>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sessao) = self.sessao_de(credencial) else { return };
+        let Lugar::Quadro(aberto) = &mut sessao.lugar else { return };
+        let Some(arquivadas) = aberto.arquivadas.as_mut().filter(|arquivadas| arquivadas.abertura == abertura) else { return };
+        arquivadas.carregando_mais = false;
+        match resposta {
+            Ok(pagina) => {
+                juntar_arquivadas(&mut arquivadas.tarefas, pagina.tarefas);
+                arquivadas.tem_mais = pagina.tem_mais;
+                arquivadas.aviso = None;
+            }
+            Err(ErroApi::NaoAutenticado) => {
+                self.conferir::<()>(credencial, Err(ErroApi::NaoAutenticado), cx);
+                return;
+            }
+            Err(erro) => {
                 arquivadas.aviso = Some(mensagem_da_recusa(&erro).into());
             }
         }
@@ -632,7 +694,7 @@ impl Janela {
     /// responde; depois do aceite de parar, diz "Parando…" até ela sair de Rodando.
     fn desenhar_acao_da_tarefa(sessao: &SessaoAberta, tarefa: &Tarefa, acao: Acao, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let parando = acao == Acao::Parar && sessao.quadro.parando(&tarefa.id);
-        let espera = parando || sessao.quadro.em_curso(&tarefa.id);
+        let espera = parando || sessao.quadro.em_curso(&tarefa.id) || (acao == Acao::AprovarEntrega && !sessao.entrega_a_vista(tarefa));
         let seletor = seletor_da_acao(acao);
         let base =
             botao(seletor, if parando { "Parando…" } else { acao.rotulo() }, false).flex_none().debug_selector(move || seletor.into());
@@ -640,7 +702,13 @@ impl Janela {
             base.text_color(tema::texto_apagado()).cursor_default()
         } else {
             let tarefa_id = tarefa.id.clone();
-            base.on_click(cx.listener(move |janela, _, _, cx| janela.agir_na_tarefa(&tarefa_id, acao, cx)))
+            let tentativa = tarefa.tentativas;
+            base.on_click(cx.listener(move |janela, _, _, cx| {
+                let Tela::Sessao(atual) = &janela.tela else { return };
+                if atual.quadro.tarefa(&tarefa_id).is_some_and(|t| t.tentativas == tentativa) {
+                    janela.agir_na_tarefa(&tarefa_id, acao, cx);
+                }
+            }))
         }
     }
 
@@ -676,7 +744,7 @@ impl Janela {
         let mut dados = vec![cartao.de_quem];
         dados.extend(dados_da_tarefa(tarefa));
         let conta = conta_da_tarefa(tarefa).map(desenhar_conta);
-        let revisao = revisao_na_tela(tarefa, &aberta.passagens).map(desenhar_revisao);
+        let revisao = revisao_na_tela_com_revisor(tarefa, &aberta.passagens, &sessao.bots).map(desenhar_revisao);
         // A arquivada e a tarefa que espera o juiz em Revisão não têm ação nenhuma.
         let acoes = sessao.quadro.acoes(tarefa);
         let botoes = (!acoes.is_empty()).then(|| {
@@ -889,6 +957,14 @@ impl Janela {
         let falha = arquivadas.aviso.clone().map(|texto| {
             div().px_4().pb_2().text_color(tema::estado_de_erro()).debug_selector(|| "arquivadas-sem-lista".into()).child(texto)
         });
+        let carregar_mais = arquivadas.tem_mais.then(|| {
+            let rotulo = if arquivadas.carregando_mais { "Carregando…" } else { "Carregar mais" };
+            div().w_full().flex_none().pt_2().flex().justify_center().child(
+                botao("carregar-mais-arquivadas", rotulo, false)
+                    .debug_selector(|| "carregar-mais-arquivadas".into())
+                    .on_click(cx.listener(|janela, _, _, cx| janela.carregar_mais_arquivadas(cx))),
+            )
+        });
         div()
             .flex_1()
             .min_h_0()
@@ -931,7 +1007,8 @@ impl Janela {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .children(linhas),
+                    .children(linhas)
+                    .children(carregar_mais),
             )
     }
 }

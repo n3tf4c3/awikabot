@@ -152,13 +152,15 @@ function servir(env: Env, banco: Banco): void {
   });
   // O juiz que revisa a entrega das tarefas. O turno dele roda numa pasta do servidor, fora das dos
   // bots e dos ambientes, e o gancho só deixa passar a entrega da resposta.
+  const pastaDoDecisor = path.join(env.AWIKA_DADOS, 'decisor');
+  const ganchoDoDecisor = { ganchos, comando: comandoDoGancho(), porta: env.AWIKA_PORTA_GANCHO };
   const juiz = criarJuiz({
     motor,
     motorId: env.AWIKA_JUIZ_MOTOR,
     modelo: env.AWIKA_JUIZ_MODELO,
     esforco: env.AWIKA_JUIZ_ESFORCO,
-    pasta: path.join(env.AWIKA_DADOS, 'decisor'),
-    gancho: { ganchos, comando: comandoDoGancho(), porta: env.AWIKA_PORTA_GANCHO },
+    pasta: pastaDoDecisor,
+    gancho: ganchoDoDecisor,
     // O que o turno do juiz gastou entra na conta da tarefa que ele revisou: quem sabe qual é, é a esteira.
     aoUso: (pergunta, uso) => esteira?.anotarUsoDoJuiz(pergunta, uso),
   });
@@ -169,6 +171,24 @@ function servir(env: Env, banco: Banco): void {
     barramento,
     raiz: trabalho,
     juiz,
+    pastaDoDecisor,
+    // O bot revisor roda como um decisor com o motor, o modelo, o esforço, o acesso e as instruções
+    // do bot escolhido no template (mais as do template do revisor, quando há). No Claude Code lê a
+    // pasta do ambiente sob o gancho; no Codex julga só pelo texto, na pasta do decisor.
+    criarBotRevisor: (pedido) =>
+      criarJuiz({
+        id: `bot:${pedido.bot.id}`,
+        motor,
+        motorId: pedido.bot.motor,
+        acesso: pedido.bot.acesso,
+        modelo: pedido.bot.modelo,
+        esforco: pedido.bot.esforco,
+        pasta: pedido.pasta,
+        instrucoes: pedido.instrucoes,
+        permitirLeitura: pedido.permitirLeitura,
+        gancho: ganchoDoDecisor,
+        aoUso: pedido.aoUso,
+      }),
     // Só a revisão que para na pessoa com o servidor no ar avisa: a que já esperava antes desta
     // partida, não.
     aoPararNaPessoa: (tarefa) => {

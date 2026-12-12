@@ -3,8 +3,8 @@
  * emoji é um caractere, mesmo ocupando duas unidades no texto do JavaScript, que é o que `length`
  * mede. O contador da tela usa esta conta, para dizer o mesmo que a validação.
  */
-export function contarCaracteres(texto: string): number {
-  return Array.from(texto).length;
+export function contarCaracteres(texto: string, aparar = false): number {
+  return Array.from(aparar ? texto.trim() : texto).length;
 }
 
 /**

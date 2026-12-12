@@ -22,6 +22,8 @@ export const LIMITES = {
   prioridadeMaxima: 3,
   /** Tarefas não arquivadas que um ambiente guarda. */
   tarefasAtivasPorAmbiente: 200,
+  /** Tarefas arquivadas que uma página de `GET /v1/ambientes/:id/tarefas/arquivadas` devolve. */
+  arquivadasPorPagina: 50,
   instrucoes: 8000,
   modelo: 80,
   texto: 20_000,
@@ -29,7 +31,7 @@ export const LIMITES = {
   ferramenta: 100,
   resumoAprovacao: 4000,
   chaveDeApi: 512,
-  /** A nota de uma passagem de tarefa: o motivo que o juiz deu, ou por que a revisão subiu à pessoa. */
+  /** A nota de uma passagem de tarefa: o motivo que a revisão deu, ou por que ela subiu à pessoa. */
   notaDaPassagem: 2000,
   /** Pendências que `GET /v1/pendencias` devolve numa resposta; passando disso, a lista diz que há mais. */
   pendenciasNaLista: 500,
@@ -279,22 +281,50 @@ const NomeTemplate = z.string().trim().min(1).max(LIMITES.nomeTemplate);
 /**
  * Quem confere a entrega de uma tarefa do template antes de ela ir a Concluída. `nenhuma`: o turno
  * completo conclui a tarefa. `juiz`: a tarefa espera em Revisão, e o juiz do servidor diz se a
- * entrega atende ao que ela pede.
+ * entrega atende ao que ela pede. `bot`: o bot escolhido no template revisa a entrega, seguindo o
+ * template do revisor se houver um.
  */
-export const REVISOES_DE_TEMPLATE = ['nenhuma', 'juiz'] as const;
+export const REVISOES_DE_TEMPLATE = ['nenhuma', 'juiz', 'bot'] as const;
 export type RevisaoDeTemplate = (typeof REVISOES_DE_TEMPLATE)[number];
 /** O que o servidor aceita gravar. */
 export const EsquemaRevisaoDeTemplate = z.enum(REVISOES_DE_TEMPLATE);
 
 /**
+ * A revisão tem de fechar: `bot` pede o bot revisor e aceita um template para ele; nas outras
+ * revisões os dois campos ficam vazios. Vale para a entrada e para o template depois de uma edição,
+ * que o servidor confere de novo.
+ */
+export function revisaoCompleta(revisao: {
+  revisao: string;
+  revisorBotId: string | null;
+  revisorTemplateId: string | null;
+}): boolean {
+  if (revisao.revisao === 'bot') return revisao.revisorBotId !== null;
+  return revisao.revisorBotId === null && revisao.revisorTemplateId === null;
+}
+
+/**
  * O papel de um bot numa tarefa: as instruções desse tipo de trabalho, como "Programador" ou
  * "Revisor". É escolhido na tarefa, não no bot: o mesmo bot programa numa e revisa em outra.
  */
-export const EsquemaTemplateEntrada = z.object({
-  nome: NomeTemplate,
-  instrucoes: Instrucoes.default(''),
-  revisao: EsquemaRevisaoDeTemplate.default('nenhuma'),
-});
+export const EsquemaTemplateEntrada = z
+  .object({
+    nome: NomeTemplate,
+    instrucoes: Instrucoes.default(''),
+    revisao: EsquemaRevisaoDeTemplate.default('nenhuma'),
+    /** O bot que revisa a entrega; vale só, e sempre, quando `revisao` é `bot`. */
+    revisorBotId: Id.nullable().default(null),
+    /** Papel opcional do bot revisor; só vale quando `revisao` é `bot`. */
+    revisorTemplateId: Id.nullable().default(null),
+  })
+  .refine((template) => (template.revisao === 'bot') === (template.revisorBotId !== null), {
+    message: 'o bot revisor vale só, e sempre, em bot',
+    path: ['revisorBotId'],
+  })
+  .refine((template) => template.revisao === 'bot' || template.revisorTemplateId === null, {
+    message: 'o template do revisor só vale em bot',
+    path: ['revisorTemplateId'],
+  });
 export type TemplateEntrada = z.infer<typeof EsquemaTemplateEntrada>;
 
 export const EsquemaTemplateEdicao = z
@@ -302,6 +332,8 @@ export const EsquemaTemplateEdicao = z
     nome: NomeTemplate.optional(),
     instrucoes: Instrucoes.optional(),
     revisao: EsquemaRevisaoDeTemplate.optional(),
+    revisorBotId: Id.nullable().optional(),
+    revisorTemplateId: Id.nullable().optional(),
   })
   .refine((edicao) => Object.values(edicao).some((valor) => valor !== undefined), { message: 'edição vazia' });
 export type TemplateEdicao = z.infer<typeof EsquemaTemplateEdicao>;
@@ -315,6 +347,10 @@ export const EsquemaTemplate = z.object({
    * cliente antigo. Um servidor anterior a este campo não o manda, e o template dele não pede revisão.
    */
   revisao: Rotulo.default('nenhuma'),
+  /** O bot que revisa as entregas deste template; `null` quando não revisa por bot. */
+  revisorBotId: Id.nullable().default(null),
+  /** O template que o bot revisor segue; `null` quando roda só com as próprias instruções. */
+  revisorTemplateId: Id.nullable().default(null),
   criadoEm: Instante,
   atualizadoEm: Instante,
 });
@@ -426,8 +462,8 @@ export type ListaAmbientes = z.infer<typeof EsquemaListaAmbientes>;
 
 /**
  * Em `revisao` fica a tarefa cujo turno terminou completo e cujo template pede revisão. O `desfecho`
- * diz por quem ela espera: com `completa`, pelo juiz; com `revisao_sem_decisao` ou
- * `revisao_sem_acordo`, pela pessoa.
+ * diz por quem ela espera: com `completa`, pelo juiz ou pelo bot revisor; com `revisao_sem_decisao`
+ * ou `revisao_sem_acordo`, pela pessoa.
  */
 export const EsquemaColunaDaTarefa = z.enum(['backlog', 'pronta', 'rodando', 'revisao', 'falhou', 'concluida']);
 export type ColunaDaTarefa = z.infer<typeof EsquemaColunaDaTarefa>;
@@ -462,10 +498,10 @@ export const EsquemaTarefaEdicao = z
 export type TarefaEdicao = z.infer<typeof EsquemaTarefaEdicao>;
 
 /**
- * O que a tarefa já gastou, somado em todas as tentativas dela e nos turnos do juiz que a revisaram.
- * A duração é o servidor que mede, em todo turno. O custo e os tokens são o que o motor informou no
- * fim de cada turno: `null` enquanto nenhum turno informou, e a soma só conta os turnos que
- * informaram. O custo é a conta que o motor faz, em dólares: com a chave de API ele acompanha a
+ * O que a tarefa já gastou, somado em todas as tentativas dela e nos turnos de revisão (juiz ou bot
+ * revisor). A duração é o servidor que mede, em todo turno. O custo e os tokens são o que o motor
+ * informou no fim de cada turno: `null` enquanto nenhum turno informou, e a soma só conta os turnos
+ * que informaram. O custo é a conta que o motor faz, em dólares: com a chave de API ele acompanha a
  * cobrança, e numa assinatura é uma estimativa do motor, não um valor cobrado. Os tokens de entrada
  * levam também os lidos e os gravados em cache.
  */
@@ -515,10 +551,25 @@ export const EsquemaListaTarefas = z.object({ tarefas: z.array(EsquemaTarefa) })
 export type ListaTarefas = z.infer<typeof EsquemaListaTarefas>;
 
 /**
+ * Resposta paginada de `GET /v1/ambientes/:id/tarefas/arquivadas`, da última arquivada para a mais
+ * antiga (`arquivadaEm DESC, id DESC`). O cursor da próxima página é `<arquivadaEm>-<id>` da última
+ * tarefa da lista.
+ */
+export const EsquemaListaTarefasArquivadas = z.object({
+  tarefas: z.array(EsquemaTarefa),
+  temMais: z.boolean(),
+});
+export type ListaTarefasArquivadas = z.infer<typeof EsquemaListaTarefasArquivadas>;
+
+/**
  * Corpo de `POST /v1/tarefas/:id/mover`: as colunas para onde a pessoa move. `concluida` só vale
  * para a tarefa que espera por ela em Revisão: é a pessoa aprovando a entrega.
  */
-export const EsquemaMovimentoDaTarefa = z.object({ para: z.enum(['backlog', 'pronta', 'concluida']) });
+export const EsquemaMovimentoDaTarefa = z.object({
+  para: z.enum(['backlog', 'pronta', 'concluida']),
+  /** Na aprovação, a tentativa que a pessoa leu. Sem o campo, só se pode aprovar a primeira. */
+  tentativa: z.number().int().positive().optional(),
+});
 export type MovimentoDaTarefa = z.infer<typeof EsquemaMovimentoDaTarefa>;
 
 export const EsquemaPassagemDaTarefa = z.object({
@@ -537,8 +588,9 @@ export const EsquemaPassagemDaTarefa = z.object({
   /** A resposta da tentativa, nas passagens que entram ou saem de `rodando`. */
   mensagemId: Id.nullable(),
   /**
-   * O que a revisão disse: o motivo do juiz, ou por que a decisão subiu à pessoa. O motivo do juiz é
-   * texto de um modelo. `null` nas outras passagens; um servidor anterior a este campo não o manda.
+   * O que a revisão disse: o motivo do juiz ou do bot revisor, ou por que a decisão subiu à pessoa.
+   * O motivo da revisão é texto de um modelo. `null` nas outras passagens; um servidor anterior a
+   * este campo não o manda.
    */
   nota: z.string().max(LIMITES.notaDaPassagem).nullable().default(null),
   criadaEm: Instante,
@@ -565,7 +617,7 @@ export const TIPOS_DE_PENDENCIA = {
   aprovacao: 'aprovacao',
   /** A esteira não despacha nada até alguém a retomar. */
   esteiraParada: 'esteira_parada',
-  /** Uma tarefa em Revisão que espera a pessoa: o juiz não decidiu, ou reprovou vezes demais. */
+  /** Uma tarefa em Revisão que espera a pessoa: a revisão não decidiu, ou reprovou vezes demais. */
   revisao: 'revisao',
   /** Uma tarefa em Falhou: só a pessoa a manda de novo, a devolve ao Backlog ou a arquiva. */
   falhou: 'falhou',
@@ -573,8 +625,8 @@ export const TIPOS_DE_PENDENCIA = {
 export type TipoDePendencia = (typeof TIPOS_DE_PENDENCIA)[keyof typeof TIPOS_DE_PENDENCIA];
 
 /**
- * Em Revisão, o desfecho da tarefa que ainda espera o juiz. Com qualquer outro, também um que o
- * cliente não conhece, a tarefa espera a pessoa.
+ * Em Revisão, o desfecho da tarefa que ainda espera a revisão (juiz ou bot revisor). Com qualquer
+ * outro, também um que o cliente não conhece, a tarefa espera a pessoa.
  */
 export const DESFECHO_QUE_ESPERA_O_JUIZ = 'completa';
 

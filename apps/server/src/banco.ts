@@ -237,6 +237,19 @@ const MIGRACOES: string[] = [
   ALTER TABLE tarefas ADD COLUMN rotina_id TEXT REFERENCES rotinas (id) ON DELETE SET NULL;
   CREATE INDEX tarefas_por_rotina ON tarefas (rotina_id) WHERE rotina_id IS NOT NULL;
   `,
+  // A revisão por bot: o template guarda qual bot revisa a entrega e, se houver, qual template o
+  // revisor segue. Os templates anteriores ficam sem eles. Sem `ON DELETE SET NULL`: o template usado
+  // como revisor por outro não se apaga enquanto estiver em uso (`templateEmUso`).
+  `
+  ALTER TABLE templates ADD COLUMN revisor_bot_id TEXT REFERENCES bots (id);
+  ALTER TABLE templates ADD COLUMN revisor_template_id TEXT REFERENCES templates (id);
+  `,
+  // Paginação das tarefas arquivadas: busca por ambiente da última arquivada para a mais antiga,
+  // usando comparação de tupla `(arquivada_em, id) < (?, ?)` direto no índice parcial.
+  `
+  CREATE INDEX tarefas_arquivadas_por_ambiente ON tarefas (ambiente_id, arquivada_em DESC, id DESC)
+    WHERE arquivada_em IS NOT NULL;
+  `,
 ];
 
 /** A versão do esquema que este servidor grava: o `user_version` depois de todas as migrações. */
@@ -280,6 +293,7 @@ const OBJETOS_DO_ESQUEMA: readonly { tipo: 'table' | 'index'; nome: string }[] =
   { tipo: 'index', nome: 'mensagens_por_tarefa' },
   { tipo: 'index', nome: 'execucoes_por_rotina' },
   { tipo: 'index', nome: 'tarefas_por_rotina' },
+  { tipo: 'index', nome: 'tarefas_arquivadas_por_ambiente' },
 ];
 
 /**

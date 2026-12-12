@@ -447,7 +447,10 @@ fn lista_de_bots_atrasada_nao_desfaz_o_bot_novo_nem_a_edicao_que_o_fluxo_trouxe(
     janela.update(&mut cx, |janela, cx| janela.selecionar(&credencial, novo.id.clone(), cx));
 
     // A lista velha chega agora: não tira o bot novo, não desfaz a edição, não muda a seleção.
-    janela.update(&mut cx, |janela, cx| janela.ao_carregar_bots(&credencial, revisao, antiga, cx));
+    janela.update(&mut cx, |janela, cx| {
+        let rodada = aberta(janela).expect("sessão").rodada_dos_bots;
+        janela.ao_carregar_bots(&credencial, rodada, revisao, antiga, cx);
+    });
     let como_esta = |janela: &Janela| {
         let sessao = aberta(janela).expect("sessão");
         let nomes: Vec<String> = sessao.bots.iter().map(|bot| bot.nome.clone()).collect();
@@ -889,6 +892,20 @@ fn o_pedido_que_ja_esperava_aparece_quando_a_busca_volta_sozinha_depois_de_cair_
     assert!(na_tela(&mut cx, "aprovar"));
     assert!(!na_tela(&mut cx, "pedidos-sem-conferir"));
     assert_eq!(buscas.load(Ordering::SeqCst), 3);
+
+    // A busca da abertura, sem pedidos, chega depois da lista nova na mesma revisão.
+    janela.update(&mut cx, |janela, cx| {
+        let sessao = aberta(janela).expect("sessão");
+        let (credencial, revisao) = (sessao.credencial.clone(), sessao.aprovacoes.revisao());
+        janela.ao_buscar_aprovacoes(&credencial, 1, revisao, Ok(ListaAprovacoes { aprovacoes: vec![] }), cx);
+        assert!(com_o_cartao_do_pedido(janela));
+        let sessao = aberta(janela).expect("sessão");
+        let revisao = sessao.bots.revisao();
+        let rodada = sessao.rodada_dos_bots;
+        assert!(rodada > 0 && !sessao.bots.is_empty());
+        janela.ao_carregar_bots(&credencial, rodada - 1, revisao, Ok(ListaBots { bots: vec![] }), cx);
+        assert!(!aberta(janela).expect("sessão").bots.is_empty());
+    });
 }
 
 #[gpui::test]
@@ -956,7 +973,7 @@ pub(super) fn por_tarefa_na_fila(
 ) -> Tarefa {
     let entrada = TarefaEntrada { bot_id: bot.id.clone(), template_id: None, titulo: titulo.into(), descricao, prioridade: None };
     let tarefa: Tarefa = enviar_direto(credencial, &format!("/v1/ambientes/{}/tarefas", ambiente.id), &entrada);
-    let movimento = MovimentoDaTarefa { para: MovimentoDaTarefaPara::Pronta };
+    let movimento = MovimentoDaTarefa { para: MovimentoDaTarefaPara::Pronta, tentativa: None };
     let movida: Tarefa = enviar_direto(credencial, &format!("/v1/tarefas/{}/mover", tarefa.id), &movimento);
     assert_eq!(movida.coluna, ColunaDaTarefa::Rodando, "bot e ambiente livres: a tarefa começa na hora");
     movida

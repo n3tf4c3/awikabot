@@ -3,13 +3,15 @@ export const ESPERAS_DA_RECARGA_MS: readonly number[] = [1000, 2000, 4000, 8000,
 
 export interface Recarga {
   /** Busca agora. Se falhar, tenta de novo sozinha, com espera crescente, até dar certo. */
-  pedir(): void;
+  pedir(): Promise<void>;
   /** Cancela a tentativa marcada e ignora o resultado do pedido em curso. `pedir` volta a valer depois. */
   parar(): void;
 }
 
 interface Opcoes {
   carregar: () => Promise<void>;
+  /** Para operações que alteram o servidor, aguarda o fim da anterior e só executa a mais recente. */
+  serializar?: boolean;
   esperasMs?: readonly number[];
   /** Relógio, para o teste dirigir. */
   agendar?: (tarefa: () => void, ms: number) => unknown;
@@ -30,6 +32,7 @@ export function criarRecarga(opcoes: Opcoes): Recarga {
   const cancelar = opcoes.cancelar ?? ((marcado: unknown) => clearTimeout(marcado as ReturnType<typeof setTimeout>));
   let rodada = 0;
   let marcada: unknown = null;
+  let emCurso: Promise<void> | null = null;
 
   function desmarcar(): void {
     if (marcada === null) return;
@@ -37,25 +40,29 @@ export function criarRecarga(opcoes: Opcoes): Recarga {
     marcada = null;
   }
 
-  function tentar(daRodada: number, falhasSeguidas: number): void {
-    opcoes.carregar().then(
-      () => {},
-      () => {
-        if (daRodada !== rodada) return;
-        const espera = esperas[Math.min(falhasSeguidas, esperas.length - 1)] ?? 0;
-        marcada = agendar(() => {
-          marcada = null;
-          if (daRodada === rodada) tentar(daRodada, falhasSeguidas + 1);
-        }, espera);
-      },
-    );
+  async function tentar(daRodada: number, falhasSeguidas: number): Promise<void> {
+    if (opcoes.serializar && emCurso) {
+      await emCurso;
+      if (daRodada !== rodada) return;
+    }
+    const carga = opcoes.carregar().catch(() => {
+      if (daRodada !== rodada) return;
+      const espera = esperas[Math.min(falhasSeguidas, esperas.length - 1)] ?? 0;
+      marcada = agendar(() => {
+        marcada = null;
+        if (daRodada === rodada) void tentar(daRodada, falhasSeguidas + 1);
+      }, espera);
+    });
+    emCurso = carga;
+    await carga;
+    if (emCurso === carga) emCurso = null;
   }
 
   return {
     pedir() {
       desmarcar();
       rodada += 1;
-      tentar(rodada, 0);
+      return tentar(rodada, 0);
     },
     parar() {
       desmarcar();

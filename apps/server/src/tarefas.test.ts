@@ -18,7 +18,7 @@ import { abrirBanco, emTransacao, type Banco } from './banco';
 import { criarBot } from './bots';
 import { MOTOR_CODEX } from './catalogo';
 import { inserirMensagem } from './conversa';
-import { NOTAS_SEM_DECISAO, REPROVACOES_ATE_A_PESSOA, type Veredito } from './revisao';
+import { NOTAS_SEM_DECISAO, NOTAS_SEM_DECISAO_BOT, REPROVACOES_ATE_A_PESSOA, type Veredito } from './revisao';
 import {
   aplicarRevisao,
   arquivarTarefa,
@@ -35,8 +35,10 @@ import {
   fimDaTentativa,
   haTarefaPronta,
   instrucoesDaTarefa,
+  lerCursorDeArquivadas,
   listarPassagens,
   listarTarefas,
+  listarTarefasArquivadas,
   marcarRodando,
   marcarRevisoesInterrompidas,
   marcarTarefasInterrompidas,
@@ -53,7 +55,7 @@ import {
   type ResultadoDeTarefa,
   type TarefaInterna,
 } from './tarefas';
-import { apagarTemplate, criarTemplate, editarTemplate } from './templates';
+import { apagarTemplate, criarTemplate, editarTemplate, type NovoTemplate } from './templates';
 
 let banco: Banco;
 let ambienteId: string;
@@ -93,6 +95,11 @@ function porNaColuna(id: string, coluna: ColunaDaTarefa, tentativas = 1): void {
 }
 
 const colunaDe = (id: string): ColunaDaTarefa | undefined => obterTarefa(banco, id)?.coluna;
+const novoTemplate = (dados: NovoTemplate) => {
+  const resultado = criarTemplate(banco, dados);
+  if (!resultado.ok) throw new Error(`template recusado: ${resultado.motivo}`);
+  return resultado.template;
+};
 
 describe('vocabulário das tarefas', () => {
   it('todo desfecho e toda causa do servidor cabem no formato do contrato', () => {
@@ -103,7 +110,7 @@ describe('vocabulário das tarefas', () => {
 
 describe('criar tarefa', () => {
   it('nasce no Backlog, sem tentativa nem desfecho, com a passagem da criação', () => {
-    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: 'Teste antes.', revisao: 'nenhuma' });
+    const template = novoTemplate({ nome: 'Testador', instrucoes: 'Teste antes.', revisao: 'nenhuma' });
     const tarefa = criar({ templateId: template.id, descricao: 'No fim da página.', prioridade: 3 }, 5000);
     expect(tarefa).toMatchObject({
       ambienteId,
@@ -301,11 +308,54 @@ describe('arquivar tarefa', () => {
     expect(arquivarTarefa(banco, sai.id, 8000)).toMatchObject({ ok: true, mudou: false, tarefa: { arquivadaEm: 7000, atualizadaEm: 7000 } });
     expect(recusada(arquivarTarefa(banco, 'tarefaquenaoha01'))).toBe('nao_encontrado');
   });
+
+  it('pagina só as arquivadas do ambiente, da última arquivada para a mais antiga, desempatando pelo id sem repetir nem pular', () => {
+    const outroAmbiente = criarAmbiente(banco, { nome: 'Outro' }).id;
+    const ativa = criar({ titulo: 'Ativa' }, 1000);
+    const outraArquivada = aceita(criarTarefa(banco, outroAmbiente, entrada({ titulo: 'Outro ambiente' }), 1000));
+    aceita(arquivarTarefa(banco, outraArquivada.id, 9999));
+
+    const t1 = criar({ titulo: 'A1' }, 1000);
+    const t2 = criar({ titulo: 'A2' }, 1001);
+    const t3 = criar({ titulo: 'A3' }, 1002);
+    const t4 = criar({ titulo: 'A4' }, 1003);
+    aceita(arquivarTarefa(banco, t1.id, 1000));
+    // Empate de instante em 2000: a ordem desempata por `id DESC`.
+    aceita(arquivarTarefa(banco, t2.id, 2000));
+    aceita(arquivarTarefa(banco, t3.id, 2000));
+    aceita(arquivarTarefa(banco, t4.id, 3000));
+
+    const empatadas = [t2.id, t3.id].sort().reverse();
+    const esperado = [t4.id, ...empatadas, t1.id];
+
+    const p1 = listarTarefasArquivadas(banco, ambienteId, null, 2);
+    expect(p1.temMais).toBe(true);
+    expect(p1.tarefas.map((t) => t.id)).toEqual(esperado.slice(0, 2));
+    expect(p1.tarefas.every((t) => t.id !== ativa.id && t.arquivadaEm !== null)).toBe(true);
+
+    const ultima1 = p1.tarefas.at(-1)!;
+    const p2 = listarTarefasArquivadas(banco, ambienteId, { arquivadaEm: ultima1.arquivadaEm!, id: ultima1.id }, 2);
+    expect(p2.temMais).toBe(false);
+    expect(p2.tarefas.map((t) => t.id)).toEqual(esperado.slice(2, 4));
+
+    const ultima2 = p2.tarefas.at(-1)!;
+    const p3 = listarTarefasArquivadas(banco, ambienteId, { arquivadaEm: ultima2.arquivadaEm!, id: ultima2.id }, 2);
+    expect(p3).toEqual({ tarefas: [], temMais: false });
+  });
+
+  it('lerCursorDeArquivadas aceita só <inteiro>-<id> seguro e recusa lixo', () => {
+    expect(lerCursorDeArquivadas(undefined)).toBeNull();
+    expect(lerCursorDeArquivadas('0-abcdefgh12345678')).toEqual({ arquivadaEm: 0, id: 'abcdefgh12345678' });
+    expect(lerCursorDeArquivadas('1700000000000-abcdefgh12345678')).toEqual({ arquivadaEm: 1700000000000, id: 'abcdefgh12345678' });
+    for (const ruim of ['', '01-abcdefgh12345678', '-1-abcdefgh12345678', '10-curto', '10-ABCDEFGH12345678', '99999999999999999999-abcdefgh12345678', '10']) {
+      expect(lerCursorDeArquivadas(ruim), ruim).toBe('invalido');
+    }
+  });
 });
 
 describe('editar tarefa', () => {
   it('muda só o que a edição traz, em qualquer coluna menos Rodando', () => {
-    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: '', revisao: 'nenhuma' });
+    const template = novoTemplate({ nome: 'Testador', instrucoes: '', revisao: 'nenhuma' });
     const tarefa = criar({ descricao: 'Antes', templateId: template.id }, 1000);
     expect(aceita(editarTarefa(banco, tarefa.id, { prioridade: 3 }, 2000))).toMatchObject({
       titulo: 'Trocar o rodapé',
@@ -425,7 +475,7 @@ describe('o que o banco recusa sozinho', () => {
 
 describe('template em uso', () => {
   it('a tarefa viva segura o template; a concluída e a arquivada, não, e ficam sem ele quando é apagado', () => {
-    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: '', revisao: 'nenhuma' });
+    const template = novoTemplate({ nome: 'Testador', instrucoes: '', revisao: 'nenhuma' });
     expect(templateEmUso(banco, template.id)).toBe(false);
     const viva = criar({ templateId: template.id });
     const concluida = criar({ templateId: template.id });
@@ -447,8 +497,23 @@ describe('template em uso', () => {
     for (const id of [viva.id, concluida.id, arquivada.id]) expect(obterTarefa(banco, id)).toMatchObject({ id, templateId: null });
   });
 
+  it('o template escolhido como template do revisor por outro template também fica em uso', () => {
+    const papelRevisor = novoTemplate({ nome: 'Papel revisor', instrucoes: 'Confira tudo.', revisao: 'nenhuma' });
+    expect(templateEmUso(banco, papelRevisor.id)).toBe(false);
+    const executa = novoTemplate({
+      nome: 'Com bot revisor',
+      instrucoes: '',
+      revisao: 'bot',
+      revisorBotId: botId,
+      revisorTemplateId: papelRevisor.id,
+    });
+    expect(templateEmUso(banco, papelRevisor.id)).toBe(true);
+    expect(editarTemplate(banco, executa.id, { revisorTemplateId: null }).ok).toBe(true);
+    expect(templateEmUso(banco, papelRevisor.id)).toBe(false);
+  });
+
   it('sem a conferência, o banco apagaria o template de uma tarefa viva: quem o segura é a regra, não a chave estrangeira', () => {
-    const template = criarTemplate(banco, { nome: 'Testador', instrucoes: '', revisao: 'nenhuma' });
+    const template = novoTemplate({ nome: 'Testador', instrucoes: '', revisao: 'nenhuma' });
     const viva = criar({ templateId: template.id });
     expect(templateEmUso(banco, template.id)).toBe(true);
     expect(apagarTemplate(banco, template.id)).toBe(true);
@@ -779,11 +844,13 @@ describe('a revisão de uma tarefa', () => {
     return [passagem.de, passagem.para, passagem.causa, passagem.nota];
   };
 
-  it('só o template que pede o juiz leva a entrega à revisão, e vale o que ele diz no fim do turno', () => {
-    const comJuiz = criarTemplate(banco, { nome: 'Com revisão', instrucoes: '', revisao: 'juiz' });
-    const semRevisao = criarTemplate(banco, { nome: 'Sem revisão', instrucoes: '', revisao: 'nenhuma' });
+  it('só o template que pede revisão (juiz ou bot) leva a entrega à revisão, e vale o que ele diz no fim do turno', () => {
+    const comJuiz = novoTemplate({ nome: 'Com revisão', instrucoes: '', revisao: 'juiz' });
+    const comBot = novoTemplate({ nome: 'Com bot revisor', instrucoes: '', revisao: 'bot', revisorBotId: botId });
+    const semRevisao = novoTemplate({ nome: 'Sem revisão', instrucoes: '', revisao: 'nenhuma' });
     const tarefa = criar({ templateId: comJuiz.id });
     expect(tarefaPedeRevisao(banco, tarefa.id)).toBe(true);
+    expect(tarefaPedeRevisao(banco, criar({ templateId: comBot.id }).id)).toBe(true);
     expect(tarefaPedeRevisao(banco, criar({ templateId: semRevisao.id }).id)).toBe(false);
     expect(tarefaPedeRevisao(banco, criar().id)).toBe(false);
     expect(tarefaPedeRevisao(banco, 'tarefaquenaoha01')).toBe(false);
@@ -791,6 +858,23 @@ describe('a revisão de uma tarefa', () => {
     expect(tarefaPedeRevisao(banco, criar({ templateId: 'tplrevisor000001' }).id)).toBe(false);
     editarTemplate(banco, comJuiz.id, { revisao: 'nenhuma' });
     expect(tarefaPedeRevisao(banco, tarefa.id)).toBe(false);
+    editarTemplate(banco, comBot.id, { revisao: 'nenhuma' });
+    expect(tarefaPedeRevisao(banco, criar({ templateId: comBot.id }).id)).toBe(false);
+  });
+
+  it('na partida, revisão por bot interrompida leva a nota própria do bot revisor', () => {
+    const comBot = novoTemplate({ nome: 'Por bot', instrucoes: '', revisao: 'bot', revisorBotId: botId });
+    const tarefa = aceita(moverTarefa(banco, criar({ templateId: comBot.id }).id, 'pronta', 1000));
+    const mensagemId = inserirMensagem(banco, { botId, papel: 'bot', texto: '', estado: 'em_andamento', tarefaId: tarefa.id }).id;
+    marcarRodando(banco, tarefa.id, mensagemId, 2000);
+    fecharTentativa(
+      banco,
+      { tarefaId: tarefa.id, fim: fimDaTentativa('completa', { servidorSaindo: false, aprovacaoVencida: false, pedeRevisao: true }), sessao: null, mensagemId },
+      3000,
+    );
+    expect(marcarRevisoesInterrompidas(banco, 4000)).toBe(1);
+    expect(obterTarefa(banco, tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao' });
+    expect(ultima(tarefa.id)).toEqual(['revisao', 'revisao', 'partida', NOTAS_SEM_DECISAO_BOT.partida]);
   });
 
   it('o turno completo de uma tarefa com revisão vai para Revisão, à espera do juiz, e nenhum outro fim muda', () => {

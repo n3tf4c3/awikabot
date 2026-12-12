@@ -25,6 +25,7 @@ pub mod limites {
     pub const DESCRICAO_TAREFA: usize = 16000;
     pub const PRIORIDADE_MAXIMA: usize = 3;
     pub const TAREFAS_ATIVAS_POR_AMBIENTE: usize = 200;
+    pub const ARQUIVADAS_POR_PAGINA: usize = 50;
     pub const INSTRUCOES: usize = 8000;
     pub const MODELO: usize = 80;
     pub const TEXTO: usize = 20000;
@@ -209,6 +210,10 @@ pub struct Template {
     pub instrucoes: String,
     #[serde(default = "padrao_template_revisao")]
     pub revisao: String,
+    #[serde(default)]
+    pub revisor_bot_id: Option<String>,
+    #[serde(default)]
+    pub revisor_template_id: Option<String>,
     pub criado_em: u64,
     pub atualizado_em: u64,
 }
@@ -369,6 +374,13 @@ pub struct Tarefa {
 #[serde(rename_all = "camelCase")]
 pub struct ListaTarefas {
     pub tarefas: Vec<Tarefa>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaTarefasArquivadas {
+    pub tarefas: Vec<Tarefa>,
+    pub tem_mais: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -612,6 +624,8 @@ pub enum RevisaoDeTemplate {
     Nenhuma,
     #[serde(rename = "juiz")]
     Juiz,
+    #[serde(rename = "bot")]
+    Bot,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -622,6 +636,10 @@ pub struct TemplateEntrada {
     pub instrucoes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revisao: Option<RevisaoDeTemplate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revisor_bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revisor_template_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -633,6 +651,10 @@ pub struct TemplateEdicao {
     pub instrucoes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revisao: Option<RevisaoDeTemplate>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::opcional_nulo")]
+    pub revisor_bot_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::opcional_nulo")]
+    pub revisor_template_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -689,6 +711,8 @@ pub enum MovimentoDaTarefaPara {
 #[serde(rename_all = "camelCase")]
 pub struct MovimentoDaTarefa {
     pub para: MovimentoDaTarefaPara,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tentativa: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

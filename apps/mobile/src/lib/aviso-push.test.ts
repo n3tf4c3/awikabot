@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { criarRecarga } from './recarga';
 import { botDoAviso, desligarAvisoNoAparelho, destinoDoAviso, prepararAviso, type Permissao, type RecursosDoAviso } from './aviso-push';
 
 const ENDERECO = 'ExponentPushToken[aaaaaaaaaaaaaaaaaaaaaa]';
@@ -36,6 +37,24 @@ function recursos(extra: Partial<RecursosDoAviso> & { inicial?: Permissao; respo
 }
 
 describe('prepararAviso', () => {
+  it('reconfere a permissão após o registro em curso e termina sem endereço quando ela foi negada', async () => {
+    let permissao: Permissao = 'granted';
+    const endereco = Promise.withResolvers<string>();
+    const { montados, ordem } = recursos({ permissao: async () => permissao, obterEndereco: vi.fn(() => endereco.promise) });
+    const recarga = criarRecarga({ serializar: true, carregar: async () => { await prepararAviso(montados); } });
+    recarga.pedir();
+    await vi.waitFor(() => expect(montados.obterEndereco).toHaveBeenCalledOnce());
+    permissao = 'denied';
+    const ultima = recarga.pedir();
+    await Promise.resolve();
+    await Promise.resolve();
+    endereco.resolve(ENDERECO);
+    await ultima;
+    await vi.waitFor(() => expect(montados.registrar).toHaveBeenCalledOnce());
+    expect(ordem.filter((item) => item === 'registrar' || item === 'esquecer')).toEqual(['registrar', 'esquecer']);
+    recarga.parar();
+  });
+
   it('com permissão, pega o endereço com o projeto do app e o entrega ao servidor', async () => {
     const { montados, ordem } = recursos();
     await expect(prepararAviso(montados)).resolves.toBe('registrado');

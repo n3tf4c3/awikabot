@@ -16,6 +16,7 @@ import {
   EsquemaListaAmbientes,
   EsquemaListaPassagens,
   EsquemaListaTarefas,
+  EsquemaListaTarefasArquivadas,
   EsquemaListaTemplates,
   EsquemaMensagem,
   EsquemaMovimentoDaTarefa,
@@ -34,6 +35,7 @@ import {
   EsquemaTemplateEntrada,
   LIMITES,
   REVISOES_DE_TEMPLATE,
+  revisaoCompleta,
   MOTOR_PADRAO,
   PRIORIDADE_PADRAO,
   VERSAO_PROTOCOLO,
@@ -299,25 +301,89 @@ describe('aprovações', () => {
 });
 
 describe('templates', () => {
-  const template = { id: 'abcdefgh12345678', nome: 'Revisor', instrucoes: 'Leia o que mudou.', revisao: 'nenhuma', criadoEm: 1, atualizadoEm: 2 };
+  const idBot = 'bot0000000000001';
+  const idTpl = 'tpl0000000000002';
+  const template = {
+    id: 'abcdefgh12345678',
+    nome: 'Revisor',
+    instrucoes: 'Leia o que mudou.',
+    revisao: 'nenhuma',
+    revisorBotId: null,
+    revisorTemplateId: null,
+    criadoEm: 1,
+    atualizadoEm: 2,
+  };
 
-  it('apara o nome e preenche as instruções e a revisão que não vêm', () => {
-    expect(EsquemaTemplateEntrada.parse({ nome: ' Revisor ' })).toEqual({ nome: 'Revisor', instrucoes: '', revisao: 'nenhuma' });
+  it('apara o nome e preenche as instruções, a revisão e o revisor que não vêm', () => {
+    expect(EsquemaTemplateEntrada.parse({ nome: ' Revisor ' })).toEqual({
+      nome: 'Revisor',
+      instrucoes: '',
+      revisao: 'nenhuma',
+      revisorBotId: null,
+      revisorTemplateId: null,
+    });
   });
 
   it('a revisão do template é uma das que o servidor sabe fazer', () => {
-    expect(REVISOES_DE_TEMPLATE).toEqual(['nenhuma', 'juiz']);
-    expect(EsquemaTemplateEntrada.parse({ nome: 'Revisor', revisao: 'juiz' }).revisao).toBe('juiz');
+    expect(REVISOES_DE_TEMPLATE).toEqual(['nenhuma', 'juiz', 'bot']);
+    expect(EsquemaTemplateEntrada.parse({ nome: 'Revisor', revisao: 'juiz' })).toMatchObject({
+      revisao: 'juiz',
+      revisorBotId: null,
+      revisorTemplateId: null,
+    });
+    expect(EsquemaTemplateEntrada.parse({ nome: 'Programador', revisao: 'bot', revisorBotId: idBot })).toEqual({
+      nome: 'Programador',
+      instrucoes: '',
+      revisao: 'bot',
+      revisorBotId: idBot,
+      revisorTemplateId: null,
+    });
+    expect(
+      EsquemaTemplateEntrada.parse({ nome: 'Programador', revisao: 'bot', revisorBotId: idBot, revisorTemplateId: idTpl }),
+    ).toEqual({
+      nome: 'Programador',
+      instrucoes: '',
+      revisao: 'bot',
+      revisorBotId: idBot,
+      revisorTemplateId: idTpl,
+    });
     expect(EsquemaTemplateEdicao.parse({ revisao: 'juiz' })).toEqual({ revisao: 'juiz' });
-    for (const revisao of ['pessoa', 'bot', 'Juiz', '', null, 1]) {
+    expect(EsquemaTemplateEdicao.parse({ revisao: 'bot', revisorBotId: idBot, revisorTemplateId: null })).toEqual({
+      revisao: 'bot',
+      revisorBotId: idBot,
+      revisorTemplateId: null,
+    });
+    for (const revisao of ['pessoa', 'Bot', 'Juiz', '', null, 1]) {
       expect(EsquemaTemplateEntrada.safeParse({ nome: 'Revisor', revisao }).success, String(revisao)).toBe(false);
       expect(EsquemaTemplateEdicao.safeParse({ revisao }).success, String(revisao)).toBe(false);
     }
     // Na resposta a revisão é texto: o app antigo que a lê não quebra com uma revisão que ele não conhece.
     expect(EsquemaTemplate.parse({ ...template, revisao: 'revisao_de_amanha' }).revisao).toBe('revisao_de_amanha');
+    expect(EsquemaTemplate.parse({ ...template, revisao: 'bot', revisorBotId: idBot, revisorTemplateId: idTpl })).toEqual({
+      ...template,
+      revisao: 'bot',
+      revisorBotId: idBot,
+      revisorTemplateId: idTpl,
+    });
     expect(EsquemaTemplate.safeParse({ ...template, revisao: 'Com Maiúscula' }).success).toBe(false);
-    // E o servidor antigo, que não a manda, é lido como sem revisão.
+    expect(EsquemaTemplate.safeParse({ ...template, revisorBotId: 'curto' }).success).toBe(false);
+    expect(EsquemaTemplate.safeParse({ ...template, revisorTemplateId: 'curto' }).success).toBe(false);
+    // E o servidor antigo, que não manda revisão nem revisor, é lido como sem revisão.
     expect(EsquemaTemplate.parse({ id: template.id, nome: template.nome, instrucoes: template.instrucoes, criadoEm: 1, atualizadoEm: 2 })).toEqual(template);
+    expect(
+      EsquemaTemplate.parse({ id: template.id, nome: template.nome, instrucoes: template.instrucoes, revisao: 'juiz', criadoEm: 1, atualizadoEm: 2 }),
+    ).toEqual({ ...template, revisao: 'juiz' });
+  });
+
+  it('a revisão fecha quando bot traz o revisor e as outras não trazem', () => {
+    expect(revisaoCompleta({ revisao: 'nenhuma', revisorBotId: null, revisorTemplateId: null })).toBe(true);
+    expect(revisaoCompleta({ revisao: 'juiz', revisorBotId: null, revisorTemplateId: null })).toBe(true);
+    expect(revisaoCompleta({ revisao: 'bot', revisorBotId: idBot, revisorTemplateId: null })).toBe(true);
+    expect(revisaoCompleta({ revisao: 'bot', revisorBotId: idBot, revisorTemplateId: idTpl })).toBe(true);
+    expect(revisaoCompleta({ revisao: 'bot', revisorBotId: null, revisorTemplateId: null })).toBe(false);
+    expect(revisaoCompleta({ revisao: 'bot', revisorBotId: null, revisorTemplateId: idTpl })).toBe(false);
+    expect(revisaoCompleta({ revisao: 'nenhuma', revisorBotId: idBot, revisorTemplateId: null })).toBe(false);
+    expect(revisaoCompleta({ revisao: 'juiz', revisorBotId: null, revisorTemplateId: idTpl })).toBe(false);
   });
 
   it('recusa nome vazio ou acima do limite e instruções acima do limite', () => {
@@ -331,6 +397,8 @@ describe('templates', () => {
     expect(EsquemaTemplateEdicao.safeParse({}).success).toBe(false);
     expect(EsquemaTemplateEdicao.parse({ instrucoes: '' })).toEqual({ instrucoes: '' });
     expect(EsquemaTemplateEdicao.parse({ nome: ' Programador ' })).toEqual({ nome: 'Programador' });
+    expect(EsquemaTemplateEdicao.parse({ revisorBotId: null })).toEqual({ revisorBotId: null });
+    expect(EsquemaTemplateEdicao.parse({ revisorTemplateId: null })).toEqual({ revisorTemplateId: null });
   });
 
   it('aceita o template e os eventos que o carregam', () => {
@@ -444,6 +512,10 @@ describe('tarefas', () => {
     expect(EsquemaMovimentoDaTarefa.parse({ para: 'backlog' })).toEqual({ para: 'backlog' });
     expect(EsquemaMovimentoDaTarefa.parse({ para: 'pronta' })).toEqual({ para: 'pronta' });
     expect(EsquemaMovimentoDaTarefa.parse({ para: 'concluida' })).toEqual({ para: 'concluida' });
+    expect(EsquemaMovimentoDaTarefa.parse({ para: 'concluida', tentativa: 2 })).toEqual({ para: 'concluida', tentativa: 2 });
+    for (const tentativa of [0, -1, 1.5, null, '1']) {
+      expect(EsquemaMovimentoDaTarefa.safeParse({ para: 'concluida', tentativa }).success).toBe(false);
+    }
     for (const para of ['rodando', 'revisao', 'falhou', 'arquivada', '', null]) {
       expect(EsquemaMovimentoDaTarefa.safeParse({ para }).success, String(para)).toBe(false);
     }
@@ -460,6 +532,11 @@ describe('tarefas', () => {
       expect(EsquemaTarefa.safeParse({ ...tarefa, desfecho }).success, desfecho).toBe(false);
     }
     expect(EsquemaListaTarefas.parse({ tarefas: [tarefa] }).tarefas).toHaveLength(1);
+    expect(EsquemaListaTarefasArquivadas.parse({ tarefas: [{ ...tarefa, arquivadaEm: 10 }], temMais: true })).toEqual({
+      tarefas: [{ ...tarefa, arquivadaEm: 10 }],
+      temMais: true,
+    });
+    expect(EsquemaListaTarefasArquivadas.safeParse({ tarefas: [] }).success).toBe(false);
     // A sessão do motor é do servidor: a tarefa do contrato não tem onde levá-la.
     expect(Object.keys(EsquemaTarefa.shape)).not.toContain('sessaoMotor');
   });

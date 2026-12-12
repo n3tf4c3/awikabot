@@ -133,8 +133,13 @@ describe('banco de antes da esteira', () => {
       expect((banco.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(VERSAO_DO_ESQUEMA);
       // Cada linha de antes continua igual, e as mensagens e os pedidos ganham a tarefa, vazia: são da conversa do bot.
       const daConversa = (linha: Record<string, unknown>): Record<string, unknown> => ({ ...linha, tarefa_id: null });
-      // Os templates ganham depois a escolha da revisão, que para os de antes é nenhuma.
-      const semRevisao = (linha: Record<string, unknown>): Record<string, unknown> => ({ ...linha, revisao: 'nenhuma' });
+      // Os templates ganham depois a escolha da revisão e os campos do bot revisor.
+      const semRevisao = (linha: Record<string, unknown>): Record<string, unknown> => ({
+        ...linha,
+        revisao: 'nenhuma',
+        revisor_bot_id: null,
+        revisor_template_id: null,
+      });
       expect(linhas(banco)).toEqual([bots, mensagens!.map(daConversa), aprovacoes!.map(daConversa), templates!.map(semRevisao)]);
       expect(listarMensagens(banco, 'botdaversao00007', null, 10).mensagens.map((m) => [m.id, m.tarefaId])).toEqual([
         ['mensagem00000001', null],
@@ -324,7 +329,15 @@ describe('banco da versão atual a que falta um objeto do esquema', () => {
     [
       'a tabela das tarefas',
       'DROP TABLE tarefas',
-      ['tarefas', 'tarefas_por_ambiente', 'tarefas_da_fila', 'tarefa_rodando_por_ambiente', 'tarefa_rodando_por_bot', 'tarefas_por_rotina'],
+      [
+        'tarefas',
+        'tarefas_por_ambiente',
+        'tarefas_da_fila',
+        'tarefa_rodando_por_ambiente',
+        'tarefa_rodando_por_bot',
+        'tarefas_por_rotina',
+        'tarefas_arquivadas_por_ambiente',
+      ],
     ],
     ['a tabela das passagens', 'DROP TABLE tarefa_passagens', ['tarefa_passagens']],
     ['o índice das tarefas do ambiente', 'DROP INDEX tarefas_por_ambiente', ['tarefas_por_ambiente']],
@@ -337,6 +350,7 @@ describe('banco da versão atual a que falta um objeto do esquema', () => {
     ['a tabela das execuções', 'DROP TABLE rotina_execucoes', ['rotina_execucoes', 'execucoes_por_rotina']],
     ['o índice do histórico de uma rotina', 'DROP INDEX execucoes_por_rotina', ['execucoes_por_rotina']],
     ['o índice das tarefas de uma rotina', 'DROP INDEX tarefas_por_rotina', ['tarefas_por_rotina']],
+    ['o índice das tarefas arquivadas', 'DROP INDEX tarefas_arquivadas_por_ambiente', ['tarefas_arquivadas_por_ambiente']],
   ])('sem %s, é recusado na abertura e diz o que falta', (_tipo, remover, nomes) => {
     const arquivo = path.join(pasta, `sem-${nomes[0]}.db`);
     const banco = abrirBanco(arquivo);
@@ -403,7 +417,11 @@ describe('banco de antes da revisão', () => {
      * rotinas, e fica fora da conta, aqui e nos casos abaixo.
      */
     const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
-      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('templates', 'tarefas', 'tarefa_passagens') AND name <> 'tarefas_por_rotina' ORDER BY name").all();
+      banco
+        .prepare(
+          "SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('templates', 'tarefas', 'tarefa_passagens') AND name NOT IN ('tarefas_por_rotina', 'tarefas_arquivadas_por_ambiente') ORDER BY name",
+        )
+        .all();
     expect(colunas(antigo, 'templates')).not.toContain('revisao');
     expect(colunas(antigo, 'tarefas')).not.toContain('reprovacoes');
     expect(colunas(antigo, 'tarefas')).not.toContain('nota_da_revisao');
@@ -445,7 +463,8 @@ describe('banco de antes da revisão', () => {
       // Cada linha de antes continua igual, com as colunas novas no valor de quem nunca passou por revisão.
       expect(linhas(banco)).toEqual([
         bots,
-        templates!.map((linha) => ({ ...linha, revisao: 'nenhuma' })),
+        // As colunas do bot revisor vieram depois, na migração 14.
+        templates!.map((linha) => ({ ...linha, revisao: 'nenhuma', revisor_bot_id: null, revisor_template_id: null })),
         ambientes,
         // As colunas do gasto e a da rotina vieram depois, com as migrações seguintes.
         tarefas!.map((linha) => ({
@@ -463,7 +482,7 @@ describe('banco de antes da revisão', () => {
       ]);
       // As tabelas não foram recriadas: cada uma, e cada índice dela, continua na mesma página do arquivo.
       expect(raizes(banco)).toEqual(raizesAntes);
-      expect(colunas(banco, 'templates').at(-1)).toBe('revisao');
+      expect(colunas(banco, 'templates')).toContain('revisao');
       const daRevisao = colunas(banco, 'tarefas').indexOf('reprovacoes');
       expect(colunas(banco, 'tarefas').slice(daRevisao, daRevisao + 2)).toEqual(['reprovacoes', 'nota_da_revisao']);
       expect(colunas(banco, 'tarefa_passagens').at(-1)).toBe('nota');
@@ -487,7 +506,10 @@ describe('banco de antes da revisão', () => {
 
       // Nenhuma tarefa de antes passa a pedir revisão sozinha; o template de antes aceita a escolha nova.
       for (const { id } of tarefas as { id: string }[]) expect(tarefaPedeRevisao(banco, id), id).toBe(false);
-      expect(editarTemplate(banco, 'tpldapessoa00001', { revisao: 'juiz' })).toMatchObject({ nome: 'Testador', instrucoes: 'Teste antes.', revisao: 'juiz' });
+      expect(editarTemplate(banco, 'tpldapessoa00001', { revisao: 'juiz' })).toEqual({
+        ok: true,
+        template: expect.objectContaining({ nome: 'Testador', instrucoes: 'Teste antes.', revisao: 'juiz' }),
+      });
       expect(tarefaPedeRevisao(banco, 'tarefa0000000001')).toBe(true);
       // As travas das tabelas continuam valendo neste arquivo.
       expect(() => banco.prepare("UPDATE tarefas SET coluna = 'arquivada' WHERE id = 'tarefa0000000001'").run()).toThrow(/CHECK constraint failed/);
@@ -523,7 +545,11 @@ describe('banco de antes do gasto', () => {
     const colunas = (banco: ReturnType<typeof abrirBanco>): string[] =>
       (banco.prepare('PRAGMA table_info(tarefas)').all() as { name: string }[]).map((coluna) => coluna.name);
     const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
-      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('tarefas', 'tarefa_passagens') AND name <> 'tarefas_por_rotina' ORDER BY name").all();
+      banco
+        .prepare(
+          "SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('tarefas', 'tarefa_passagens') AND name NOT IN ('tarefas_por_rotina', 'tarefas_arquivadas_por_ambiente') ORDER BY name",
+        )
+        .all();
     const NOVAS = ['duracao_ms', 'custo_usd', 'tokens_entrada', 'tokens_saida'];
     for (const coluna of NOVAS) expect(colunas(antigo)).not.toContain(coluna);
 
@@ -564,7 +590,8 @@ describe('banco de antes do gasto', () => {
       // duração zero, e custo e tokens sem número, mesmo a que já rodou.
       expect(linhas(banco)).toEqual([
         bots,
-        templates,
+        // As colunas do bot revisor vieram depois, na migração 14.
+        templates!.map((linha) => ({ ...linha, revisor_bot_id: null, revisor_template_id: null })),
         ambientes,
         // A coluna da rotina veio depois, com a migração seguinte.
         tarefas!.map((linha) => ({ ...linha, duracao_ms: 0, custo_usd: null, tokens_entrada: null, tokens_saida: null, rotina_id: null })),
@@ -631,7 +658,11 @@ describe('banco de antes das rotinas', () => {
     const VERSAO_SEM_AS_ROTINAS = 12;
     const antigo = abrirBanco(arquivo, VERSAO_SEM_AS_ROTINAS);
     const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
-      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('tarefas', 'tarefa_passagens') AND name <> 'tarefas_por_rotina' ORDER BY name").all();
+      banco
+        .prepare(
+          "SELECT name, rootpage FROM sqlite_schema WHERE tbl_name IN ('tarefas', 'tarefa_passagens') AND name NOT IN ('tarefas_por_rotina', 'tarefas_arquivadas_por_ambiente') ORDER BY name",
+        )
+        .all();
     antigo.exec(`
       INSERT INTO bots (id, nome, instrucoes, modelo, sessao_motor, motor, esforco, acesso, criado_em, atualizado_em)
         VALUES ('botdaversao00012', 'Scout', '', NULL, NULL, 'claude-code', NULL, NULL, 1, 2);
@@ -665,6 +696,117 @@ describe('banco de antes das rotinas', () => {
       expect(() => inserir(1, null)).toThrow(/CHECK constraint failed/);
       expect(() => inserir(0, null, 24)).toThrow(/CHECK constraint failed/);
       expect(() => inserir(1, 1000)).not.toThrow();
+    } finally {
+      banco.close();
+    }
+  });
+});
+
+describe('banco de antes do bot revisor', () => {
+  it('ganha as colunas do bot revisor em templates sem recriar a tabela, preserva os templates de antes e aplica as chaves estrangeiras', () => {
+    const arquivo = path.join(pasta, 'sem-bot-revisor.db');
+    const VERSAO_SEM_BOT_REVISOR = 13;
+    const antigo = abrirBanco(arquivo, VERSAO_SEM_BOT_REVISOR);
+    const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
+      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name = 'templates' ORDER BY name").all();
+    antigo.exec(`
+      INSERT INTO bots (id, nome, instrucoes, modelo, sessao_motor, motor, esforco, acesso, criado_em, atualizado_em)
+        VALUES ('botdaversao00013', 'Revisor', '', NULL, NULL, 'claude-code', NULL, NULL, 1, 2);
+      INSERT INTO templates (id, nome, instrucoes, revisao, criado_em, atualizado_em)
+        VALUES ('tpldaversao00013', 'Revisado', 'Confira.', 'juiz', 3, 4);
+    `);
+    const templatesAntes = antigo.prepare('SELECT * FROM templates ORDER BY id').all();
+    const raizesAntes = raizes(antigo);
+    antigo.close();
+
+    const banco = abrirBanco(arquivo);
+    try {
+      expect((banco.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(VERSAO_DO_ESQUEMA);
+      expect(banco.prepare('SELECT * FROM templates ORDER BY id').all()).toEqual(
+        templatesAntes.map((linha) => ({ ...linha, revisor_bot_id: null, revisor_template_id: null })),
+      );
+      expect(raizes(banco)).toEqual(raizesAntes);
+      for (const template of listarTemplates(banco)) expect(EsquemaTemplate.parse(template)).toEqual(template);
+
+      expect(
+        editarTemplate(banco, 'tpldaversao00013', {
+          revisao: 'bot',
+          revisorBotId: 'botdaversao00013',
+          revisorTemplateId: 'tplrevisor000001',
+        }),
+      ).toEqual({
+        ok: true,
+        template: expect.objectContaining({
+          revisao: 'bot',
+          revisorBotId: 'botdaversao00013',
+          revisorTemplateId: 'tplrevisor000001',
+        }),
+      });
+      // As chaves estrangeiras das colunas novas recusam bot ou template que não existe.
+      expect(() =>
+        banco.prepare("UPDATE templates SET revisor_bot_id = 'botquenaoha00001' WHERE id = 'tpldaversao00013'").run(),
+      ).toThrow(/FOREIGN KEY constraint failed/);
+      expect(() =>
+        banco.prepare("UPDATE templates SET revisor_template_id = 'tplquenaoha00001' WHERE id = 'tpldaversao00013'").run(),
+      ).toThrow(/FOREIGN KEY constraint failed/);
+    } finally {
+      banco.close();
+    }
+  });
+});
+
+describe('banco de antes da paginação de arquivadas', () => {
+  it('cria o índice parcial de arquivadas sem recriar tarefas e o plano de consulta o usa sem ordenação temporária', () => {
+    const arquivo = path.join(pasta, 'sem-indice-arquivadas.db');
+    const VERSAO_SEM_INDICE_ARQUIVADAS = 14;
+    const antigo = abrirBanco(arquivo, VERSAO_SEM_INDICE_ARQUIVADAS);
+    const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
+      banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name = 'tarefas' AND name <> 'tarefas_arquivadas_por_ambiente' ORDER BY name").all();
+    antigo.exec(`
+      INSERT INTO bots (id, nome, instrucoes, modelo, sessao_motor, motor, esforco, acesso, criado_em, atualizado_em)
+        VALUES ('botdaversao00014', 'Scout', '', NULL, NULL, 'claude-code', NULL, NULL, 1, 2);
+      INSERT INTO ambientes (id, nome, criado_em, atualizado_em) VALUES ('ambiente00000014', 'Site', 5, 5);
+      INSERT INTO tarefas (id, ambiente_id, bot_id, template_id, titulo, descricao, prioridade, coluna, arquivada_em, criada_em, atualizada_em) VALUES
+        ('tarefa0000000041', 'ambiente00000014', 'botdaversao00014', NULL, 'Ativa', '', 1, 'backlog', NULL, 10, 10),
+        ('tarefa0000000042', 'ambiente00000014', 'botdaversao00014', NULL, 'Arquivada 1', '', 1, 'concluida', 100, 10, 100),
+        ('tarefa0000000043', 'ambiente00000014', 'botdaversao00014', NULL, 'Arquivada 2', '', 1, 'falhou', 200, 11, 200);
+    `);
+    const raizesAntes = raizes(antigo);
+    antigo.close();
+
+    const banco = abrirBanco(arquivo);
+    try {
+      expect((banco.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(VERSAO_DO_ESQUEMA);
+      expect(raizes(banco)).toEqual(raizesAntes);
+      const planoInicial = (
+        banco
+          .prepare(
+            `EXPLAIN QUERY PLAN
+             SELECT id FROM tarefas
+             WHERE ambiente_id = ? AND arquivada_em IS NOT NULL
+             ORDER BY arquivada_em DESC, id DESC LIMIT 51`,
+          )
+          .all('ambiente00000014') as { detail: string }[]
+      )
+        .map((linha) => linha.detail)
+        .join(' | ');
+      expect(planoInicial).toContain('tarefas_arquivadas_por_ambiente');
+      expect(planoInicial).not.toContain('TEMP B-TREE');
+
+      const planoComCursor = (
+        banco
+          .prepare(
+            `EXPLAIN QUERY PLAN
+             SELECT id FROM tarefas
+             WHERE ambiente_id = ? AND arquivada_em IS NOT NULL AND (arquivada_em, id) < (?, ?)
+             ORDER BY arquivada_em DESC, id DESC LIMIT 51`,
+          )
+          .all('ambiente00000014', 200, 'tarefa0000000043') as { detail: string }[]
+      )
+        .map((linha) => linha.detail)
+        .join(' | ');
+      expect(planoComCursor).toContain('tarefas_arquivadas_por_ambiente');
+      expect(planoComCursor).not.toContain('TEMP B-TREE');
     } finally {
       banco.close();
     }

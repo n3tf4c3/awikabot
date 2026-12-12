@@ -218,6 +218,7 @@ struct FocoDoCartao {
 struct SessaoAberta {
     credencial: Credencial,
     bots: ListaDeBots,
+    rodada_dos_bots: u64,
     selecionado: Option<String>,
     conversa: Conversa,
     /// O pedido da página anterior da conversa aberta já saiu e ainda não voltou.
@@ -506,6 +507,7 @@ impl Janela {
         self.tela = Tela::Sessao(Box::new(SessaoAberta {
             credencial: credencial.clone(),
             bots: ListaDeBots::default(),
+            rodada_dos_bots: 0,
             selecionado: None,
             conversa: Conversa::default(),
             carregando_anteriores: false,
@@ -609,16 +611,28 @@ impl Janela {
     /// velho que ele: só acrescenta o bot que faltava, e a busca é refeita.
     fn carregar_bots(&mut self, credencial: &Credencial, cx: &mut Context<Self>) {
         let Some(sessao) = self.sessao_de(credencial) else { return };
+        sessao.rodada_dos_bots += 1;
+        let rodada = sessao.rodada_dos_bots;
         let revisao = sessao.bots.revisao();
         let (do_pedido, da_resposta) = (credencial.clone(), credencial.clone());
         self.em_segundo_plano(
             cx,
             move |api| api.listar_bots(&do_pedido),
-            move |janela, resposta, cx| janela.ao_carregar_bots(&da_resposta, revisao, resposta, cx),
+            move |janela, resposta, cx| janela.ao_carregar_bots(&da_resposta, rodada, revisao, resposta, cx),
         );
     }
 
-    fn ao_carregar_bots(&mut self, credencial: &Credencial, revisao: u64, resposta: Result<ListaBots, ErroApi>, cx: &mut Context<Self>) {
+    fn ao_carregar_bots(
+        &mut self,
+        credencial: &Credencial,
+        rodada: u64,
+        revisao: u64,
+        resposta: Result<ListaBots, ErroApi>,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(resposta, Err(ErroApi::NaoAutenticado)) && self.sessao_de(credencial).is_none_or(|s| s.rodada_dos_bots != rodada) {
+            return;
+        }
         let Some(lista) = self.conferir(credencial, resposta, cx) else { return };
         let Some(sessao) = self.sessao_de(credencial) else { return };
         if !sessao.bots.aplicar_lista(lista.bots, revisao) {
@@ -1010,6 +1024,9 @@ impl Janela {
             }
         };
         let Some(sessao) = self.sessao_de(credencial) else { return };
+        if !sessao.recarga_de_aprovacoes.vale(rodada) {
+            return;
+        }
         sessao.carga_de_aprovacoes = Carga::Pronta;
         let em_dia = sessao.aprovacoes.aplicar_pendentes(lista.aprovacoes, revisao);
         cx.notify();

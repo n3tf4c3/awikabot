@@ -1,5 +1,7 @@
 # Aviso push
 
+A preparação usa `criarRecarga` com `serializar` por sessão. Ao voltar ao app durante um registro, a última solicitação aguarda a anterior e lê de novo a permissão. Assim, a remoção no servidor ocorre depois de um registro que ainda estava a caminho. Encerrar a sessão invalida a espera e cancela novas tentativas.
+
 Para quem vai mexer no aviso push: `apps/server/src/aviso.ts`, o endereço de aviso em `dispositivos.ts`, a chamada da esteira em `esteira.ts` e, no celular, `apps/mobile/src/lib/aviso-push.ts` e `apps/mobile/src/hooks/use-aviso-push.ts`. A regra geral, a de que nenhum aviso leva o conteúdo do pedido, está no [`AGENTS.md`](../AGENTS.md). O que ainda falta para o aviso chegar a um aparelho está em [`limitacoes.md`](limitacoes.md).
 
 - **Aviso push só com o nome do bot**: cada pedido de aprovação vira aviso push para os aparelhos que deixaram o endereço (`PUT /v1/dispositivo/aviso`), pelo serviço de push da Expo, que o entrega à Apple e ao Google (`AvisoPush`, em `apps/server/src/aviso.ts`). O aviso passa por terceiros e aparece na tela de bloqueio: leva só "<bot> pede aprovação" e o id do bot, nunca a ferramenta, o comando ou o conteúdo; quem decide lê o pedido inteiro no cartão.

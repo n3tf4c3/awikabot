@@ -204,7 +204,7 @@ export function editarRotina(banco: Banco, id: string, edicao: RotinaEdicao, ago
     banco
       .prepare(
         `UPDATE rotinas SET ambiente_id = ?, bot_id = ?, template_id = ?, titulo = ?, descricao = ?, prioridade = ?, frequencia = ?, hora = ?,
-         minuto = ?, dia_da_semana = ?, fuso = ?, ligada = ?, proximo_disparo = ?, atualizada_em = ? WHERE id = ?`,
+         minuto = ?, dia_da_semana = ?, fuso = ?, ligada = ?, proximo_disparo = ?, atualizada_em = MAX(atualizada_em + 1, ?) WHERE id = ?`,
       )
       .run(
         nova.ambienteId,
@@ -234,7 +234,7 @@ export function apagarRotina(banco: Banco, id: string): boolean {
 
 /** Desliga todas as rotinas. É o que a restauração roda no banco extraído, antes de ele ir para o lugar. */
 export function desligarTodas(banco: Banco, agora = Date.now()): number {
-  return Number(banco.prepare('UPDATE rotinas SET ligada = 0, proximo_disparo = NULL, atualizada_em = ? WHERE ligada = 1').run(agora).changes);
+  return Number(banco.prepare('UPDATE rotinas SET ligada = 0, proximo_disparo = NULL, atualizada_em = MAX(atualizada_em + 1, ?) WHERE ligada = 1').run(agora).changes);
 }
 
 /** As execuções de uma rotina, da mais nova para a mais antiga. */
@@ -321,7 +321,9 @@ export function dispararRotina(banco: Banco, rotinaId: string, origem: 'horario'
       },
       agora,
     );
+    // O desktop usa a versão para renovar o histórico aberto, inclusive com dois disparos no mesmo ms.
     if (origem === 'horario') avancar(banco, rotina, agora);
+    else banco.prepare('UPDATE rotinas SET atualizada_em = MAX(atualizada_em + 1, ?) WHERE id = ?').run(agora, rotina.id);
     return { execucao, tarefa, rotina: obterRotina(banco, rotina.id)! };
   });
 }
@@ -331,8 +333,8 @@ function avancar(banco: Banco, rotina: Rotina, agora: number): void {
   if (!rotina.ligada) return;
   const proximo = proximoDisparo(rotina satisfies Horario, agora);
   // Sem próximo horário, a rotina não fica ligada: o `CHECK` da tabela não deixaria, e ela nunca dispararia.
-  if (proximo === null) banco.prepare('UPDATE rotinas SET ligada = 0, proximo_disparo = NULL, atualizada_em = ? WHERE id = ?').run(agora, rotina.id);
-  else banco.prepare('UPDATE rotinas SET proximo_disparo = ?, atualizada_em = ? WHERE id = ?').run(proximo, agora, rotina.id);
+  if (proximo === null) banco.prepare('UPDATE rotinas SET ligada = 0, proximo_disparo = NULL, atualizada_em = MAX(atualizada_em + 1, ?) WHERE id = ?').run(agora, rotina.id);
+  else banco.prepare('UPDATE rotinas SET proximo_disparo = ?, atualizada_em = MAX(atualizada_em + 1, ?) WHERE id = ?').run(proximo, agora, rotina.id);
 }
 
 /**

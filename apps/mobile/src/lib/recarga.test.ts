@@ -31,6 +31,20 @@ const assentar = async (): Promise<void> => {
 };
 
 describe('criarRecarga', () => {
+  it('atualização manual aguarda a rodada e, se falhar depois de um sucesso, tenta de novo', async () => {
+    const relogio = relogioDeTeste();
+    const carregar = vi.fn(async () => {});
+    const recarga = criarRecarga({ carregar, ...relogio });
+    await recarga.pedir();
+    carregar.mockRejectedValueOnce(new Error('rede'));
+    await recarga.pedir();
+    expect(relogio.pendentes()).toBe(1);
+    relogio.vencer();
+    await assentar();
+    expect(carregar).toHaveBeenCalledTimes(3);
+    expect(relogio.pendentes()).toBe(0);
+  });
+
   it('busca na hora e, se dá certo, não marca nova tentativa', async () => {
     const relogio = relogioDeTeste();
     const carregar = vi.fn(async () => {});

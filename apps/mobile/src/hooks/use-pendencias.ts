@@ -1,14 +1,14 @@
 import { useState } from 'react';
 
-import { linhasDePendencias, listaIncompleta, type LinhaDePendencia } from '@/lib/pendencias';
+import { linhasDePendencias, situacaoDaLista, type LinhaDePendencia } from '@/lib/pendencias';
 import { useDados, useSelecao } from '@/provedores/dados';
 
 interface Pendencias {
   linhas: LinhaDePendencia[];
   /** `true` até a primeira resposta das duas buscas: a dos pedidos e a do que espera a pessoa. */
   carregando: boolean;
-  /** Uma das buscas falhou, ou o servidor cortou a lista: pode faltar algo. */
-  incompleta: boolean;
+  falhou: boolean;
+  truncada: boolean;
   /** O servidor é anterior à lista: só os pedidos de aprovação aparecem. */
   semRota: boolean;
   /** A pessoa puxou a lista para atualizar e as buscas ainda correm. */
@@ -21,7 +21,7 @@ interface Pendencias {
  * mantêm; as tarefas e a fila, da lista do servidor, também mantida pelos eventos (`dados.ts`).
  */
 export function usePendencias(): Pendencias {
-  const { operacoes } = useDados();
+  const { recargaDeAprovacoes, recargaDePendencias } = useDados();
   const pendencias = useSelecao((estado) => estado.pendencias);
   const aprovacoes = useSelecao((estado) => estado.aprovacoes);
   const cargaDeAprovacoes = useSelecao((estado) => estado.cargaDeAprovacoes);
@@ -31,14 +31,12 @@ export function usePendencias(): Pendencias {
   function atualizar(): void {
     definirAtualizando(true);
     // Quem mostra a falha é a própria lista, pelo aviso de lista incompleta.
-    Promise.allSettled([operacoes.carregarPendencias(), operacoes.carregarAprovacoes()]).finally(() => definirAtualizando(false));
+    Promise.allSettled([recargaDePendencias.pedir(), recargaDeAprovacoes.pedir()]).finally(() => definirAtualizando(false));
   }
 
   return {
     linhas: linhasDePendencias(pendencias, aprovacoes, bots),
-    carregando: pendencias.carga === 'carregando' || cargaDeAprovacoes === 'carregando',
-    incompleta: listaIncompleta(pendencias, cargaDeAprovacoes),
-    semRota: pendencias.carga === 'sem_rota',
+    ...situacaoDaLista(pendencias, cargaDeAprovacoes),
     atualizando,
     atualizar,
   };

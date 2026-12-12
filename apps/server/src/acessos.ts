@@ -74,10 +74,11 @@ export class AcessosDosMotores {
   }
 
   /** A chave só vale como modo depois de guardada. */
-  escolher(motor: string, modo: ModoDeAcesso): AcessoMudado | 'nao_encontrado' | 'sem_chave' {
+  escolher(motor: string, modo: ModoDeAcesso, antesDeTrocarPasta?: (motor: string) => void): AcessoMudado | 'nao_encontrado' | 'sem_chave' {
     const antes = this.acesso(motor);
     if (!antes) return 'nao_encontrado';
     if (modo === 'chave' && !antes.chaveGuardada) return 'sem_chave';
+    if (modo !== antes.modo && AcessosDosMotores.trocaAsConversas(motor)) antesDeTrocarPasta?.(motor);
     this.gravarModo(motor, modo);
     const depois = this.acesso(motor);
     return depois ? { acesso: depois, mudou: depois.modo !== antes.modo } : 'nao_encontrado';
@@ -103,9 +104,10 @@ export class AcessosDosMotores {
   }
 
   /** Apaga a chave guardada. Se ela estava em uso, o motor volta para a assinatura. */
-  apagarChave(motor: string): AcessoMudado | 'nao_encontrado' {
+  apagarChave(motor: string, antesDeTrocarPasta?: (motor: string) => void): AcessoMudado | 'nao_encontrado' {
     const antes = this.acesso(motor);
     if (!antes) return 'nao_encontrado';
+    if (antes.modo === 'chave' && AcessosDosMotores.trocaAsConversas(motor)) antesDeTrocarPasta?.(motor);
     if (motor === MOTOR_CODEX) rmSync(path.join(this.casaDoCodex(), 'auth.json'), { force: true });
     else rmSync(this.arquivoDaChave(motor), { force: true });
     if (this.modos()[motor] === 'chave') this.gravarModo(motor, 'assinatura');

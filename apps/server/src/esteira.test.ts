@@ -2,7 +2,7 @@
 // O motor é dirigido pelo teste: cada turno fala e termina quando o teste manda, sem espera pelo relógio.
 import os from 'node:os';
 import path from 'node:path';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import {
   EsquemaAmbiente,
@@ -24,19 +24,22 @@ import {
   type Tarefa,
   type Template,
 } from '@awikabot/core';
+import { AcessosDosMotores } from './acessos';
 import { pastaDoAmbiente } from './ambientes';
 import { criarApp } from './app';
 import { GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco, type Banco } from './banco';
 import { gravarSessaoMotor, obterBot } from './bots';
+import { CATALOGO, MOTOR_ANTIGRAVITY, MOTOR_CODEX } from './catalogo';
 import { LIMITES_DA_DECISAO, type Decisor, type Pergunta } from './decisao';
 import { criarCodigo, LimitadorDeTentativas } from './dispositivos';
 import { Esteira } from './esteira';
 import { Barramento } from './eventos';
 import { criarAppDoGancho, Ganchos, type RespostaDoGancho } from './gancho';
-import { criarJuiz } from './juiz';
+import { criarJuiz, INSTRUCOES_DO_JUIZ, INSTRUCOES_DO_REVISOR_COM_LEITURA } from './juiz';
+import { comAcesso } from './motor';
 import { criarMotorDirigido, type TurnoDirigido } from './motor-dirigido';
-import { NOTAS_SEM_DECISAO } from './revisao';
+import { NOTAS_SEM_DECISAO, NOTAS_SEM_DECISAO_BOT } from './revisao';
 import { AVISO_DE_NOVA_TENTATIVA, AVISO_DE_REVISAO, marcarRevisoesInterrompidas, moverTarefa, obterTarefa } from './tarefas';
 import { obterTemplate } from './templates';
 import { GestorDeTurnos } from './turnos';
@@ -77,6 +80,9 @@ async function montar(
     sessaoAoParar?: string;
     juiz?: Decisor;
     juizDoMotor?: boolean;
+    comBotRevisor?: boolean;
+    acessos?: AcessosDosMotores;
+    motoresEmProva?: string[];
     relogio?: () => number;
     aoPararNaPessoa?: (tarefa: Tarefa) => void;
     agora?: () => number;
@@ -89,31 +95,72 @@ async function montar(
   const ganchos = new Ganchos();
   const gancho = criarAppDoGancho({ ganchos, aprovacoes });
   const dirigido = criarMotorDirigido({ sessaoAoParar: opcoes.sessaoAoParar });
+  const motor = opcoes.acessos ? comAcesso(dirigido.motor, (id, acesso) => opcoes.acessos!.ajusteDoTurno(id, acesso)) : dirigido.motor;
   let esteira: Esteira | null = null;
   const turnos = new GestorDeTurnos({
     banco,
     barramento,
-    motor: dirigido.motor,
+    motor,
     limite: opcoes.limite ?? 4,
     pastaDosBots: raiz,
     aprovacoes: { ganchos, aprovacoes, comando: 'o motor dirigido não executa o gancho', porta: 0 },
     aoLiberar: () => esteira?.despachar(),
     relogio: opcoes.relogio,
   });
+  const pastaDoDecisor = path.join(raiz, 'decisor');
+  const ganchoDoDecisor = { ganchos, comando: 'o motor dirigido não executa o gancho', porta: 0 };
   const juiz = opcoes.juizDoMotor
     ? criarJuiz({
-        motor: dirigido.motor,
+        motor,
         motorId: 'claude-code',
         modelo: null,
         esforco: null,
-        pasta: path.join(raiz, 'decisor'),
+        pasta: pastaDoDecisor,
         gancho: null,
         // Como o `main.ts` liga: o juiz diz o que o turno gastou, e a esteira sabe de que tarefa é.
         aoUso: (pergunta, uso) => esteira?.anotarUsoDoJuiz(pergunta, uso),
       })
     : opcoes.juiz;
-  esteira = new Esteira({ banco, turnos, barramento, raiz, juiz, relogio: opcoes.relogio, aoPararNaPessoa: opcoes.aoPararNaPessoa, agora: opcoes.agora });
-  const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, agenda: { agora: Date.now, reprogramar: () => undefined }, aprovacoes, limitador: new LimitadorDeTentativas() });
+  const criarBotRevisor = opcoes.comBotRevisor
+    ? (pedido: Parameters<NonNullable<ConstructorParameters<typeof Esteira>[0]['criarBotRevisor']>>[0]) =>
+        criarJuiz({
+          id: `bot:${pedido.bot.id}`,
+          motor,
+          motorId: pedido.bot.motor,
+          acesso: pedido.bot.acesso,
+          modelo: pedido.bot.modelo,
+          esforco: pedido.bot.esforco,
+          pasta: pedido.pasta,
+          instrucoes: pedido.instrucoes,
+          permitirLeitura: pedido.permitirLeitura,
+          gancho: ganchoDoDecisor,
+          aoUso: pedido.aoUso,
+        })
+    : null;
+  esteira = new Esteira({
+    banco,
+    turnos,
+    barramento,
+    raiz,
+    pastaDoDecisor,
+    juiz,
+    criarBotRevisor,
+    relogio: opcoes.relogio,
+    aoPararNaPessoa: opcoes.aoPararNaPessoa,
+    agora: opcoes.agora,
+  });
+  const app = criarApp({
+    versao: '9.9.9-teste',
+    banco,
+    barramento,
+    turnos,
+    esteira,
+    agenda: { agora: Date.now, reprogramar: () => undefined },
+    aprovacoes,
+    limitador: new LimitadorDeTentativas(),
+    acessos: opcoes.acessos,
+    motoresEmProva: opcoes.motoresEmProva,
+  });
 
   // Os eventos como saem do barramento, sem passar pelo esquema: um campo a mais apareceria aqui.
   const eventos: Evento[] = [];
@@ -159,8 +206,8 @@ async function montar(
     expect(resposta.status).toBe(201);
     return EsquemaTemplate.parse(await resposta.json());
   };
-  const mover = async (id: string, para: 'pronta' | 'backlog' | 'concluida' = 'pronta'): Promise<Tarefa> => {
-    const resposta = await pedir(`/v1/tarefas/${id}/mover`, { corpo: { para } });
+  const mover = async (id: string, para: 'pronta' | 'backlog' | 'concluida' = 'pronta', tentativa?: number): Promise<Tarefa> => {
+    const resposta = await pedir(`/v1/tarefas/${id}/mover`, { corpo: { para, tentativa } });
     expect(resposta.status).toBe(200);
     return EsquemaTarefa.parse(await resposta.json());
   };
@@ -1127,7 +1174,7 @@ describe('a revisão da entrega', () => {
     await esperar(() => interna(s, tarefa.id).desfecho === 'revisao_sem_acordo');
 
     // E a pessoa aprova: a entrega vai para Concluída por decisão dela.
-    const aprovada = await s.mover(tarefa.id, 'concluida');
+    const aprovada = await s.mover(tarefa.id, 'concluida', 4);
     expect(aprovada).toMatchObject({ coluna: 'concluida', desfecho: 'completa', tentativas: 4 });
     expect((await s.passagensComNota(tarefa.id)).at(-1)).toEqual(['revisao', 'concluida', 'pessoa', null]);
     expect(interna(s, tarefa.id)).toMatchObject({ reprovacoes: 0, notaDaRevisao: null });
@@ -1242,6 +1289,27 @@ describe('a revisão da entrega', () => {
     expect((await s.mover(tarefa.id, 'pronta')).coluna).toBe('rodando');
   });
 
+  it('a aprovação da primeira entrega não conclui a segunda, nem com o pedido antigo sem tentativa', async () => {
+    const s = await montar();
+    const { tarefa, turno } = await rodarComRevisao(s);
+    await s.terminar(turno, { texto: 'Primeira' });
+    const vista = await s.tarefaAgora(tarefa.id);
+    expect(vista).toMatchObject({ coluna: 'revisao', tentativas: 1 });
+    await s.mover(tarefa.id);
+    await s.terminar(s.motor[1], { texto: 'Outra entrega' });
+    const aprovar = (tentativa?: number) => s.pedir(`/v1/tarefas/${tarefa.id}/mover`, { corpo: { para: 'concluida', tentativa } });
+    const antes = await s.passagens(tarefa.id);
+    for (const tentativa of [vista.tentativas, undefined, 3]) {
+      const resposta = await aprovar(tentativa);
+      expect(resposta.status).toBe(409);
+      expect(await s.erroDe(resposta)).toEqual([409, 'entrega_desatualizada']);
+    }
+    expect(await s.passagens(tarefa.id)).toEqual(antes);
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'revisao', tentativas: 2 });
+    expect((await aprovar(2)).status).toBe(200);
+    expect((await s.tarefaAgora(tarefa.id)).coluna).toBe('concluida');
+  });
+
   it('num servidor sem juiz, a revisão vai direto à pessoa', async () => {
     const s = await montar();
     const { tarefa, turno } = await rodarComRevisao(s);
@@ -1342,7 +1410,8 @@ describe('a revisão da entrega', () => {
   it('sem vaga, a revisão espera, e o juiz só é perguntado quando um turno termina', async () => {
     const j = criarJuizDirigido();
     const s = await montar({ limite: 1, juiz: j.juiz });
-    const { tarefa } = await s.prepararTarefa();
+    const template = await s.criarTemplate({ nome: 'Com juiz', revisao: 'juiz' });
+    const { tarefa } = await s.prepararTarefa({ templateId: template.id });
     const outroBot = await s.criarBot('Outro');
     expect((await s.conversar(outroBot.id)).status).toBe(201);
     // Estado posto à mão: o fim de um turno sempre solta a vaga que a revisão dele usa, então só um
@@ -1713,6 +1782,346 @@ describe('o que espera a pessoa', () => {
     expect(await resumo(s)).toEqual([['revisao', tarefa.id]]);
     s.esteira!.despachar();
     expect(avisadas).toEqual([]);
+  });
+});
+
+describe('bot revisor na esteira', () => {
+  it('bot revisor no Claude Code lê a pasta do ambiente sob gancho, usa o template do revisor, soma o gasto e não polui a conversa da tarefa', async () => {
+    let agora = 1000;
+    const s = await montar({ comBotRevisor: true, relogio: () => agora });
+    const executor = await s.criarBot('Dev', 'Escreva código limpo.');
+    const revisorResposta = await s.pedir('/v1/bots', {
+      corpo: { nome: 'Revisor', instrucoes: 'Seja rigoroso.', modelo: 'sonnet', esforco: 'high' },
+    });
+    expect(revisorResposta.status).toBe(201);
+    const revisor = EsquemaBot.parse(await revisorResposta.json());
+    const ambienteId = await s.criarAmbiente('Projeto');
+    const template = await s.criarTemplate({
+      nome: 'Dev com revisor',
+      instrucoes: 'Entregue com testes.',
+      revisao: 'bot',
+      revisorBotId: revisor.id,
+      revisorTemplateId: 'tplrevisor000001',
+    });
+
+    // O template escolhido como revisor não pode ser apagado enquanto estiver em uso.
+    expect(await s.erroDe(await s.pedir('/v1/templates/tplrevisor000001', { metodo: 'DELETE' }))).toEqual([409, 'template_em_uso']);
+
+    const tarefa = await s.criarTarefa(ambienteId, { botId: executor.id, templateId: template.id, titulo: 'Corrigir o login' });
+    await s.mover(tarefa.id, 'pronta');
+    expect(s.motor).toHaveLength(1);
+    agora = 2500;
+    await s.terminar(s.motor[0], { texto: 'Corrigido.', uso: { custoUsd: 0.125, tokensEntrada: 100, tokensSaida: 50 } });
+
+    // O bot revisor assumiu o turno de decisão no ambiente, com leitura liberada e instruções combinadas.
+    await esperar(() => s.motor.length === 2);
+    const revisao = s.motor[1]!;
+    expect(revisao.pedido.motor).toBe('claude-code');
+    expect(revisao.pedido.modelo).toBe('sonnet');
+    expect(revisao.pedido.esforco).toBe('high');
+    expect(revisao.pedido.pasta).toBe(pastaDoAmbiente(raiz, ambienteId));
+    expect(revisao.pedido.saida?.permitirLeitura).toBe(true);
+    expect(revisao.pedido.instrucoes).toContain(INSTRUCOES_DO_REVISOR_COM_LEITURA);
+    expect(revisao.pedido.instrucoes).toContain('Seja rigoroso.');
+    expect(revisao.pedido.instrucoes).toContain('Revise a entrega da tarefa sem mudar nenhum arquivo.');
+
+    // Enquanto revisa, o bot revisor aparece ocupado e recusa conversa; o ambiente também está ocupado.
+    expect(await s.ocupacao()).toEqual({ Dev: [false, null], Revisor: [true, tarefa.id] });
+    expect(await s.erroDe(await s.conversar(revisor.id, 'oi'))).toEqual([409, 'turno_em_andamento']);
+    // Outra tarefa no mesmo ambiente espera; outra tarefa em outro ambiente com o executor roda livremente.
+    const outraNoAmbiente = await s.criarTarefa(ambienteId, { botId: executor.id, titulo: 'Espera o ambiente' });
+    await s.mover(outraNoAmbiente.id, 'pronta');
+    expect(s.motor).toHaveLength(2);
+    // `POST /v1/tarefas/:id/parar` continua recusado em Revisão.
+    expect(await s.erroDe(await s.pedir(`/v1/tarefas/${tarefa.id}/parar`, { metodo: 'POST' }))).toEqual([409, 'sem_turno_ativo']);
+
+    // Gancho do bot revisor: lê dentro do ambiente, nega fora, nega escrita e comandos sem criar cartão.
+    expect(await s.perguntarAoGancho(revisao, 'Read', { file_path: path.join(pastaDoAmbiente(raiz, ambienteId), 'login.ts') })).toEqual({
+      decisao: 'allow',
+      motivo: 'leitura dentro da pasta do ambiente',
+    });
+    expect(await s.perguntarAoGancho(revisao, 'Read', { file_path: path.join(raiz, 'fora.txt') })).toMatchObject({ decisao: 'deny' });
+    expect(await s.perguntarAoGancho(revisao, 'Write', { file_path: path.join(pastaDoAmbiente(raiz, ambienteId), 'login.ts'), content: 'x' })).toEqual({
+      decisao: 'deny',
+      motivo: 'o turno do bot revisor só lê arquivos da pasta do ambiente',
+    });
+    expect(await s.perguntarAoGancho(revisao, 'Bash', { command: 'rm -rf .' })).toMatchObject({ decisao: 'deny' });
+    expect(EsquemaListaAprovacoes.parse(await (await s.pedir('/v1/aprovacoes')).json()).aprovacoes).toEqual([]);
+
+    agora = 3000;
+    revisao.terminar({ estruturada: { resposta: 'aprovada', motivo: 'Conferi login.ts e os testes passam.' }, uso: { custoUsd: 0.0625, tokensEntrada: 40, tokensSaida: 10 } });
+    await esperar(() => obterTarefa(s.banco, tarefa.id)?.coluna === 'concluida');
+    // Assim que a revisão termina, a tarefa seguinte do mesmo ambiente começa.
+    await esperar(() => s.motor.length === 3);
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({
+      coluna: 'concluida',
+      desfecho: 'completa',
+      gasto: { duracaoMs: 2000, custoUsd: 0.1875, tokensEntrada: 140, tokensSaida: 60 },
+    });
+    expect(await s.passagensComNota(tarefa.id)).toEqual([
+      [null, 'backlog', 'criada', null],
+      ['backlog', 'pronta', 'pessoa', null],
+      ['pronta', 'rodando', 'fila', null],
+      ['rodando', 'revisao', 'turno_completo', null],
+      ['revisao', 'concluida', 'revisao_aprovada', 'Conferi login.ts e os testes passam.'],
+    ]);
+    // A conversa da tarefa continua só com o executor.
+    expect((await s.mensagensDaTarefa(tarefa.id)).mensagens.map((m) => [m.botId, m.papel, m.texto])).toEqual([
+      [executor.id, 'usuario', 'Corrigir o login'],
+      [executor.id, 'bot', 'Corrigido.'],
+    ]);
+    await s.terminar(s.motor[2]);
+  });
+
+  it('bot revisor no Codex julga só pelo texto na pasta do decisor, não trava o ambiente e bloqueia troca de acesso do Codex enquanto revisa', async () => {
+    const pastaAcessos = path.join(raiz, 'acessos-codex-revisor');
+    mkdirSync(path.join(pastaAcessos, 'codex'), { recursive: true });
+    writeFileSync(path.join(pastaAcessos, 'codex', 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-codex-teste-123456' }));
+    const acessos = new AcessosDosMotores({ pasta: pastaAcessos, catalogo: CATALOGO, ambientes: {}, codex: { binario: process.execPath } });
+    const s = await montar({ comBotRevisor: true, acessos });
+    const executor = await s.criarBot('Dev');
+    const codexResposta = await s.pedir('/v1/bots', {
+      corpo: { nome: 'Revisor Codex', motor: MOTOR_CODEX, instrucoes: 'Confira a lógica.' },
+    });
+    expect(codexResposta.status).toBe(201);
+    const revisor = EsquemaBot.parse(await codexResposta.json());
+    const ambienteId = await s.criarAmbiente('App');
+    const template = await s.criarTemplate({ nome: 'Revisado Codex', instrucoes: '', revisao: 'bot', revisorBotId: revisor.id });
+
+    const primeira = await s.criarTarefa(ambienteId, { botId: executor.id, templateId: template.id, titulo: 'Primeira' });
+    await s.mover(primeira.id, 'pronta');
+    await s.terminar(s.motor[0], { texto: 'Entrega 1' });
+    await esperar(() => s.motor.length === 2);
+
+    const revisao = s.motor[1]!;
+    expect(revisao.pedido.motor).toBe(MOTOR_CODEX);
+    expect(revisao.pedido.pasta).toBe(path.join(raiz, 'decisor'));
+    expect(revisao.pedido.saida?.permitirLeitura).toBeUndefined();
+    expect(revisao.pedido.instrucoes).toContain(INSTRUCOES_DO_JUIZ);
+    expect(revisao.pedido.instrucoes).toContain('Confira a lógica.');
+    // No Codex a leitura é negada pelo gancho (sem pasta de leitura).
+    expect(await s.perguntarAoGancho(revisao, 'Read', { file_path: 'qualquer.ts' })).toEqual({
+      decisao: 'deny',
+      motivo: 'o turno de um decisor não usa ferramentas',
+    });
+    // Enquanto o bot do Codex revisa, trocar o acesso do Codex é recusado (`motor_em_uso`).
+    expect(await s.erroDe(await s.pedir(`/v1/motores/${MOTOR_CODEX}/acesso`, { metodo: 'PUT', corpo: { modo: 'chave' } }))).toEqual([
+      409,
+      'motor_em_uso',
+    ]);
+    // E o ambiente NÃO fica travado: outra tarefa nele já roda em paralelo com o executor.
+    const segunda = await s.criarTarefa(ambienteId, { botId: executor.id, titulo: 'Segunda em paralelo' });
+    await s.mover(segunda.id, 'pronta');
+    expect(s.motor).toHaveLength(3);
+    await s.terminar(s.motor[2]);
+
+    revisao.terminar({ estruturada: { resposta: 'aprovada', motivo: 'Lógica correta.' } });
+    await esperar(() => obterTarefa(s.banco, primeira.id)?.coluna === 'concluida');
+    // Depois que a revisão termina, a troca de acesso do Codex volta a passar.
+    expect((await s.pedir(`/v1/motores/${MOTOR_CODEX}/acesso`, { metodo: 'PUT', corpo: { modo: 'chave' } })).status).toBe(200);
+  });
+
+  it('reprova e reenvia com a nota do bot revisor; na segunda reprovação para na pessoa e avisa', async () => {
+    const avisadas: Tarefa[] = [];
+    const s = await montar({ comBotRevisor: true, aoPararNaPessoa: (tarefa) => avisadas.push(tarefa) });
+    // Mesmo bot como executor e revisor também funciona: termina de executar, solta o bot e entra na revisão.
+    const bot = await s.criarBot('Solo');
+    const ambienteId = await s.criarAmbiente('Site');
+    const template = await s.criarTemplate({ nome: 'Auto-revisão', instrucoes: '', revisao: 'bot', revisorBotId: bot.id });
+    const tarefa = await s.criarTarefa(ambienteId, { botId: bot.id, templateId: template.id, titulo: 'Fazer página' });
+
+    await s.mover(tarefa.id, 'pronta');
+    await s.terminar(s.motor[0], { texto: 'V1' });
+    await esperar(() => s.motor.length === 2);
+    s.motor[1]!.terminar({ estruturada: { resposta: 'reprovada', motivo: 'Falta o botão salvar.' } });
+
+    await esperar(() => s.motor.length === 3);
+    expect(s.motor[2]!.pedido.texto).toContain('Falta o botão salvar.');
+    await s.terminar(s.motor[2], { texto: 'V2' });
+    await esperar(() => s.motor.length === 4);
+    s.motor[3]!.terminar({ estruturada: { resposta: 'reprovada', motivo: 'Ainda falta validar.' } });
+
+    await esperar(() => obterTarefa(s.banco, tarefa.id)?.desfecho === 'revisao_sem_acordo');
+    expect(avisadas.map((item) => item.id)).toEqual([tarefa.id]);
+    expect(await s.passagensComNota(tarefa.id)).toEqual([
+      [null, 'backlog', 'criada', null],
+      ['backlog', 'pronta', 'pessoa', null],
+      ['pronta', 'rodando', 'fila', null],
+      ['rodando', 'revisao', 'turno_completo', null],
+      ['revisao', 'pronta', 'revisao_reprovada', 'Falta o botão salvar.'],
+      ['pronta', 'rodando', 'fila', null],
+      ['rodando', 'revisao', 'turno_completo', null],
+      ['revisao', 'revisao', 'revisao_sem_acordo', 'Ainda falta validar.'],
+    ]);
+  });
+
+  it('desligar revisão em espera entrega à pessoa sem chamar o juiz', async () => {
+    const { juiz, perguntas } = criarJuizDaLista();
+    const s = await montar({ juiz, comBotRevisor: true });
+    const revisor = await s.criarBot('Ocupado');
+    const tpl = await s.criarTemplate({ nome: 'Por bot', revisao: 'bot', revisorBotId: revisor.id });
+    await s.conversar(revisor.id);
+    const { tarefa } = await s.prepararTarefa({ templateId: tpl.id });
+    await s.mover(tarefa.id);
+    await s.terminar(s.motor[1]);
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'completa' });
+    expect((await s.pedir(`/v1/templates/${tpl.id}`, { metodo: 'PATCH', corpo: { revisao: 'nenhuma' } })).status).toBe(200);
+    await s.terminar(s.motor[0]);
+    expect(perguntas).toHaveLength(0);
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao', tentativas: 1 });
+    expect((await s.mover(tarefa.id, 'concluida')).coluna).toBe('concluida');
+  });
+
+  it('trocar o revisor de texto por leitor depois de outra tarefa usar a pasta chama a pessoa', async () => {
+    const s = await montar({ comBotRevisor: true });
+    const codex = EsquemaBot.parse(await (await s.pedir('/v1/bots', { corpo: { nome: 'Texto', motor: MOTOR_CODEX } })).json());
+    const leitor = await s.criarBot('Leitor');
+    const tpl = await s.criarTemplate({ nome: 'Por bot', revisao: 'bot', revisorBotId: codex.id });
+    expect((await s.conversar(codex.id)).status).toBe(201);
+    const { tarefa, bot, ambienteId } = await s.prepararTarefa({ templateId: tpl.id });
+    await s.mover(tarefa.id);
+    await s.terminar(s.motor[1]);
+    const segunda = await s.criarTarefa(ambienteId, { titulo: 'Segunda', botId: bot.id });
+    expect((await s.mover(segunda.id)).coluna).toBe('rodando');
+    await s.terminar(s.motor[2]);
+    expect((await s.pedir(`/v1/templates/${tpl.id}`, { metodo: 'PATCH', corpo: { revisorBotId: leitor.id } })).status).toBe(200);
+    await s.terminar(s.motor[0]);
+    expect(s.motor).toHaveLength(3);
+    expect((await s.passagensComNota(tarefa.id)).at(-1)).toEqual(['revisao', 'revisao', 'revisao_sem_decisao', NOTAS_SEM_DECISAO_BOT.pastaAlterada]);
+  });
+
+  it('a pasta espera o revisor ocupado sem bloquear outro ambiente', async () => {
+    const s = await montar({ comBotRevisor: true });
+    const revisor = await s.criarBot('Ocupado');
+    const tpl = await s.criarTemplate({ nome: 'Por bot', revisao: 'bot', revisorBotId: revisor.id });
+    await s.conversar(revisor.id);
+    const { tarefa, bot, ambienteId } = await s.prepararTarefa({ templateId: tpl.id });
+    const segunda = await s.criarTarefa(ambienteId, { titulo: 'Segunda', botId: bot.id });
+    const livre = await s.criarTarefa(await s.criarAmbiente('Outro'), { titulo: 'Livre', botId: bot.id });
+    await s.mover(tarefa.id);
+    const pasta = pastaDoAmbiente(raiz, ambienteId);
+    expect(s.motor[1]?.pedido.pasta).toBe(pasta);
+    mkdirSync(pasta, { recursive: true });
+    writeFileSync(path.join(pasta, 'entrega.txt'), 'Primeira');
+    await s.terminar(s.motor[1]);
+    expect((await s.mover(segunda.id)).coluna).toBe('pronta');
+    expect((await s.mover(livre.id)).coluna).toBe('rodando');
+    await s.terminar(s.motor[2]);
+    await s.terminar(s.motor[0]);
+    expect(s.motor[3]?.pedido.pasta).toBe(pastaDoAmbiente(raiz, ambienteId));
+    expect(s.motor[3]?.pedido.saida?.permitirLeitura).toBe(true);
+    expect(readFileSync(path.join(s.motor[3]!.pedido.pasta, 'entrega.txt'), 'utf8')).toBe('Primeira');
+    expect((await s.tarefaAgora(segunda.id)).coluna).toBe('pronta');
+    s.motor[3]!.terminar({ estruturada: { resposta: 'aprovada', motivo: 'ok' } });
+    await esperar(() => s.motor.length === 5);
+    expect((await s.tarefaAgora(segunda.id)).coluna).toBe('rodando');
+    await s.terminar(s.motor[4]);
+  });
+
+  it('bot revisor ocupado não segura outra revisão atrás, e trocar o revisor no template destrava a espera', async () => {
+    const j = criarJuizDaLista();
+    const s = await montar({ comBotRevisor: true, juiz: j.juiz });
+    const dev = await s.criarBot('Dev');
+    const ocupado = await s.criarBot('Ocupado');
+    const livre = await s.criarBot('Livre');
+    const amb1 = await s.criarAmbiente('A1');
+    const amb2 = await s.criarAmbiente('A2');
+    const tplBot = await s.criarTemplate({ nome: 'Por bot', instrucoes: '', revisao: 'bot', revisorBotId: ocupado.id });
+    const tplJuiz = await s.criarTemplate({ nome: 'Por juiz', instrucoes: '', revisao: 'juiz' });
+
+    // Ocupa o bot revisor numa conversa.
+    expect((await s.conversar(ocupado.id, 'conversando')).status).toBe(201);
+    const turnoConversa = s.motor[0]!;
+
+    // Tarefa 1 entra em Revisão esperando o bot ocupado; Tarefa 2 (juiz) entra depois e não fica presa atrás dela.
+    const t1 = await s.criarTarefa(amb1, { botId: dev.id, templateId: tplBot.id, titulo: 'T1' });
+    const t2 = await s.criarTarefa(amb2, { botId: dev.id, templateId: tplJuiz.id, titulo: 'T2' });
+    await s.mover(t1.id, 'pronta');
+    await s.terminar(s.motor[1], { texto: 'E1' });
+    expect(await s.tarefaAgora(t1.id)).toMatchObject({ coluna: 'revisao', desfecho: 'completa' });
+
+    await s.mover(t2.id, 'pronta');
+    await s.terminar(s.motor[2], { texto: 'E2' });
+    await esperar(() => j.perguntas.length === 1);
+    j.perguntas[0]!({ resposta: 'aprovada', motivo: 'Juiz aprovou.' });
+    await esperar(() => obterTarefa(s.banco, t2.id)?.coluna === 'concluida');
+
+    // Trocar o bot revisor no template para o bot livre destrava T1 sem precisar encerrar a conversa do bot ocupado.
+    expect((await s.pedir(`/v1/templates/${tplBot.id}`, { metodo: 'PATCH', corpo: { revisorBotId: livre.id } })).status).toBe(200);
+    await esperar(() => s.motor.length === 4);
+    expect(await s.ocupacao()).toEqual({ Dev: [false, null], Ocupado: [true, null], Livre: [true, t1.id] });
+    s.motor[3]!.terminar({ estruturada: { resposta: 'aprovada', motivo: 'Livre aprovou.' } });
+    await esperar(() => obterTarefa(s.banco, t1.id)?.coluna === 'concluida');
+    await s.terminar(turnoConversa);
+  });
+
+  it('parar o bot revisor encerra a revisão, leva a tarefa à pessoa com nota própria e libera o bot', async () => {
+    const s = await montar({ comBotRevisor: true });
+    const dev = await s.criarBot('Dev');
+    const revisor = await s.criarBot('Revisor');
+    const amb = await s.criarAmbiente('Site');
+    const tpl = await s.criarTemplate({ nome: 'Por bot', instrucoes: '', revisao: 'bot', revisorBotId: revisor.id });
+    const tarefa = await s.criarTarefa(amb, { botId: dev.id, templateId: tpl.id, titulo: 'Demora' });
+
+    await s.mover(tarefa.id, 'pronta');
+    await s.terminar(s.motor[0], { texto: 'Feito' });
+    await esperar(() => s.motor.length === 2);
+
+    expect((await s.pedir(`/v1/bots/${revisor.id}/turnos/atual/parar`, { metodo: 'POST' })).status).toBe(204);
+    await esperar(() => obterTarefa(s.banco, tarefa.id)?.desfecho === 'revisao_sem_decisao');
+    await esperar(() => !s.turnos.ativo(revisor.id));
+    expect((await s.passagensComNota(tarefa.id)).at(-1)).toEqual(['revisao', 'revisao', 'revisao_sem_decisao', NOTAS_SEM_DECISAO_BOT.parada]);
+  });
+
+  it('bot revisor na chave de API sem chave guardada falha sem cair para a assinatura', async () => {
+    const pastaAcessos = path.join(raiz, 'acessos-sem-chave');
+    const acessos = new AcessosDosMotores({ pasta: pastaAcessos, catalogo: CATALOGO, ambientes: {}, codex: { binario: process.execPath } });
+    expect(await acessos.guardarChave('claude-code', 'sk-ant-teste-123456')).toMatchObject({ chaveGuardada: true });
+    const s = await montar({ comBotRevisor: true, acessos });
+    const dev = await s.criarBot('Dev');
+    const revisorRes = await s.pedir('/v1/bots', { corpo: { nome: 'Revisor Chave', acesso: 'chave' } });
+    expect(revisorRes.status).toBe(201);
+    const revisor = EsquemaBot.parse(await revisorRes.json());
+    // Apaga a chave do motor depois de o bot existir.
+    expect(acessos.apagarChave('claude-code')).not.toBe('nao_encontrado');
+
+    const amb = await s.criarAmbiente('Site');
+    const tpl = await s.criarTemplate({ nome: 'Por chave', instrucoes: '', revisao: 'bot', revisorBotId: revisor.id });
+    const tarefa = await s.criarTarefa(amb, { botId: dev.id, templateId: tpl.id, titulo: 'Sem chave' });
+    await s.mover(tarefa.id, 'pronta');
+    await s.terminar(s.motor[0], { texto: 'Entrega' });
+
+    await esperar(() => obterTarefa(s.banco, tarefa.id)?.desfecho === 'revisao_sem_decisao');
+    // O motor nunca subiu para o turno de revisão (só o turno do executor rodou).
+    expect(s.motor).toHaveLength(1);
+    expect((await s.passagensComNota(tarefa.id)).at(-1)).toEqual(['revisao', 'revisao', 'revisao_sem_decisao', NOTAS_SEM_DECISAO_BOT.falha]);
+  });
+
+  it('API de templates recusa bot de motor sem papel de decisão, bot inexistente e autorreferência', async () => {
+    const s = await montar({ comBotRevisor: true, motoresEmProva: [MOTOR_ANTIGRAVITY] });
+    const agyRes = await s.pedir('/v1/bots', { corpo: { nome: 'Agy', motor: MOTOR_ANTIGRAVITY } });
+    expect(agyRes.status).toBe(201);
+    const agy = EsquemaBot.parse(await agyRes.json());
+    const claude = await s.criarBot('Claude');
+
+    expect(
+      await s.erroDe(await s.pedir('/v1/templates', { corpo: { nome: 'Bad1', revisao: 'bot', revisorBotId: agy.id } })),
+    ).toEqual([400, 'dados_invalidos']);
+    expect(
+      await s.erroDe(await s.pedir('/v1/templates', { corpo: { nome: 'Bad2', revisao: 'bot', revisorBotId: 'botquenaoha00001' } })),
+    ).toEqual([400, 'dados_invalidos']);
+    const criado = await s.criarTemplate({ nome: 'Valido', revisao: 'bot', revisorBotId: claude.id });
+    expect(
+      await s.erroDe(await s.pedir(`/v1/templates/${criado.id}`, { metodo: 'PATCH', corpo: { revisorTemplateId: criado.id } })),
+    ).toEqual([400, 'dados_invalidos']);
+    // Encerrar o servidor com bot revisor ativo para o turno sem gravar veredito.
+    const amb = await s.criarAmbiente('Sair');
+    const tarefa = await s.criarTarefa(amb, { botId: claude.id, templateId: criado.id, titulo: 'No fim' });
+    await s.mover(tarefa.id, 'pronta');
+    await s.terminar(s.motor[0], { texto: 'Entrega' });
+    await esperar(() => s.motor.length === 2);
+    await s.turnos.pararTodos();
+    expect(obterTarefa(s.banco, tarefa.id)).toMatchObject({ coluna: 'revisao', desfecho: 'completa' });
   });
 });
 
