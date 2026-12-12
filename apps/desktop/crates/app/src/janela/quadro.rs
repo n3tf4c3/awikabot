@@ -644,7 +644,7 @@ impl Janela {
 
     /// A seção "Ambientes" da lateral, entre a lista de bots e o rodapé: uma linha por ambiente,
     /// com o estado curto dele. Até cinco ficam à vista; passando disso, a lista rola.
-    pub(super) fn desenhar_ambientes(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn desenhar_ambientes(&self, sessao: &SessaoAberta, compacta: bool, cx: &mut Context<Self>) -> gpui::Div {
         let quadro = &sessao.quadro;
         // Só onde o servidor tem o quadro: antes da foto não se sabe, e num servidor anterior não há onde criar.
         let novo = (quadro.suporte() == Suporte::Sim).then(|| {
@@ -739,9 +739,18 @@ impl Janela {
                         .on_click(cx.listener(|janela, _, _, cx| janela.buscar_quadro_agora(cx))),
                 )
         });
-        let altura_da_lista = AMBIENTES_A_VISTA * (tema::ALTURA_DA_LINHA + 2. * RESPIRO_DA_LINHA);
+        let visiveis = if compacta { 2. } else { AMBIENTES_A_VISTA };
+        let altura_da_lista = visiveis * (tema::ALTURA_DA_LINHA + 2. * RESPIRO_DA_LINHA);
         secao
-            .child(div().id("lista-de-ambientes").max_h(px(altura_da_lista)).overflow_y_scroll().pb_1().children(linhas))
+            .child(
+                div()
+                    .id("lista-de-ambientes")
+                    .debug_selector(|| "lista-de-ambientes".into())
+                    .max_h(px(altura_da_lista))
+                    .overflow_y_scroll()
+                    .pb_1()
+                    .children(linhas),
+            )
             .children(sem_ambiente.map(|texto| texto_pequeno(texto, tema::texto_secundario()).px_3().pb_2()))
             .children(falha)
     }

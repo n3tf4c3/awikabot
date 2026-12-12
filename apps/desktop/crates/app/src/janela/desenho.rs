@@ -151,11 +151,13 @@ impl Janela {
     /// A barra dos bots. Aberta, cada linha tem o fantasminha, o nome e o que o bot está fazendo;
     /// recolhida, só os fantasminhas, com o nome na dica. Os botões e as linhas têm os mesmos nomes
     /// de teste nas duas, e o clique numa linha faz o mesmo.
-    pub(super) fn desenhar_lateral(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn desenhar_lateral(&self, sessao: &SessaoAberta, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let recolhida = self.barra_recolhida;
         let (antes, largura) =
             if recolhida { (LARGURA_DA_BARRA, LARGURA_DA_BARRA_RECOLHIDA) } else { (LARGURA_DA_BARRA_RECOLHIDA, LARGURA_DA_BARRA) };
-        let conteudo = if recolhida { self.desenhar_trilho(sessao, cx) } else { self.desenhar_lista(sessao, cx) };
+        // Abaixo desta altura, cinco ambientes e o rodapé em coluna deixam menos de dois bots à vista.
+        let compacta = window.viewport_size().height < px(540.);
+        let conteudo = if recolhida { self.desenhar_trilho(sessao, cx) } else { self.desenhar_lista(sessao, compacta, cx) };
         // O conteúdo já tem a largura final; a barra o descobre ou o cobre enquanto muda de largura.
         let barra = div()
             .debug_selector(|| "barra-de-bots".into())
@@ -196,7 +198,7 @@ impl Janela {
             .on_click(cx.listener(|janela, _, _, cx| janela.alternar_barra(cx)))
     }
 
-    fn desenhar_lista(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> gpui::Div {
+    fn desenhar_lista(&self, sessao: &SessaoAberta, compacta: bool, cx: &mut Context<Self>) -> gpui::Div {
         let (estado, cor) = Self::estado_da_conexao(sessao);
         let credencial = sessao.credencial.clone();
         // Com o quadro aberto, o destaque da lateral é do ambiente, não do bot.
@@ -214,8 +216,8 @@ impl Janela {
                 .id(("bot", indice))
                 .debug_selector(move || format!("bot-{indice}"))
                 .mx_2()
-                .my(px(2.))
-                .h(px(48.))
+                .my(px(if compacta { 1. } else { 2. }))
+                .h(px(if compacta { 44. } else { 48. }))
                 .px_2()
                 .rounded_lg()
                 .flex()
@@ -255,7 +257,8 @@ impl Janela {
             .flex_col()
             .child(
                 div()
-                    .p_3()
+                    .px_3()
+                    .py(px(if compacta { 8. } else { 12. }))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -270,17 +273,28 @@ impl Janela {
                             .on_click(cx.listener(|janela, _, _, cx| janela.abrir_formulario(None, cx))),
                     ),
             )
-            .child(div().id("lista-de-bots").flex_1().min_h_0().overflow_y_scroll().py_1().children(bots))
+            .child(
+                div()
+                    .id("lista-de-bots")
+                    .debug_selector(|| "lista-de-bots".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .py_1()
+                    .children(bots),
+            )
             // Entre os bots e os ambientes: a lista de bots cede o espaço, e o que está embaixo não sai do lugar.
             .child(self.desenhar_entrada_de_pendencias(sessao, false, cx))
             // Ancorada embaixo: o topo da lateral e o rodapé ficam onde as provas visuais clicam.
-            .child(self.desenhar_ambientes(sessao, cx))
+            .child(self.desenhar_ambientes(sessao, compacta, cx))
             .child(
                 div()
-                    .p_3()
+                    .px_3()
+                    .py(px(if compacta { 8. } else { 12. }))
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .when(compacta, |rodape| rodape.gap_1())
                     .border_t_1()
                     .border_color(tema::divisoria())
                     .children(self.atualizacao.clone())
@@ -300,21 +314,28 @@ impl Janela {
                             )
                             .child(self.botao_de_alternar_a_barra(cx)),
                     )
-                    // Acima do "Desparear", que fica no pé da lateral, onde as provas visuais clicam.
                     .child(
-                        botao("motores", "Motores", false)
-                            .debug_selector(|| "motores".into())
-                            .when(sessao.motores.is_some(), |botao| botao.bg(tema::selecionado()).text_color(tema::texto_forte()))
-                            .on_click(cx.listener(|janela, _, _, cx| janela.abrir_motores(cx))),
-                    )
-                    .child(
-                        botao("desparear", "Desparear", false)
-                            .bg(tema::painel())
-                            .border_color(tema::painel())
+                        div()
+                            .flex()
                             .gap_2()
-                            .child(desenho::icone(Icone::Desparear, tema::texto_secundario(), 14.))
-                            .debug_selector(|| "desparear".into())
-                            .on_click(cx.listener(|janela, _, _, cx| janela.desparear(cx))),
+                            .when(!compacta, |acoes| acoes.flex_col())
+                            .child(
+                                botao("motores", "Motores", false)
+                                    .when(compacta, |botao| botao.flex_1())
+                                    .debug_selector(|| "motores".into())
+                                    .when(sessao.motores.is_some(), |botao| botao.bg(tema::selecionado()).text_color(tema::texto_forte()))
+                                    .on_click(cx.listener(|janela, _, _, cx| janela.abrir_motores(cx))),
+                            )
+                            .child(
+                                botao("desparear", "Desparear", false)
+                                    .when(compacta, |botao| botao.flex_1())
+                                    .bg(tema::painel())
+                                    .border_color(tema::painel())
+                                    .gap_2()
+                                    .child(desenho::icone(Icone::Desparear, tema::texto_secundario(), 14.))
+                                    .debug_selector(|| "desparear".into())
+                                    .on_click(cx.listener(|janela, _, _, cx| janela.desparear(cx))),
+                            ),
                     ),
             )
     }
@@ -607,7 +628,7 @@ impl Janela {
                     .child(aprovacao.resumo.clone()),
             )
             .child(botoes)
-            .child(texto_pequeno("Sem resposta, o pedido expira e a ação não roda.", tema::texto_apagado()))
+            .child(texto_pequeno("Sem resposta, o pedido expira e a ação não roda.", tema::texto_secundario()))
     }
 
     pub(super) fn desenhar_conversa(&self, sessao: &SessaoAberta, descendo: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Div {

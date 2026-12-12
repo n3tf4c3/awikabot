@@ -1017,6 +1017,7 @@ fn o_pedido_de_uma_tarefa_fica_fora_da_conversa_do_bot_que_leva_a_tarefa_e_o_par
     });
     assert!(!na_tela(&mut cx, "aprovar") && !na_tela(&mut cx, "negar") && !na_tela(&mut cx, "pedido-pendente"));
     // No lugar do cartão, a linha que diz que a tarefa espera a pessoa e leva até ela.
+    assert!(!na_tela(&mut cx, "resposta-em-pausa") && !na_tela(&mut cx, "inicio-da-conversa"));
     assert!(na_tela(&mut cx, "tarefa-do-bot") && na_tela(&mut cx, "abrir-tarefa-do-bot"));
     assert!(na_tela(&mut cx, "parar") && !na_tela(&mut cx, "enviar"), "com o bot numa tarefa, o botão é o de parar");
     // Pelo teclado também não há o que decidir aqui: o Tab não acha botão de decisão.
@@ -1890,6 +1891,34 @@ fn cada_bot_tem_o_proprio_rascunho_na_troca_pela_lista_e_pelo_aviso_do_sistema(c
     clicar(&mut cx, "bot-1");
     esperar(&mut cx, &janela, "conversa do Vigia aberta", |janela| selecionado(janela) == Some(segundo.id.as_str()));
     assert_eq!(texto_do_campo(&janela, &mut cx), "para o Vigia");
+}
+
+#[gpui::test]
+fn a_lateral_na_janela_minima_mostra_tres_bots_e_dois_ambientes(cx: &mut TestAppContext) {
+    let (_servidor, guardada, _, janela, mut cx) = abrir_com_bot(cx, "Atlas");
+    criar_bot_pela_api(&guardada, "Vigia");
+    let terceiro = criar_bot_pela_api(&guardada, "Scout");
+    for nome in ["Editorial", "Laboratório", "Pesquisa"] {
+        let _: Ambiente = enviar_direto(&guardada.credencial(), "/v1/ambientes", &AmbienteEntrada { nome: nome.into() });
+    }
+    esperar(&mut cx, &janela, "três bots e três ambientes", |janela| {
+        aberta(janela).is_some_and(|s| s.bots.len() == 3 && s.quadro.ambientes().len() == 3)
+    });
+    cx.simulate_resize(gpui::size(px(640.), px(420.)));
+    cx.run_until_parked();
+    let lista = cx.debug_bounds("lista-de-bots").unwrap();
+    let ultimo = cx.debug_bounds("bot-2").unwrap();
+    assert!(cx.debug_bounds("bot-0").unwrap().top() >= lista.top() && ultimo.bottom() <= lista.bottom(), "{ultimo:?} em {lista:?}");
+    let motores = cx.debug_bounds("motores").unwrap();
+    let desparear = cx.debug_bounds("desparear").unwrap();
+    assert!(motores.right() <= desparear.left() && desparear.bottom() <= px(420.));
+    assert!(cx.debug_bounds("ambiente-1").unwrap().bottom() <= cx.debug_bounds("lista-de-ambientes").unwrap().bottom());
+    clicar(&mut cx, "bot-2");
+    esperar(&mut cx, &janela, "terceiro bot selecionado", |j| selecionado(j) == Some(terceiro.id.as_str()));
+    cx.simulate_resize(gpui::size(px(980.), px(680.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("motores").unwrap().bottom() <= cx.debug_bounds("desparear").unwrap().top());
+    assert_eq!(cx.debug_bounds("bot-2").unwrap().size.height, px(48.));
 }
 
 #[gpui::test]

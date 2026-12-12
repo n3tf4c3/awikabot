@@ -17,8 +17,18 @@ pub struct ServidorDeTeste {
     ambiente: Vec<(&'static str, String)>,
 }
 
-fn porta_livre() -> u16 {
-    TcpListener::bind("127.0.0.1:0").expect("porta livre").local_addr().expect("endereço").port()
+fn pasta_de_teste() -> PathBuf {
+    // A porta pode se repetir entre tentativas e entre testes no mesmo processo.
+    static PROXIMA: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let numero = PROXIMA.fetch_add(1, Ordering::Relaxed);
+        let pasta = std::env::temp_dir().join(format!("awikabot-teste-rust-{}-{numero}", std::process::id()));
+        match std::fs::create_dir(&pasta) {
+            Ok(()) => return pasta,
+            Err(erro) if erro.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(erro) => panic!("pasta de dados do teste: {erro}"),
+        }
+    }
 }
 
 impl ServidorDeTeste {
@@ -34,7 +44,11 @@ impl ServidorDeTeste {
         // Entre achar uma porta livre e o servidor passar a ouvi-la, outro teste rodando ao lado
         // pode pegá-la. O servidor então sai na partida, e a saída é tentar de novo com outras portas.
         for _ in 0..5 {
-            if let Some(servidor) = Self::tentar_subir(&pacote, extras) {
+            let reserva = TcpListener::bind("127.0.0.1:0").expect("porta da API");
+            let porta = reserva.local_addr().expect("endereço").port();
+            let gancho = TcpListener::bind("127.0.0.1:0").expect("porta do gancho").local_addr().expect("endereço").port();
+            drop(reserva);
+            if let Some(servidor) = Self::tentar_subir(&pacote, extras, porta, gancho) {
                 return servidor;
             }
         }
@@ -42,15 +56,14 @@ impl ServidorDeTeste {
     }
 
     /// Sobe o servidor em duas portas livres. `None` se o processo saiu antes de responder.
-    fn tentar_subir(pacote: &Path, extras: &[(&'static str, &str)]) -> Option<Self> {
-        let porta = porta_livre();
-        let dados = std::env::temp_dir().join(format!("awikabot-teste-rust-{}-{porta}", std::process::id()));
-        std::fs::create_dir_all(&dados).expect("pasta de dados do teste");
+    fn tentar_subir(pacote: &Path, extras: &[(&'static str, &str)], porta: u16, gancho: u16) -> Option<Self> {
+        let dados = pasta_de_teste();
+        let partida = dados.join("partida.log");
         let mut ambiente = vec![
             ("NODE_ENV", "test".to_owned()),
             ("AWIKA_HOST", "127.0.0.1".to_owned()),
             ("AWIKA_PORTA", porta.to_string()),
-            ("AWIKA_PORTA_GANCHO", porta_livre().to_string()),
+            ("AWIKA_PORTA_GANCHO", gancho.to_string()),
             ("AWIKA_DADOS", dados.display().to_string()),
             ("AWIKA_MOTOR", "simulado".to_owned()),
         ];
@@ -59,7 +72,7 @@ impl ServidorDeTeste {
             .arg(pacote)
             .envs(ambiente.iter().cloned())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(std::fs::File::create(&partida).expect("registro da partida"))
             .stderr(Stdio::null())
             .spawn()
             .expect("o Node precisa estar no PATH para subir o servidor");
@@ -68,14 +81,13 @@ impl ServidorDeTeste {
         let api = Api::new();
         let limite = Instant::now() + Duration::from_secs(15);
         loop {
-            let respondeu = api.saude(&servidor.base).is_ok();
-            // O processo é conferido depois da resposta: se a porta ficou com outro teste, quem
-            // respondeu foi o servidor dele, e o daqui já saiu. Ao soltar `servidor`, a pasta de
-            // dados desta tentativa é apagada.
+            // Outro servidor pode responder à saúde antes que o nosso Node tente abrir a porta.
+            // Só o processo desta tentativa escreve a confirmação do listen neste arquivo.
             if matches!(servidor.processo.try_wait(), Ok(Some(_))) {
                 return None;
             }
-            if respondeu {
+            let registro = std::fs::read_to_string(&partida).expect("ler a partida do servidor");
+            if registro.contains(&format!("ouvindo em 127.0.0.1:{porta},")) && api.saude(&servidor.base).is_ok() {
                 return Some(servidor);
             }
             assert!(Instant::now() < limite, "o servidor não respondeu em 15 s");
@@ -93,6 +105,16 @@ impl ServidorDeTeste {
             .expect("código na saída do comando parear")
             .to_owned()
     }
+}
+
+#[test]
+fn uma_api_ja_saudavel_na_porta_nao_passa_pelo_servidor_do_teste() {
+    let primeiro = ServidorDeTeste::subir();
+    let porta = primeiro.base.rsplit_once(':').unwrap().1.parse().unwrap();
+    let gancho = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    assert!(ServidorDeTeste::tentar_subir(&primeiro.pacote, &[], porta, gancho).is_none());
+    assert!(primeiro.dados.is_dir());
+    Api::new().saude(&primeiro.base).expect("a tentativa não afetou o primeiro servidor");
 }
 
 impl Drop for ServidorDeTeste {
