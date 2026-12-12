@@ -685,7 +685,7 @@ impl CampoDeTexto {
         let tamanho = estilo.font_size.to_pixels(window.rem_size());
         let vazio = self.edicao.texto().is_empty();
         let (mostrado, cor): (SharedString, Hsla) = if vazio {
-            (self.dica.clone(), tema::texto_apagado().into())
+            (self.dica.clone(), tema::texto_secundario().into())
         } else if self.mascarado {
             (mascarar(self.edicao.texto()).into(), estilo.color)
         } else {
@@ -918,12 +918,14 @@ impl Render for CampoDeTexto {
             SelecionarInicio => Movimento::Inicio, true;
             SelecionarFim => Movimento::Fim, true;
         );
+        // Na conversa o contorno de foco envolve também o botão de envio.
+        let compositor = !de_uma_linha && self.enter_confirma;
         base.w_full()
             .px_2()
             .overflow_hidden()
             .bg(tema::elevado())
             .border_1()
-            .border_color(borda)
+            .border_color(if compositor { tema::elevado() } else { borda })
             .rounded_md()
             .text_size(px(tema::TAMANHO_DO_TEXTO))
             .line_height(px(tema::ALTURA_DA_LINHA))

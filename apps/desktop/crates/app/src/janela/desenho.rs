@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use awikabot_cliente::aprovacoes::{Item, Situacao, intercalar, rotulo_do_desfecho, situacao_do_bot};
+use awikabot_cliente::catalogo::{motor_e_modelo, nome_do_motor};
 use awikabot_cliente::contrato::{
     Aprovacao, AprovacaoEstado, Bot, ColunaDaTarefa, DecisaoAprovacaoDecisao, Mensagem, MensagemEstado, MensagemPapel,
 };
@@ -11,7 +12,8 @@ use awikabot_cliente::fluxo::Conexao;
 use awikabot_cliente::quadro::frase_da_tarefa_do_bot_em;
 use awikabot_cliente::recarga::Carga;
 use gpui::{
-    Animation, AnimationExt, AnyElement, AnyView, App, Context, ElementId, Entity, FocusHandle, SharedString, Window, div, prelude::*, px,
+    Animation, AnimationExt, AnyElement, AnyView, App, Context, ElementId, Entity, FocusHandle, Focusable, SharedString, Window, div,
+    prelude::*, px,
 };
 
 use super::{AcionarBotao, CONTEXTO_DA_DECISAO, Janela, Lugar, SessaoAberta, no_fim, respondendo};
@@ -123,6 +125,14 @@ fn olhar_na_lista(situacao: Option<Situacao>) -> Olhar {
     }
 }
 
+fn indicador(estado: Situacao, cor: gpui::Rgba) -> gpui::Div {
+    let tinta = match estado {
+        Situacao::AguardandoAprovacao => tema::estado_de_aviso(),
+        Situacao::Respondendo => cor,
+    };
+    div().flex_none().size(px(7.)).rounded_full().bg(tinta)
+}
+
 /// O fantasminha de um bot, que flutua enquanto ele responde.
 fn fantasminha_do_bot(id: impl Into<ElementId>, bot: &Bot, situacao: Option<Situacao>, largura: f32) -> AnyElement {
     let figura = desenho::fantasminha(cor_de(bot), largura, olhar_na_lista(situacao));
@@ -196,27 +206,47 @@ impl Janela {
             let (credencial, id) = (credencial.clone(), bot.id.clone());
             // Bot parado à espera da pessoa vem antes de "respondendo": é o que ela precisa saber.
             let situacao = situacao_do_bot(bot, &sessao.aprovacoes);
-            let rotulo = situacao.map(|situacao| {
-                let cor = match situacao {
-                    Situacao::AguardandoAprovacao => tema::estado_de_aviso(),
-                    Situacao::Respondendo => tema::texto_secundario(),
-                };
-                texto_pequeno(situacao.rotulo(), cor).flex_none()
-            });
+            let cor = cor_de(bot);
+            let fundo = tema::superficie_do_bot(cor);
+            let rotulo = situacao.map_or_else(|| nome_do_motor(sessao.catalogo.as_ref(), &bot.motor), |s| s.rotulo().to_owned());
+            let legenda = if escolhido { tema::legenda(fundo) } else { tema::legenda(tema::painel()) };
             div()
                 .id(("bot", indice))
                 .debug_selector(move || format!("bot-{indice}"))
-                .px_3()
-                .py_1p5()
+                .mx_2()
+                .my(px(2.))
+                .h(px(48.))
+                .px_2()
+                .rounded_lg()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_3()
                 .cursor_pointer()
-                .when(escolhido, |linha| linha.bg(tema::selecionado()).text_color(tema::texto_forte()))
+                .when(escolhido, |linha| linha.bg(fundo).border_1().border_color(cor.opacity(0.36)))
                 .when(!escolhido, |linha| linha.hover(|estilo| estilo.bg(tema::sob_o_mouse())))
-                .child(fantasminha_do_bot(("flutua", indice), bot, situacao, 14.))
-                .child(div().flex_1().min_w_0().truncate().child(bot.nome.clone()))
-                .children(rotulo)
+                .child(fantasminha_do_bot(("flutua", indice), bot, situacao, 30.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(tema::texto_forte())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(bot.nome.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .when_some(situacao, |linha, estado| linha.child(indicador(estado, cor)))
+                                .child(texto_pequeno(rotulo, legenda).min_w_0().truncate()),
+                        ),
+                )
                 .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_na_lista(&credencial, id.clone(), cx)))
         });
 
@@ -231,16 +261,11 @@ impl Janela {
                     .justify_between()
                     .border_b_1()
                     .border_color(tema::divisoria())
+                    .child(div().flex().items_center().gap_2().child(desenho::orquestrador(25.)).child(
+                        div().text_size(px(16.)).text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child("Bots"),
+                    ))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(desenho::orquestrador(18.))
-                            .child(div().text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child("Bots")),
-                    )
-                    .child(
-                        botao("novo-bot", "Novo bot", false)
+                        botao("novo-bot", "+  Novo bot", false)
                             .debug_selector(|| "novo-bot".into())
                             .on_click(cx.listener(|janela, _, _, cx| janela.abrir_formulario(None, cx))),
                     ),
@@ -265,7 +290,14 @@ impl Janela {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(texto_pequeno(estado, cor).min_w_0().truncate())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().size(px(7.)).rounded_full().bg(cor))
+                                    .child(texto_pequeno(estado, cor).min_w_0().truncate()),
+                            )
                             .child(self.botao_de_alternar_a_barra(cx)),
                     )
                     // Acima do "Desparear", que fica no pé da lateral, onde as provas visuais clicam.
@@ -277,6 +309,10 @@ impl Janela {
                     )
                     .child(
                         botao("desparear", "Desparear", false)
+                            .bg(tema::painel())
+                            .border_color(tema::painel())
+                            .gap_2()
+                            .child(desenho::icone(Icone::Desparear, tema::texto_secundario(), 14.))
                             .debug_selector(|| "desparear".into())
                             .on_click(cx.listener(|janela, _, _, cx| janela.desparear(cx))),
                     ),
@@ -320,9 +356,9 @@ impl Janela {
                 .justify_center()
                 .rounded_md()
                 .cursor_pointer()
-                .when(escolhido, |linha| linha.bg(tema::selecionado()))
+                .when(escolhido, |linha| linha.bg(tema::superficie_do_bot(cor_de(bot))).border_1().border_color(cor_de(bot).opacity(0.36)))
                 .when(!escolhido, |linha| linha.hover(|estilo| estilo.bg(tema::sob_o_mouse())))
-                .child(fantasminha_do_bot(("flutua", indice), bot, situacao, 22.))
+                .child(fantasminha_do_bot(("flutua", indice), bot, situacao, 28.))
                 .children(marca)
                 .tooltip(dica(nome))
                 .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_na_lista(&credencial, id.clone(), cx)))
@@ -403,20 +439,29 @@ impl Janela {
         nome_do_bot: &str,
         cor_do_bot: gpui::Rgba,
         de_quem_pede: &'static str,
+        pedidos: &[&Aprovacao],
     ) -> gpui::Div {
         let da_pessoa = mensagem.papel == MensagemPapel::Usuario;
         let quem = if da_pessoa {
-            texto_pequeno(de_quem_pede, tema::texto_secundario())
+            texto_pequeno(de_quem_pede, tema::legenda(tema::fundo_da_pergunta())).font_weight(gpui::FontWeight::SEMIBOLD)
         } else {
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(desenho::fantasminha(cor_do_bot, 10., Olhar::Parado))
-                .child(texto_pequeno(nome_do_bot.to_owned(), tema::texto_secundario()))
+            div().flex().items_center().gap_1p5().child(desenho::fantasminha(cor_do_bot, 20., Olhar::Parado)).child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(tema::texto_forte())
+                    .child(nome_do_bot.to_owned()),
+            )
         };
         // Enquanto a resposta chega, o orquestrador vai comendo o caminho com o bot atrás dele.
         let estado = rotulo_do_estado(mensagem).map(|(texto, cor)| {
+            if mensagem.estado == MensagemEstado::EmAndamento
+                && pedidos.iter().any(|pedido| pedido.estado == AprovacaoEstado::Pendente && pedido.mensagem_id == mensagem.id)
+            {
+                return texto_pequeno("Resposta em pausa até sua decisão", tema::estado_de_aviso())
+                    .debug_selector(|| "resposta-em-pausa".into());
+            }
             let linha = div().flex().items_center().gap_2();
             let linha = if mensagem.estado == MensagemEstado::EmAndamento {
                 let id = SharedString::from(format!("carregando-{}", mensagem.id));
@@ -426,21 +471,36 @@ impl Janela {
             };
             linha.child(texto_pequeno(texto, cor))
         });
-        div()
-            .w_full()
+        let bloco = div()
             .min_w_0()
-            .flex_none()
             .flex()
             .flex_col()
             .gap_1()
-            .p_3()
-            .rounded_md()
-            .when(da_pessoa, |bloco| bloco.bg(tema::elevado()))
+            .when(da_pessoa, |bloco| {
+                bloco
+                    .debug_selector(|| "pergunta".into())
+                    .max_w(gpui::relative(0.86))
+                    .px_4()
+                    .py_2p5()
+                    .rounded_xl()
+                    .rounded_tr_sm()
+                    .bg(tema::fundo_da_pergunta())
+            })
+            .when(!da_pessoa, |bloco| bloco.w_full().gap_2())
             .child(quem)
             .when(!mensagem.texto.is_empty(), |bloco| {
-                bloco.child(div().w_full().min_w_0().whitespace_normal().text_color(tema::texto()).child(mensagem.texto.clone()))
+                bloco.child(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_size(px(14.))
+                        .line_height(px(22.))
+                        .text_color(if da_pessoa { tema::texto_forte() } else { tema::texto() })
+                        .child(mensagem.texto.clone()),
+                )
             })
-            .children(estado)
+            .children(estado);
+        div().w_full().min_w_0().flex_none().flex().flex_col().when(da_pessoa, |linha| linha.items_end()).child(bloco)
     }
 
     /// Um botão do cartão de aprovação. Decide pelo clique e, com o teclado nele, por Enter ou
@@ -550,7 +610,7 @@ impl Janela {
             .child(texto_pequeno("Sem resposta, o pedido expira e a ação não roda.", tema::texto_apagado()))
     }
 
-    pub(super) fn desenhar_conversa(&self, sessao: &SessaoAberta, descendo: bool, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn desenhar_conversa(&self, sessao: &SessaoAberta, descendo: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let bot = sessao.selecionado.as_ref().and_then(|id| sessao.bots.iter().find(|bot| &bot.id == id));
         let aviso = sessao
             .aviso
@@ -574,10 +634,20 @@ impl Janela {
                     div()
                         .flex_1()
                         .flex()
+                        .flex_col()
+                        .gap_3()
                         .items_center()
                         .justify_center()
                         .text_color(tema::texto_secundario())
-                        .child("Nenhum bot ainda. Crie um em \"Novo bot\"."),
+                        .child(desenho::orquestrador(64.))
+                        .child(
+                            div()
+                                .text_size(px(18.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(tema::texto_forte())
+                                .child("Seu primeiro bot"),
+                        )
+                        .child("Clique em “Novo bot” para começar."),
                 )
                 .children(aviso);
         };
@@ -593,7 +663,7 @@ impl Janela {
             (None, Some(MensagemEstado::EmAndamento)) => Olhar::Frente,
             _ => Olhar::Parado,
         };
-        let figura = desenho::fantasminha(cor_do_bot, 18., olhar);
+        let figura = desenho::retrato(cor_do_bot, 80., olhar);
         let figura = if olhar == Olhar::Frente {
             desenho::flutuando("flutua-no-alto", figura).into_any_element()
         } else {
@@ -603,10 +673,12 @@ impl Janela {
         let da_conversa = sessao.aprovacoes.da_conversa_do_bot(&bot.id);
         let itens = intercalar(&sessao.conversa.mensagens, &da_conversa);
         let itens = itens.iter().enumerate().map(|(indice, item)| match item {
-            Item::Mensagem(mensagem) => Self::desenhar_mensagem(mensagem, &bot.nome, cor_do_bot, "Você"),
+            Item::Mensagem(mensagem) => Self::desenhar_mensagem(mensagem, &bot.nome, cor_do_bot, "Você", &da_conversa),
             Item::Aprovacao(aprovacao) => self.desenhar_aprovacao(sessao, aprovacao, indice, cx),
         });
         let itens: Vec<gpui::Div> = itens.collect();
+        // Só sugerir a primeira mensagem depois que o histórico chegou.
+        let vazia = !sessao.leitura.abrir_no_fim && itens.is_empty() && bot.tarefa_ativa.is_none() && !sessao.conversa.tem_mais;
         // O bot está rodando uma tarefa: a conversa dele diz qual, e se ela espera a pessoa, e leva
         // até lá. O cartão do pedido, com os botões, só existe na tarefa aberta.
         let da_tarefa = bot.tarefa_ativa.as_deref().map(|tarefa_id| {
@@ -681,8 +753,16 @@ impl Janela {
                 .debug_selector(|| "parar".into())
                 .on_click(cx.listener(|janela, _, _, cx| janela.parar(cx)))
         } else {
-            botao("enviar", "Enviar", true).debug_selector(|| "enviar".into()).on_click(cx.listener(|janela, _, _, cx| janela.enviar(cx)))
+            botao("enviar", "Enviar", true)
+                .debug_selector(|| "enviar".into())
+                .gap_1p5()
+                .child(desenho::icone(Icone::Enviar, tema::texto_no_destaque(), 14.))
+                .on_click(cx.listener(|janela, _, _, cx| janela.enviar(cx)))
         };
+        let faixa = tema::superficie_do_bot(cor_do_bot);
+        let gradiente = gpui::linear_gradient(90., gpui::linear_color_stop(faixa, 0.), gpui::linear_color_stop(tema::painel(), 1.));
+        let identificacao = motor_e_modelo(sessao.catalogo.as_ref(), bot);
+        let foco = sessao.compositor.focus_handle(cx).is_focused(window);
 
         // Sem largura mínima zero, um texto longo empurra a coluna para fora da janela em vez de quebrar.
         div()
@@ -693,21 +773,51 @@ impl Janela {
             .flex_col()
             .child(
                 div()
-                    .p_3()
+                    .flex_none()
+                    .px_4()
+                    .py_1p5()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
+                    .bg(gradiente)
                     .border_b_1()
-                    .border_color(tema::divisoria())
+                    .border_color(cor_do_bot.opacity(0.18))
                     .child(figura)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_color(tema::texto_forte())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(bot.nome.clone()),
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(20.))
+                                    .line_height(px(26.))
+                                    .text_color(tema::texto_forte())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(bot.nome.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id("motor-da-conversa")
+                                    .debug_selector(|| "motor-da-conversa".into())
+                                    .truncate()
+                                    .text_color(tema::legenda(faixa))
+                                    .child(identificacao.clone())
+                                    .tooltip(dica(identificacao)),
+                            )
+                            .when_some(situacao, |cabecalho, estado| {
+                                cabecalho.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(indicador(estado, cor_do_bot))
+                                        .child(texto_pequeno(estado.rotulo(), tema::texto_forte()).truncate()),
+                                )
+                            }),
                     )
                     .child(
                         botao("editar-bot", "Editar", false)
@@ -727,14 +837,43 @@ impl Janela {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&sessao.leitura.rolagem)
-                            .p_4()
+                            .px_6()
+                            .py_4()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .items_center()
+                            .gap_5()
+                            .when(vazia, |lista| {
+                                lista.child(
+                                    div()
+                                        .flex_1()
+                                        .w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap_3()
+                                        .debug_selector(|| "inicio-da-conversa".into())
+                                        .child(desenho::retrato(cor_do_bot, 144., Olhar::Parado))
+                                        .child(
+                                            div()
+                                                .text_size(px(18.))
+                                                .line_height(px(24.))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(tema::texto_forte())
+                                                .child("Comece a conversa"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(tema::texto_secundario())
+                                                .child("Enter envia  ·  Shift + Enter pula uma linha"),
+                                        ),
+                                )
+                            })
                             // A ordem dos filhos é a que `posicao_na_conversa` conta: a linha da
                             // tarefa vem depois de todos os itens.
                             .children(anteriores)
-                            .children(itens)
+                            .children(itens.into_iter().map(|item| item.max_w(px(800.))))
                             .children(da_tarefa),
                     )
                     .children(descer),
@@ -744,14 +883,20 @@ impl Janela {
             .children(recusa)
             .child(
                 div()
-                    .p_3()
+                    .flex_none()
+                    .mx_4()
+                    .mb_3()
+                    .mt_1()
+                    .p_2()
                     .flex()
                     .items_end()
                     .gap_2()
-                    .border_t_1()
-                    .border_color(tema::divisoria())
+                    .bg(tema::elevado())
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(if foco { tema::destaque() } else { tema::borda_de_controle() })
                     .child(div().flex_1().min_w_0().child(sessao.compositor.clone()))
-                    .child(acao.flex_none()),
+                    .child(acao.flex_none().rounded_lg().h(px(32.))),
             )
     }
 }

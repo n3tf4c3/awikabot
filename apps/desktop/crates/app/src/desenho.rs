@@ -104,8 +104,43 @@ pub fn pintar_fantasminha(bounds: Bounds<Pixels>, corpo: Rgba, olhar: Olhar, win
     contorno.close();
     pintar(window, contorno, corpo);
 
+    // Abaixo de 20 px, como no trem, preservar a silhueta simples. Nos retratos maiores
+    // a luz no topo, a sombra na lateral e o visor dão volume sem perder a cor do bot.
+    let retrato = bounds.size.width >= px(20.);
+    if retrato {
+        let mut sombra = PathBuilder::fill();
+        sombra.move_to(g.p(22., 11.));
+        sombra.line_to(g.p(22., 22.));
+        sombra.arc_to(babado, px(0.), false, true, g.p(22. - 20. / 3., 22.));
+        sombra.curve_to(g.p(22., 11.), g.p(21., 21.));
+        sombra.close();
+        pintar(window, sombra, tema::pupila().opacity(0.18));
+        let mut luz = PathBuilder::stroke(g.medida(1.25));
+        luz.move_to(g.p(5.6, 6.5));
+        luz.curve_to(g.p(11., 3.2), g.p(7.5, 3.7));
+        pintar(window, luz, tema::olho().opacity(0.52));
+
+        let mut visor = PathBuilder::fill();
+        visor.move_to(g.p(8.5, 6.5));
+        visor.line_to(g.p(15.5, 6.5));
+        visor.arc_to(g.raio(5.), px(0.), false, true, g.p(15.5, 16.5));
+        visor.line_to(g.p(8.5, 16.5));
+        visor.arc_to(g.raio(5.), px(0.), false, true, g.p(8.5, 6.5));
+        visor.close();
+        pintar(window, visor, tema::pupila());
+        if matches!(olhar, Olhar::Parado | Olhar::Frente) {
+            let mut sorriso = PathBuilder::stroke(g.medida(1.));
+            sorriso.move_to(g.p(10., 18.5));
+            sorriso.curve_to(g.p(14., 18.5), g.p(12., 21.));
+            pintar(window, sorriso, tema::pupila());
+        }
+    }
+
     traco(window, g.medida(1.6), &[g.p(12., 1.5), g.p(12., -1.2)], corpo);
     elipse(window, g.p(12., -2.), g.raio(1.6), corpo);
+    if retrato {
+        elipse(window, g.p(11.6, -2.4), g.raio(0.65), tema::olho());
+    }
 
     match olhar {
         Olhar::Xis => {
@@ -118,7 +153,7 @@ pub fn pintar_fantasminha(bounds: Bounds<Pixels>, corpo: Rgba, olhar: Olhar, win
         Olhar::Fechados => {
             let largura = g.medida(1.6);
             for x in [5.8, 13.2] {
-                traco(window, largura, &[g.p(x, 12.2), g.p(x + 5., 12.2)], tema::pupila());
+                traco(window, largura, &[g.p(x, 12.2), g.p(x + 5., 12.2)], if retrato { tema::olho() } else { tema::pupila() });
             }
         }
         Olhar::Parado | Olhar::Frente | Olhar::Cima => {
@@ -131,9 +166,41 @@ pub fn pintar_fantasminha(bounds: Bounds<Pixels>, corpo: Rgba, olhar: Olhar, win
                 let raios = point(g.medida(2.7), g.medida(3.3));
                 elipse(window, g.p(x, 11.5), raios, tema::olho());
                 elipse(window, g.p(x + dx, 11.5 + dy), g.raio(1.45), tema::pupila());
+                if retrato {
+                    elipse(window, g.p(x + dx - 0.45, 11. + dy), g.raio(0.5), tema::olho());
+                }
             }
         }
     }
+}
+
+/// Retrato do cabeçalho e da conversa vazia, com luz ao fundo e duas estrelas.
+pub fn retrato(cor: Rgba, largura: f32, olhar: Olhar) -> Canvas<()> {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let g = Grade::de(bounds, 80., 0.);
+            for (raio, intensidade) in [(35., 0.06), (29., 0.10)] {
+                elipse(window, g.p(40., 36.), g.raio(raio), cor.opacity(intensidade));
+            }
+            for (x, y, r) in [(10., 24., 6.), (70., 46., 4.5)] {
+                let mut estrela = PathBuilder::fill();
+                estrela.move_to(g.p(x, y - r));
+                for (dx, dy) in [(r, 0.), (0., r), (-r, 0.), (0., -r)] {
+                    estrela.curve_to(g.p(x + dx, y + dy), g.p(x, y));
+                }
+                estrela.close();
+                pintar(window, estrela, cor);
+            }
+            elipse(window, g.p(64., 16.), g.raio(1.8), cor);
+            elipse(window, g.p(15., 54.), g.raio(1.3), cor);
+            let figura = Bounds::new(g.p(16., 6.), size(g.medida(48.), g.medida(60.)));
+            pintar_fantasminha(figura, cor, olhar, window);
+        },
+    )
+    .flex_none()
+    .w(px(largura))
+    .h(px(largura * 0.9))
 }
 
 /// O orquestrador: um corpo redondo que abre a boca para a direita, um olho e a antena da família,
@@ -288,6 +355,8 @@ pub fn trem(id: impl Into<gpui::ElementId>, cor_do_bot: Rgba, altura: f32) -> im
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icone {
     Mais,
+    Enviar,
+    Pasta,
     /// A barra lateral com uma seta para a esquerda: recolher.
     Recolher,
     /// A mesma barra com a seta para a direita: abrir.
@@ -304,6 +373,18 @@ fn pintar_icone(bounds: Bounds<Pixels>, qual: Icone, cor: Rgba, window: &mut Win
     let g = Grade::de(bounds, 16., 0.);
     let largura = g.medida(1.5);
     match qual {
+        Icone::Enviar => {
+            traco(window, largura, &[g.p(8., 14.), g.p(8., 2.5)], cor);
+            traco(window, largura, &[g.p(2.5, 8.), g.p(8., 2.5), g.p(13.5, 8.)], cor);
+        }
+        Icone::Pasta => {
+            traco(
+                window,
+                largura,
+                &[g.p(1.5, 13.), g.p(1.5, 3.), g.p(6., 3.), g.p(8., 5.), g.p(14.5, 5.), g.p(14.5, 13.), g.p(1., 13.)],
+                cor,
+            );
+        }
         Icone::Mais => {
             traco(window, largura, &[g.p(8., 3.), g.p(8., 13.)], cor);
             traco(window, largura, &[g.p(3., 8.), g.p(13., 8.)], cor);

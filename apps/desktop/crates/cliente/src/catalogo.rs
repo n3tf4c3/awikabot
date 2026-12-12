@@ -49,13 +49,18 @@ pub const ROTULO_MODELO_PADRAO: &str = "modelo padrão";
 /// catálogo sugere sai com o nome de lá; o que ele não tem, e o de quando não há catálogo, com o
 /// próprio id.
 pub fn rotulo_do_bot(catalogo: Option<&Catalogo>, bot: &Bot) -> String {
+    format!("{} · {}", bot.nome, motor_e_modelo(catalogo, bot))
+}
+
+/// A mesma identificação do motor e do modelo no cabeçalho da conversa.
+pub fn motor_e_modelo(catalogo: Option<&Catalogo>, bot: &Bot) -> String {
     let modelo = match bot.modelo.as_deref() {
         None => ROTULO_MODELO_PADRAO,
         Some(id) => motor_do_catalogo(catalogo, &bot.motor)
             .and_then(|motor| motor.modelos.iter().find(|modelo| modelo.id == id))
             .map_or(id, |modelo| modelo.nome.as_str()),
     };
-    format!("{} · {} · {modelo}", bot.nome, nome_do_motor(catalogo, &bot.motor))
+    format!("{} · {modelo}", nome_do_motor(catalogo, &bot.motor))
 }
 
 /// Os motores em que dá para criar um bot. Sem nenhum pronto, só o motor padrão.
