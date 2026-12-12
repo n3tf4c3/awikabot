@@ -1866,6 +1866,7 @@ fn na_tarefa_aberta_o_cartao_do_pedido_aprova_e_nega_pelo_clique_e_pelo_teclado(
             pendentes[0].clone()
         });
         assert_eq!(pedidos_com_botoes(&janela, cx), std::slice::from_ref(&pedido.id));
+        assert!(na_tela(cx, "resposta-em-pausa"), "a resposta espera a decisão na tarefa aberta");
         (tarefa, pedido)
     };
     let estado = |janela: &Janela, pedido: &Aprovacao| aberta(janela)?.aprovacoes.obter(&pedido.id).map(|aprovacao| aprovacao.estado);
@@ -1879,6 +1880,7 @@ fn na_tarefa_aberta_o_cartao_do_pedido_aprova_e_nega_pelo_clique_e_pelo_teclado(
         });
         // Resolvido, o cartão vira uma linha da conversa da tarefa.
         assert!(!na_tela(cx, "aprovar") && !na_tela(cx, "pedido-pendente") && na_tela(cx, "pedido-resolvido"));
+        assert!(!na_tela(cx, "resposta-em-pausa"), "a decisão encerrou a pausa");
         assert_eq!(pedidos_com_botoes(&janela, cx), Vec::<String>::new());
     };
 

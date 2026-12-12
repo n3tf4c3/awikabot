@@ -53,6 +53,9 @@ O roteiro de release do desktop, etapa por etapa, está em `docs/release-desktop
 
 ## Janela e testes
 
+- **Lateral em janelas baixas**. Com menos de 540 pontos de altura, a barra aberta reduz os espaçamentos, coloca “Motores” e “Desparear” lado a lado e mostra até dois ambientes antes de rolar. A lista de bots e a de ambientes rolam separadamente. A barra recolhida continua igual.
+- **Isolamento dos testes de contrato e janela**. Cada tentativa de `ServidorDeTeste` cria uma pasta exclusiva. Antes de consultar a saúde, o teste espera o próprio Node anunciar que está ouvindo na porta escolhida. Se a mensagem de partida mudar em `apps/server/src/main.ts`, ajuste também a conferência em `servidor_de_teste.rs`. O teste `uma_api_ja_saudavel_na_porta_nao_passa_pelo_servidor_do_teste` força a disputa pela mesma porta.
+
 - **Janela testada pelo teclado e pelo mouse**: os testes de `janela.rs` digitam, apertam teclas e clicam nos botões de verdade pelo apoio de testes da GPUI, contra o servidor de verdade. Botão novo ganha um nome de teste (`debug_selector`) e um teste que clica nele. O que só a tela mostra, como quebra de linha e encaixe, é conferido com `scripts/desktop-prova-visual.ps1` no Windows e com `scripts/macos/prova-visual.sh` no macOS, na CI. As duas clicam por coordenada, as mesmas na área de dentro da janela: mudou o desenho da tela, conferem-se as duas.
 
 ## Campo de texto e formulário

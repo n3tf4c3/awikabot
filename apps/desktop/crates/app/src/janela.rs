@@ -1676,7 +1676,7 @@ impl Render for Janela {
                         Lugar::Quadro(aberto) => self.desenhar_quadro(sessao, aberto, descendo_na_tarefa, cx),
                     },
                 };
-                div().size_full().flex().child(self.desenhar_lateral(sessao, cx)).child(central)
+                div().size_full().flex().child(self.desenhar_lateral(sessao, window, cx)).child(central)
             }
         };
         div()

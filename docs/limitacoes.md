@@ -78,7 +78,7 @@ O que o awikabot ainda não faz, o que só foi provado em parte e o que nunca fo
 
 ## Desktop
 
-- A conversa com os avatares maiores foi vista no Windows em 11/12 nos temas claro e escuro, com o motor simulado e um histórico de exemplo. Em 640 × 420, com a lateral aberta e dois ambientes, cabe um bot inteiro e parte do segundo. A lista tem rolagem. O roteiro do macOS teve as coordenadas atualizadas e a sintaxe conferida, sem execução em um Mac.
+- A conversa com os avatares maiores foi vista no Windows em 11/12 nos temas claro e escuro, com o motor simulado. Em 640 × 420, a captura `64` da prova do Windows mostra três bots inteiros e dois ambientes na barra aberta, com rolagem para os demais. A captura `38` mostra a pausa da resposta na tarefa aberta. A janela mínima no macOS tem teste de layout pela GPUI, sem captura no roteiro do Mac.
 
 - Para a conferência de tentativa valer, atualizar o servidor primeiro. Servidores antigos ignoram `tentativa` e clientes antigos só conseguem aprovar a primeira entrega no servidor novo. A autoria das revisões anteriores não está registrada. O histórico usa texto neutro. As mudanças de 11/12 foram verificadas em testes no Windows, sem prova visual nova, motor real ou execução no macOS.
 

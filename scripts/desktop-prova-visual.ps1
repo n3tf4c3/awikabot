@@ -56,6 +56,8 @@ public static class JanelaDoApp {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hwnd, StringBuilder sb, int max);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr depois, int x, int y, int largura, int altura, uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int comando);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT ponto);
@@ -154,6 +156,21 @@ function Rolar([int]$x, [int]$y, [int]$entalhes) {
         Start-Sleep -Milliseconds 30
     }
     Start-Sleep -Milliseconds 400
+}
+function RedimensionarJanelaDaProva([int]$largura, [int]$altura) {
+    $fora = New-Object JanelaDoApp+RECT
+    $dentro = New-Object JanelaDoApp+RECT
+    if (-not [JanelaDoApp]::GetWindowRect($script:janela, [ref]$fora) -or
+        -not [JanelaDoApp]::GetClientRect($script:janela, [ref]$dentro)) { throw 'falha ao medir a janela' }
+    $larguraExterna = $largura + ($fora.Right - $fora.Left) - $dentro.Right
+    $alturaExterna = $altura + ($fora.Bottom - $fora.Top) - $dentro.Bottom
+    # SWP_NOMOVE, SWP_NOZORDER e SWP_NOACTIVATE mantêm a posição e o foco.
+    if (-not [JanelaDoApp]::SetWindowPos($script:janela, [IntPtr]::Zero, 0, 0, $larguraExterna, $alturaExterna, 0x16)) {
+        throw 'falha ao redimensionar a janela'
+    }
+    Start-Sleep -Milliseconds 700
+    if (-not [JanelaDoApp]::GetClientRect($script:janela, [ref]$dentro) -or
+        $dentro.Right -ne $largura -or $dentro.Bottom -ne $altura) { throw "a janela nao chegou a ${largura}x${altura}" }
 }
 function Capturar([string]$nome) {
     $r = New-Object JanelaDoApp+RECT
@@ -746,6 +763,13 @@ try {
     Tecla 0x1B
     Start-Sleep -Milliseconds 500
     "pedidos pendentes da ultima tarefa, que a prova nao decidiu: $(@(PedidosPendentesDaTarefa $t6.id $outro.token).Count)"
+
+    # Três bots inteiros e dois ambientes na altura mínima. Voltar ao tamanho dos cliques.
+    $null = Pedir 'POST' '/v1/ambientes' @{ nome = 'Segundo ambiente' } $outro.token
+    Clicar 120 85
+    RedimensionarJanelaDaProva 640 420
+    Capturar '64-lateral-compacta.png'
+    RedimensionarJanelaDaProva 980 680
 
     # --- Desparear com o servidor fora do ar: a tela diz que o acesso pode continuar -----
     "aparelhos ativos no servidor antes de desparear: $(AparelhosAtivos)"
