@@ -45,7 +45,7 @@ beforeAll(async () => {
 afterAll(async () => {
   servidor.closeAllConnections();
   await new Promise<void>((fim) => servidor.close(() => fim()));
-  rmSync(raiz, { recursive: true, force: true });
+  rmSync(raiz, { recursive: true, force: true, maxRetries: 5 });
 });
 
 const AFIRMACAO: PerguntaEntrada = {
@@ -175,9 +175,12 @@ describe('o juiz no Claude Code', () => {
 
   it('a resposta atrasada sobe um degrau, e o turno é parado', async () => {
     const { juiz } = juizNoClaude({ CLAUDE_DE_MENTIRA_ATRASO_MS: '10000' }, { prazoMs: 500 });
+    const decidir = vi.fn(juiz.decidir);
     const inicio = Date.now();
-    expect(await subirEscada([juiz], AFIRMACAO)).toEqual({ quem: 'pessoa', tentativas: [{ decisor: 'juiz:claude-code/haiku', razao: 'atrasada' }] });
+    expect(await subirEscada([{ ...juiz, decidir }], AFIRMACAO)).toEqual({ quem: 'pessoa', tentativas: [{ decisor: 'juiz:claude-code/haiku', razao: 'atrasada' }] });
     expect(Date.now() - inicio).toBeLessThan(5000);
+    // A escada já voltou, mas o processo pode continuar usando a pasta até o fim do turno.
+    await expect(decidir.mock.results[0]?.value).rejects.toThrow('o turno do juiz terminou como parada');
   });
 
   it('o gasto que o Claude Code informa no fim do turno do juiz chega a quem perguntou, antes da decisão', async () => {

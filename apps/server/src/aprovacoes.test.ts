@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { serve } from '@hono/node-server';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import {
   EsquemaAprovacao,
   EsquemaBot,
@@ -30,25 +30,24 @@ import { criarMotorSimulado } from './motor-simulado';
 import { GestorDeTurnos } from './turnos';
 
 const pastaTemporaria = mkdtempSync(path.join(os.tmpdir(), 'awikabot-aprovacoes-'));
-const servidores: Server[] = [];
-afterAll(async () => {
-  for (const servidor of servidores) {
-    servidor.closeAllConnections();
-    await new Promise<void>((fim) => servidor.close(() => fim()));
-  }
-  rmSync(pastaTemporaria, { recursive: true, force: true });
+afterAll(() => {
+  rmSync(pastaTemporaria, { recursive: true, force: true, maxRetries: 5 });
 });
 
 const NEGADO_PELA_PESSOA = 'negado pela pessoa, ou sem resposta a tempo';
 
 async function montar(opcoes: { esperaMs?: number } = {}) {
   const banco = abrirBanco(':memory:');
+  onTestFinished(() => banco.close());
   const barramento = new Barramento();
   const aprovacoes = new GestorDeAprovacoes({ banco, barramento, esperaMs: opcoes.esperaMs });
   const ganchos = new Ganchos();
   const servidorDoGancho = serve({ fetch: criarAppDoGancho({ ganchos, aprovacoes }).fetch, hostname: '127.0.0.1', port: 0 }) as Server;
+  onTestFinished(async () => {
+    servidorDoGancho.closeAllConnections();
+    await new Promise<void>((fim) => servidorDoGancho.close(() => fim()));
+  });
   await new Promise<void>((pronto) => servidorDoGancho.once('listening', () => pronto()));
-  servidores.push(servidorDoGancho);
   const portaDoGancho = (servidorDoGancho.address() as AddressInfo).port;
 
   let esteira: Esteira | null = null;
@@ -61,6 +60,7 @@ async function montar(opcoes: { esperaMs?: number } = {}) {
     aprovacoes: { ganchos, aprovacoes, comando: 'o motor simulado não executa o gancho', porta: portaDoGancho },
     aoLiberar: () => esteira?.despachar(),
   });
+  onTestFinished(() => turnos.pararTodos());
   esteira = new Esteira({ banco, turnos, barramento, raiz: pastaTemporaria });
   const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, agenda: { agora: Date.now, reprogramar: () => undefined }, aprovacoes, limitador: new LimitadorDeTentativas() });
 

@@ -26,7 +26,7 @@ import { editarTemplate, listarTemplates } from './templates';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-banco-'));
 afterAll(() => {
-  rmSync(pasta, { recursive: true, force: true });
+  rmSync(pasta, { recursive: true, force: true, maxRetries: 5 });
 });
 
 /** O passo do plano do SQLite que toca a tabela de aprovações. */
@@ -53,7 +53,7 @@ describe('aprovações resolvidas de uma página do histórico', () => {
   it('o banco da versão anterior ganha o índice ao abrir, sem perder nada, e a consulta devolve o mesmo', () => {
     const arquivo = path.join(pasta, 'sem-indice.db');
     const VERSAO_SEM_O_INDICE = 3;
-    const antigo = abrirBanco(arquivo, VERSAO_SEM_O_INDICE);
+    using antigo = abrirBanco(arquivo, VERSAO_SEM_O_INDICE);
     // Como aquela versão gravava um bot: sem as colunas que vieram depois dela.
     const gravarBot = antigo.prepare(
       "INSERT INTO bots (id, nome, instrucoes, modelo, motor, esforco, criado_em, atualizado_em) VALUES (?, ?, '', NULL, 'claude-code', NULL, 1, 1)",
@@ -99,7 +99,7 @@ describe('banco de antes da esteira', () => {
   it('ganha as tabelas da esteira e a coluna da tarefa ao abrir, sem perder bots, mensagens, aprovações nem templates', () => {
     const arquivo = path.join(pasta, 'sem-esteira.db');
     const VERSAO_SEM_A_ESTEIRA = 8;
-    const antigo = abrirBanco(arquivo, VERSAO_SEM_A_ESTEIRA);
+    using antigo = abrirBanco(arquivo, VERSAO_SEM_A_ESTEIRA);
     const tabelas = (banco: ReturnType<typeof abrirBanco>): string[] =>
       (banco.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((linha) => linha.name);
     expect(tabelas(antigo)).not.toContain('ambientes');
@@ -288,7 +288,7 @@ describe('banco de um esquema mais novo que o servidor', () => {
     const arquivo = path.join(pasta, 'mais-novo.db');
     // Um banco gravado por uma versão futura do servidor, em modo de diário comum: ligar o WAL
     // mudaria o cabeçalho do arquivo.
-    const futuro = new DatabaseSync(arquivo);
+    using futuro = new DatabaseSync(arquivo);
     futuro.exec(`CREATE TABLE coisa_do_futuro (id TEXT PRIMARY KEY) STRICT; PRAGMA user_version = ${VERSAO_DO_ESQUEMA + 1};`);
     futuro.close();
     const antes = readFileSync(arquivo);
@@ -353,7 +353,7 @@ describe('banco da versão atual a que falta um objeto do esquema', () => {
     ['o índice das tarefas arquivadas', 'DROP INDEX tarefas_arquivadas_por_ambiente', ['tarefas_arquivadas_por_ambiente']],
   ])('sem %s, é recusado na abertura e diz o que falta', (_tipo, remover, nomes) => {
     const arquivo = path.join(pasta, `sem-${nomes[0]}.db`);
-    const banco = abrirBanco(arquivo);
+    using banco = abrirBanco(arquivo);
     banco.exec(remover);
     banco.close();
 
@@ -408,7 +408,7 @@ describe('banco de antes da revisão', () => {
   it('ganha as colunas da revisão ao abrir, sem recriar tabela e sem perder templates, tarefas nem passagens', () => {
     const arquivo = path.join(pasta, 'sem-revisao.db');
     const VERSAO_SEM_A_REVISAO = 10;
-    const antigo = abrirBanco(arquivo, VERSAO_SEM_A_REVISAO);
+    using antigo = abrirBanco(arquivo, VERSAO_SEM_A_REVISAO);
     const colunas = (banco: ReturnType<typeof abrirBanco>, tabela: string): string[] =>
       (banco.prepare(`PRAGMA table_info(${tabela})`).all() as { name: string }[]).map((coluna) => coluna.name);
     /**
@@ -541,7 +541,7 @@ describe('banco de antes do gasto', () => {
   it('ganha as colunas do gasto ao abrir, sem recriar tabela e sem perder tarefas nem passagens, e a conta de cada tarefa começa do zero', () => {
     const arquivo = path.join(pasta, 'sem-gasto.db');
     const VERSAO_SEM_O_GASTO = 11;
-    const antigo = abrirBanco(arquivo, VERSAO_SEM_O_GASTO);
+    using antigo = abrirBanco(arquivo, VERSAO_SEM_O_GASTO);
     const colunas = (banco: ReturnType<typeof abrirBanco>): string[] =>
       (banco.prepare('PRAGMA table_info(tarefas)').all() as { name: string }[]).map((coluna) => coluna.name);
     const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
@@ -656,7 +656,7 @@ describe('banco de antes das rotinas', () => {
   it('ganha as tabelas das rotinas e a coluna da rotina na tarefa, sem recriar a tabela das tarefas, e a tarefa de antes não é de rotina nenhuma', () => {
     const arquivo = path.join(pasta, 'sem-rotinas.db');
     const VERSAO_SEM_AS_ROTINAS = 12;
-    const antigo = abrirBanco(arquivo, VERSAO_SEM_AS_ROTINAS);
+    using antigo = abrirBanco(arquivo, VERSAO_SEM_AS_ROTINAS);
     const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
       banco
         .prepare(
@@ -706,7 +706,7 @@ describe('banco de antes do bot revisor', () => {
   it('ganha as colunas do bot revisor em templates sem recriar a tabela, preserva os templates de antes e aplica as chaves estrangeiras', () => {
     const arquivo = path.join(pasta, 'sem-bot-revisor.db');
     const VERSAO_SEM_BOT_REVISOR = 13;
-    const antigo = abrirBanco(arquivo, VERSAO_SEM_BOT_REVISOR);
+    using antigo = abrirBanco(arquivo, VERSAO_SEM_BOT_REVISOR);
     const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
       banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name = 'templates' ORDER BY name").all();
     antigo.exec(`
@@ -759,7 +759,7 @@ describe('banco de antes da paginação de arquivadas', () => {
   it('cria o índice parcial de arquivadas sem recriar tarefas e o plano de consulta o usa sem ordenação temporária', () => {
     const arquivo = path.join(pasta, 'sem-indice-arquivadas.db');
     const VERSAO_SEM_INDICE_ARQUIVADAS = 14;
-    const antigo = abrirBanco(arquivo, VERSAO_SEM_INDICE_ARQUIVADAS);
+    using antigo = abrirBanco(arquivo, VERSAO_SEM_INDICE_ARQUIVADAS);
     const raizes = (banco: ReturnType<typeof abrirBanco>): unknown[] =>
       banco.prepare("SELECT name, rootpage FROM sqlite_schema WHERE tbl_name = 'tarefas' AND name <> 'tarefas_arquivadas_por_ambiente' ORDER BY name").all();
     antigo.exec(`

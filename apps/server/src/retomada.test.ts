@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { serve } from '@hono/node-server';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import type { Evento } from '@awikabot/core';
 import { criarApi, type Buscar } from '../../mobile/src/lib/api';
 import { iniciarFluxoEventos, type BuscarFluxo } from '../../mobile/src/lib/fluxo-eventos';
@@ -26,11 +26,18 @@ import { criarTarefa, listarPassagens, marcarTarefasInterrompidas, moverTarefa, 
 import { GestorDeTurnos } from './turnos';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-retomada-'));
-const aoFim: (() => void | Promise<void>)[] = [];
-afterAll(async () => {
-  for (const desfazer of aoFim.reverse()) await desfazer();
-  rmSync(pasta, { recursive: true, force: true });
+afterAll(() => {
+  rmSync(pasta, { recursive: true, force: true, maxRetries: 5 });
 });
+
+// Uma asserção pode falhar antes que o próprio teste simule a queda e feche o banco.
+function bancoDoTeste(arquivo: string): Banco {
+  const banco = abrirBanco(arquivo);
+  onTestFinished(() => {
+    if (banco.isOpen) banco.close();
+  });
+  return banco;
+}
 
 /**
  * Motor que fala uma palavra a cada intervalo e nunca termina sozinho. `derrubar()` faz o papel
@@ -63,12 +70,13 @@ function criarMotorQueCai(atrasoMs = 5) {
     for (const relogio of relogios) clearInterval(relogio);
     relogios.clear();
   };
+  onTestFinished(derrubar);
   return { motor, derrubar };
 }
 
 /** O que a partida do servidor faz com o banco antes de atender: as mesmas três chamadas do `main.ts`. */
 function partir(arquivo: string): Banco {
-  const banco = abrirBanco(arquivo);
+  const banco = bancoDoTeste(arquivo);
   marcarInterrompidas(banco);
   expirarPendentesNaPartida(banco);
   marcarTarefasInterrompidas(banco);
@@ -84,7 +92,7 @@ const esperar = async (condicao: () => boolean, limiteMs = 5000): Promise<void> 
 describe('queda no meio de um turno', () => {
   it('o que já tinha chegado fica guardado, e a partida seguinte marca a resposta como falha', async () => {
     const arquivo = path.join(pasta, 'queda.db');
-    const antes = abrirBanco(arquivo);
+    const antes = bancoDoTeste(arquivo);
     const { motor, derrubar } = criarMotorQueCai();
     const turnos = new GestorDeTurnos({ banco: antes, barramento: new Barramento(), motor, limite: 4, pastaDosBots: pasta, intervaloGravacaoMs: 20 });
     const bot = criarBot(antes, { nome: 'Scout', instrucoes: '', modelo: null });
@@ -97,7 +105,6 @@ describe('queda no meio de um turno', () => {
     antes.close();
 
     const depois = partir(arquivo);
-    aoFim.push(() => depois.close());
     const [pergunta, resposta] = listarMensagens(depois, bot.id, null, 10).mensagens;
     expect(pergunta).toMatchObject({ papel: 'usuario', texto: 'conte até o fim', estado: 'completa' });
     expect(resposta?.estado).toBe('falhou');
@@ -113,7 +120,7 @@ describe('queda no meio de um turno', () => {
 
   it('sem a gravação aos poucos, a queda leva o texto inteiro', async () => {
     const arquivo = path.join(pasta, 'sem-parcial.db');
-    const antes = abrirBanco(arquivo);
+    const antes = bancoDoTeste(arquivo);
     const { motor, derrubar } = criarMotorQueCai();
     // Intervalo maior que o teste: nada é gravado antes da queda.
     const turnos = new GestorDeTurnos({ banco: antes, barramento: new Barramento(), motor, limite: 4, pastaDosBots: pasta, intervaloGravacaoMs: 60_000 });
@@ -124,7 +131,6 @@ describe('queda no meio de um turno', () => {
     antes.close();
 
     const depois = partir(arquivo);
-    aoFim.push(() => depois.close());
     expect(listarMensagens(depois, bot.id, null, 10).mensagens[1]).toMatchObject({ estado: 'falhou', texto: '' });
   });
 });
@@ -149,11 +155,7 @@ describe('queda no meio de uma tarefa', () => {
 
   it('guarda o texto que chegou, marca a tentativa como falha e não roda mais nada: a tarefa em Pronta espera a esteira ser retomada', async () => {
     const arquivo = path.join(pasta, 'queda-tarefa.db');
-    const antes = abrirBanco(arquivo);
-    // Se o caso falhar antes da queda, o banco não fica aberto segurando a pasta do teste.
-    aoFim.push(() => {
-      if (antes.isOpen) antes.close();
-    });
+    const antes = bancoDoTeste(arquivo);
     const queda = criarMotorDirigido();
     const servidor = subir(antes, queda.motor);
     expect(servidor.esteira.estado()).toEqual({ andando: true });
@@ -192,7 +194,6 @@ describe('queda no meio de uma tarefa', () => {
     antes.close();
 
     const depois = partir(arquivo);
-    aoFim.push(() => depois.close());
     const mensagens = daPrimeira(depois);
     expect(mensagens.map((m) => [m.papel, m.estado, m.tarefaId])).toEqual([
       ['usuario', 'completa', primeira],
@@ -242,8 +243,7 @@ describe('queda no meio de uma tarefa', () => {
 
 describe('parada normal do servidor', () => {
   it('espera cada turno fechar: a resposta fica como parada, com o texto que já tinha', async () => {
-    const banco = abrirBanco(':memory:');
-    aoFim.push(() => banco.close());
+    const banco = bancoDoTeste(':memory:');
     const { motor } = criarMotorQueCai();
     const turnos = new GestorDeTurnos({ banco, barramento: new Barramento(), motor, limite: 4, pastaDosBots: pasta });
     const um = criarBot(banco, { nome: 'Um', instrucoes: '', modelo: null });
@@ -262,8 +262,7 @@ describe('parada normal do servidor', () => {
   });
 
   it('não espera para sempre um turno que não fecha', async () => {
-    const banco = abrirBanco(':memory:');
-    aoFim.push(() => banco.close());
+    const banco = bancoDoTeste(':memory:');
     const motorSurdo: Motor = () => ({ fim: new Promise<ResultadoMotor>(() => {}), parar: () => {} });
     const turnos = new GestorDeTurnos({ banco, barramento: new Barramento(), motor: motorSurdo, limite: 4, pastaDosBots: pasta });
     turnos.iniciar(criarBot(banco, { nome: 'Surdo', instrucoes: '', modelo: null }), 'a');
@@ -294,6 +293,9 @@ describe('cliente do app depois de o servidor reiniciar', () => {
         intervaloPingMs: 50,
       });
       const servidor = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: porta }) as Server;
+      onTestFinished(async () => {
+        if (servidor.listening) await derrubarServidor(servidor);
+      });
       await new Promise<void>((pronto) => servidor.once('listening', () => pronto()));
       return { servidor, porta: (servidor.address() as AddressInfo).port };
     };
@@ -302,7 +304,7 @@ describe('cliente do app depois de o servidor reiniciar', () => {
       await new Promise<void>((fim) => servidor.close(() => fim()));
     };
 
-    const bancoAntes = abrirBanco(arquivo);
+    const bancoAntes = bancoDoTeste(arquivo);
     const primeiro = await subir(bancoAntes, queda.motor, 0);
     const base = `http://127.0.0.1:${primeiro.porta}`;
 
@@ -321,7 +323,7 @@ describe('cliente do app depois de o servidor reiniciar', () => {
       aoEvento: (evento) => eventos.push(evento),
       aoNaoAutenticado: () => {},
     });
-    aoFim.push(() => fluxo.parar());
+    onTestFinished(() => fluxo.parar());
     const cargas = (): number => eventos.filter((e) => e.tipo === 'ressincronizar').length;
     await esperar(() => cargas() === 1);
 
@@ -335,11 +337,7 @@ describe('cliente do app depois de o servidor reiniciar', () => {
     await derrubarServidor(primeiro.servidor);
     bancoAntes.close();
     const bancoDepois = partir(arquivo);
-    const segundo = await subir(bancoDepois, criarMotorSimulado({ atrasoMs: 1 }), primeiro.porta);
-    aoFim.push(async () => {
-      await derrubarServidor(segundo.servidor);
-      bancoDepois.close();
-    });
+    await subir(bancoDepois, criarMotorSimulado({ atrasoMs: 1 }), primeiro.porta);
 
     // O ponto de retomada que o app guardou é do servidor que caiu: ele recebe o pedido de nova carga.
     await esperar(() => cargas() === 2, 8000);
