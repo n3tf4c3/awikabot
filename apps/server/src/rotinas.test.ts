@@ -108,6 +108,10 @@ class RelogioDeMentira implements RelogioDaAgenda {
     this.instante = ate;
   }
 
+  espera(): number {
+    return Math.min(...[...this.marcados].map((m) => m.quando - this.corrido));
+  }
+
   marcacoes(): number {
     return this.marcados.size;
   }
@@ -298,6 +302,22 @@ describe('a rotina pelas rotas', () => {
 });
 
 describe('o disparo pela agenda', () => {
+  it('uma falha no lote preserva o despacho das demais e espera antes de repetir', async () => {
+    const s = await montar();
+    for (const minuto of [0, 1, 2]) await s.ligar((await s.criarRotina({ minuto, titulo: 'R' + minuto })).id);
+    s.banco.exec("CREATE TEMP TRIGGER falha BEFORE INSERT ON tarefas WHEN NEW.titulo = 'R1' BEGIN SELECT RAISE(ABORT, 'falha local'); END");
+    s.relogio.saltar(NOVE_DA_MANHA + 120_000);
+    s.agenda.acordar();
+    expect(s.tarefas().map((t) => t.titulo).sort()).toEqual(['R0', 'R2']);
+    expect(s.dirigido.turnos).toHaveLength(1);
+    const espera = s.relogio.espera();
+    expect(espera).toBeGreaterThan(0);
+    expect(espera).toBeLessThanOrEqual(ESPERA_MAXIMA_MS);
+    s.banco.exec('DROP TRIGGER falha');
+    s.relogio.andarPor(espera);
+    expect(s.tarefas().map((t) => t.titulo).sort()).toEqual(['R0', 'R1', 'R2']);
+  });
+
   it('no horário, cria a tarefa em Pronta, com a rotina, e a esteira a pega', async () => {
     const s = await montar();
     const rotina = await s.ligar((await s.criarRotina()).id);
@@ -452,6 +472,9 @@ describe('rodar agora', () => {
     // A regra de não acumular vale também aqui: a resposta diz que pulou e por quê.
     const pulada = EsquemaExecucaoDeRotina.parse(await (await s.pedir(`/v1/rotinas/${rotina.id}/rodar`, { metodo: 'POST' })).json());
     expect(pulada).toMatchObject({ origem: 'agora', resultado: 'pulada', causa: 'anterior_viva', tarefaId: null });
+    const versoes = s.eventos.filter((e) => e.tipo === 'rotina_salva').map((e) => e.rotina.atualizadaEm);
+    expect(versoes).toEqual([rotina.atualizadaEm, rotina.atualizadaEm + 1, rotina.atualizadaEm + 2]);
+    expect((await s.rotinas())[0]).toMatchObject({ atualizadaEm: versoes.at(-1), ligada: false, proximoDisparo: null });
     expect(s.tarefas()).toHaveLength(1);
     expect(await s.erroDe(await s.pedir('/v1/rotinas/abcdefgh12345678/rodar', { metodo: 'POST' }))).toEqual([404, 'nao_encontrado']);
   });

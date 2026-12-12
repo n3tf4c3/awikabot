@@ -5,8 +5,9 @@
 # carregar as mensagens anteriores de uma conversa longa, ver o botão de descer avisar de mensagem
 # nova sem puxar a leitura para o fim, percorrer o quadro de tarefas (criar um ambiente e uma tarefa
 # pelos formulários, ver as tarefas mudarem de coluna, abrir uma tarefa pela conversa do bot e
-# aprovar o pedido dela pelo teclado, arquivar, ver as arquivadas e os templates, criar um template
-# que pede a revisão do juiz, criar uma rotina, ligá-la, rodá-la agora e ver o histórico dela, receber o aviso do sistema da tarefa que parou em Revisão, abri-la
+# aprovar o pedido dela pelo teclado, arquivar, ver as arquivadas (e a paginação com "Carregar mais")
+# e os templates, criar um template que pede a revisão do juiz e outro com revisão por bot, criar uma
+# rotina, ligá-la, rodá-la agora e ver o histórico dela, receber o aviso do sistema da tarefa que parou em Revisão, abri-la
 # pela lista "Precisa de você", aprovar a entrega dela e ler a conta de
 # uma tarefa, com o que o motor informou e com o que ele não informou), fechar e reabrir
 # com a sessão que estava no cofre do sistema, no tema claro, recolher e abrir a barra dos bots,
@@ -300,6 +301,8 @@ $rodarRotina = @(767, 112)       # no formulário da rotina que existe, ao lado 
 $novoTemplate = @(831, 82)       # na tela de templates
 $fecharTemplates = @(932, 82)
 $templatePeloJuiz = @(396, 401)  # no formulário de template: a segunda opção da lista "Revisão",
+$templatePeloBot = @(478, 401)   # a terceira ("Pelo bot"),
+$nomeDoTemplate = @(350, 134)    # o campo "Nome", onde Enter salva mesmo com o formulário rolado,
 $salvarTemplate = @(286, 500)    # e o "Salvar", abaixo da frase que explica a revisão
 $aprovarEntrega = @(300, 238)    # na tarefa aberta que espera a pessoa, o primeiro botão, abaixo da conta e do comentário
 $cartaoFalhou = @(758, 125)      # o título do primeiro cartão da coluna Falhou, a quarta de cinco
@@ -514,8 +517,9 @@ try {
     # --- Arquivar pelo cartão, a lista de arquivadas e uma arquivada aberta --------------
     Clicar $arquivarDoCartao[0] $arquivarDoCartao[1]
     Start-Sleep -Milliseconds 1000
-    $arquivadas = @((Pedir 'GET' "/v1/ambientes/$($ambiente.id)/tarefas?arquivadas=1" $null $outro.token).tarefas | Where-Object { $_.arquivadaEm })
-    Exigir ($arquivadas.Count -eq 1 -and $arquivadas[0].id -eq $t5.id) 'a tarefa mais nova da coluna Concluida arquivada pelo botao do cartao'
+    $paginaArquivadas = Pedir 'GET' "/v1/ambientes/$($ambiente.id)/tarefas/arquivadas" $null $outro.token
+    $arquivadas = @($paginaArquivadas.tarefas)
+    Exigir ($arquivadas.Count -eq 1 -and $arquivadas[0].id -eq $t5.id -and -not $paginaArquivadas.temMais) 'a tarefa mais nova da coluna Concluida arquivada pelo botao do cartao, na rota paginada'
     Capturar '42-quadro-depois-de-arquivar.png'
     Clicar $cabecalhoArquivadas[0] $cabecalhoArquivadas[1]
     Start-Sleep -Milliseconds 1000
@@ -527,8 +531,24 @@ try {
     Start-Sleep -Milliseconds 500
     Tecla 0x1B
     Start-Sleep -Milliseconds 500
+    # Mais 50 arquivadas para ver a paginação ("Carregar mais") no pé da lista.
+    for ($i = 1; $i -le 50; $i++) {
+        $extra = NovaTarefa $ambiente.id $scout.id "Arquivo historico $i" $outro.token
+        Pedir 'POST' "/v1/tarefas/$($extra.id)/arquivar" $null $outro.token | Out-Null
+    }
+    $pagina1 = Pedir 'GET' "/v1/ambientes/$($ambiente.id)/tarefas/arquivadas" $null $outro.token
+    $ultimaDaPagina1 = $pagina1.tarefas[$pagina1.tarefas.Count - 1]
+    $cursor = "$($ultimaDaPagina1.arquivadaEm)-$($ultimaDaPagina1.id)"
+    $pagina2 = Pedir 'GET' "/v1/ambientes/$($ambiente.id)/tarefas/arquivadas?antes=$cursor" $null $outro.token
+    Exigir (@($pagina1.tarefas).Count -eq 50 -and $pagina1.temMais -and @($pagina2.tarefas).Count -eq 1 -and $pagina2.tarefas[0].id -eq $t5.id -and -not $pagina2.temMais) 'as 51 arquivadas divididas em duas paginas pelo cursor do servidor'
+    Clicar $cabecalhoArquivadas[0] $cabecalhoArquivadas[1]
+    Start-Sleep -Milliseconds 1200
+    Rolar $meioDaConversa[0] $meioDaConversa[1] -45
+    Capturar '44b-arquivadas-com-carregar-mais.png'
+    Tecla 0x1B
+    Start-Sleep -Milliseconds 500
 
-    # --- Templates: a lista, o formulário e o template novo -----------------------------
+    # --- Templates: a lista, o formulário e os templates novos (juiz e bot revisor) ------
     Clicar $cabecalhoTemplates[0] $cabecalhoTemplates[1]
     Start-Sleep -Milliseconds 1000
     Capturar '45-templates.png'
@@ -547,6 +567,21 @@ try {
     $documentador = @($templates | Where-Object { $_.nome -eq 'Documentador' })
     Exigir ($templates.Count -eq 4 -and $documentador.Count -eq 1 -and $documentador[0].revisao -eq 'juiz') 'o template do formulario no servidor, ao lado dos tres de fabrica, pedindo a revisao do juiz'
     Capturar '47-template-criado.png'
+    Clicar $novoTemplate[0] $novoTemplate[1]
+    Start-Sleep -Milliseconds 800
+    Digitar 'Revisado por bot'
+    Tecla 0x09
+    Digitar 'Revise a entrega antes de concluir.'
+    Clicar $templatePeloBot[0] $templatePeloBot[1]     # a revisão "Pelo bot", que abre "Bot revisor" e "Template do revisor"
+    Start-Sleep -Milliseconds 600
+    Capturar '47b-formulario-de-template-por-bot.png'
+    Clicar $nomeDoTemplate[0] $nomeDoTemplate[1]
+    Tecla 0x0D                                         # Enter no Nome salva
+    Start-Sleep -Milliseconds 1200
+    $templates = @((Pedir 'GET' '/v1/templates' $null $outro.token).templates)
+    $porBot = @($templates | Where-Object { $_.nome -eq 'Revisado por bot' })
+    Exigir ($templates.Count -eq 5 -and $porBot.Count -eq 1 -and $porBot[0].revisao -eq 'bot' -and $porBot[0].revisorBotId -eq $scout.id) 'o template com bot revisor no servidor, apontando para o primeiro bot elegivel'
+    Capturar '47c-template-por-bot-criado.png'
     Clicar $fecharTemplates[0] $fecharTemplates[1]
     Start-Sleep -Milliseconds 800
 

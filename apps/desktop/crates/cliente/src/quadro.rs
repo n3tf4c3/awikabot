@@ -29,13 +29,15 @@
 //! outro desfecho também ganhou uma passagem, a que leva a nota da revisão (`TarefaAndou`).
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::api::{Api, Credencial, ErroApi};
 use crate::aprovacoes::Aprovacoes;
 use crate::contrato::{
-    Ambiente, ColunaDaTarefa, Esteira, Evento, MovimentoDaTarefaPara, PassagemDaTarefa, Rotina, Tarefa, Template, limites,
+    Ambiente, Bot, ColunaDaTarefa, Esteira, Evento, ListaTarefasArquivadas, MovimentoDaTarefaPara, PassagemDaTarefa, Rotina, Tarefa,
+    Template, limites,
 };
+use crate::contrato::{Mensagem, MensagemEstado, MensagemPapel};
 use crate::formulario_tarefa::{PRIORIDADE_PADRAO, PRIORIDADES};
 use crate::lista_viva::ListaViva;
 
@@ -178,7 +180,7 @@ const DESFECHO_COMPLETA: &str = "completa";
 pub enum EsperaNaRevisao {
     /// O juiz vai decidir ou está decidindo: até lá o servidor recusa mover, editar e arquivar.
     OJuiz,
-    /// A revisão parou na pessoa: o juiz não decidiu, ou reprovou vezes demais.
+    /// A revisão parou na pessoa: revisão sem decisão, ou reprovou vezes demais.
     APessoa,
 }
 
@@ -191,6 +193,25 @@ pub fn espera_na_revisao(tarefa: &Tarefa) -> Option<EsperaNaRevisao> {
         return None;
     }
     Some(if tarefa.desfecho.as_deref() == Some(DESFECHO_COMPLETA) { EsperaNaRevisao::OJuiz } else { EsperaNaRevisao::APessoa })
+}
+
+/// Quadro, histórico e conversa chegam separadamente. A última resposta precisa ser
+/// a do turno que levou esta tentativa à revisão, seguida da passagem para a pessoa.
+pub fn entrega_carregada(tarefa: &Tarefa, historico: &[PassagemDaTarefa], mensagens: &[Mensagem]) -> bool {
+    let [.., entrega, parecer] = historico else { return false };
+    let Some(resposta) = mensagens.last() else { return false };
+    espera_na_revisao(tarefa) == Some(EsperaNaRevisao::APessoa)
+        && historico.iter().filter(|p| p.para == ColunaDaTarefa::Rodando).count() as u64 == tarefa.tentativas
+        && entrega.tarefa_id == tarefa.id
+        && entrega.para == ColunaDaTarefa::Revisao
+        && entrega.de == Some(ColunaDaTarefa::Rodando)
+        && parecer.tarefa_id == tarefa.id
+        && parecer.de == Some(ColunaDaTarefa::Revisao)
+        && parecer.para == ColunaDaTarefa::Revisao
+        && resposta.tarefa_id.as_deref() == Some(tarefa.id.as_str())
+        && resposta.papel == MensagemPapel::Bot
+        && resposta.estado == MensagemEstado::Completa
+        && entrega.mensagem_id.as_ref() == Some(&resposta.id)
 }
 
 /// O que a linha de um ambiente diz dele na lateral.
@@ -233,7 +254,7 @@ pub struct Quadro {
     /// As tarefas com um pedido do app a caminho.
     em_curso: HashSet<String>,
     /// As tarefas que o app mandou parar e ainda estão em Rodando.
-    parando: HashSet<String>,
+    parando: HashMap<String, u64>,
     suporte: Suporte,
 }
 
@@ -317,7 +338,9 @@ impl Quadro {
         if em_dia {
             self.andando = Some(esteira.andando);
             let tarefas = &self.tarefas;
-            self.parando.retain(|tarefa_id| tarefas.obter(tarefa_id).is_some_and(|tarefa| tarefa.coluna == ColunaDaTarefa::Rodando));
+            self.parando.retain(|id, tentativa| {
+                tarefas.obter(id).is_some_and(|t| t.coluna == ColunaDaTarefa::Rodando && t.tentativas == *tentativa)
+            });
         }
         em_dia
     }
@@ -374,7 +397,7 @@ impl Quadro {
             return EfeitoNoQuadro::Nada;
         }
         self.tarefas.guardar(tarefa.clone());
-        self.ao_guardar(&tarefa.id, tarefa.coluna);
+        self.ao_guardar(&tarefa.id);
         match guardada {
             Some((coluna, _, _)) if coluna != tarefa.coluna => EfeitoNoQuadro::TarefaAndou(tarefa.id.clone()),
             // A revisão que para na pessoa grava uma passagem de Revisão para Revisão, com a nota:
@@ -385,8 +408,8 @@ impl Quadro {
     }
 
     /// A tarefa que saiu de Rodando não está mais parando.
-    fn ao_guardar(&mut self, tarefa_id: &str, coluna: ColunaDaTarefa) {
-        if coluna != ColunaDaTarefa::Rodando {
+    fn ao_guardar(&mut self, tarefa_id: &str) {
+        if !self.parando(tarefa_id) {
             self.parando.remove(tarefa_id);
         }
     }
@@ -413,10 +436,10 @@ impl Quadro {
             self.tirar_tarefa(&tarefa.id);
             return true;
         }
-        let (tarefa_id, coluna) = (tarefa.id.clone(), tarefa.coluna);
+        let tarefa_id = tarefa.id.clone();
         let aceita = self.tarefas.guardar_da_resposta(tarefa, revisao_no_pedido);
         if aceita {
-            self.ao_guardar(&tarefa_id, coluna);
+            self.ao_guardar(&tarefa_id);
         }
         aceita
     }
@@ -498,17 +521,17 @@ impl Quadro {
         self.em_curso.contains(tarefa_id)
     }
 
-    /// O servidor aceitou parar a tarefa. Vale enquanto ela está em Rodando: se o fluxo já a
-    /// tirou de lá antes de o aceite chegar, não há mais o que esperar.
-    pub fn marcar_parando(&mut self, tarefa_id: &str) {
-        if self.tarefas.obter(tarefa_id).is_some_and(|tarefa| tarefa.coluna == ColunaDaTarefa::Rodando) {
-            self.parando.insert(tarefa_id.to_owned());
+    /// O aceite vale só para a tentativa que recebeu o pedido, mesmo se o fim não veio pelo fluxo.
+    pub fn marcar_parando(&mut self, tarefa_id: &str, tentativa: u64) {
+        if self.tarefas.obter(tarefa_id).is_some_and(|t| t.coluna == ColunaDaTarefa::Rodando && t.tentativas == tentativa) {
+            self.parando.insert(tarefa_id.to_owned(), tentativa);
         }
     }
 
-    /// A tarefa foi mandada parar e ainda não saiu de Rodando: o botão diz "Parando…".
     pub fn parando(&self, tarefa_id: &str) -> bool {
-        self.parando.contains(tarefa_id)
+        self.parando.get(tarefa_id).is_some_and(|tentativa| {
+            self.tarefas.obter(tarefa_id).is_some_and(|t| t.coluna == ColunaDaTarefa::Rodando && t.tentativas == *tentativa)
+        })
     }
 
     // --- O que a tela mostra ----------------------------------------------------------------
@@ -597,7 +620,8 @@ impl Quadro {
     /// ele, o cartão diz que o bot é desconhecido. O template que o app não conhece não é escrito.
     pub fn cartao(&self, tarefa: &Tarefa, nome_do_bot: Option<&str>, aprovacoes: &Aprovacoes) -> Cartao {
         let mut de_quem = nome_do_bot.unwrap_or(BOT_DESCONHECIDO).to_owned();
-        if let Some(template) = tarefa.template_id.as_deref().and_then(|template_id| self.templates.obter(template_id)) {
+        let template = tarefa.template_id.as_deref().and_then(|template_id| self.templates.obter(template_id));
+        if let Some(template) = template {
             de_quem.push_str(" · ");
             de_quem.push_str(&template.nome);
         }
@@ -608,7 +632,7 @@ impl Quadro {
             ColunaDaTarefa::Rodando => Some(Selo::Rodando),
             ColunaDaTarefa::Falhou => tarefa.desfecho.clone().map(Selo::Desfecho),
             ColunaDaTarefa::Revisao => match espera_na_revisao(tarefa) {
-                Some(EsperaNaRevisao::OJuiz) => Some(Selo::JuizRevisando),
+                Some(EsperaNaRevisao::OJuiz) => Some(Selo::AguardaParecer),
                 Some(EsperaNaRevisao::APessoa) => Some(Selo::EsperaVoce),
                 // A arquivada não espera ninguém: a lista dela diz como a revisão acabou.
                 None => tarefa.desfecho.clone().map(Selo::Desfecho),
@@ -635,8 +659,8 @@ pub enum Selo {
     /// A tarefa roda e parou num pedido de aprovação: é a pessoa que ela espera.
     EsperaAprovacao,
     Rodando,
-    /// A tarefa está em Revisão e o juiz ainda não decidiu.
-    JuizRevisando,
+    /// O quadro não indica quem assumiu a revisão.
+    AguardaParecer,
     /// A revisão parou na pessoa: a tarefa fica em Revisão até ela decidir.
     EsperaVoce,
     /// Como a última tentativa acabou, no valor do contrato. Mostram-no a tarefa em Falhou e a
@@ -649,7 +673,7 @@ impl Selo {
         match self {
             Self::EsperaAprovacao => "espera aprovação",
             Self::Rodando => "rodando…",
-            Self::JuizRevisando => "juiz revisando…",
+            Self::AguardaParecer => "aguarda parecer",
             Self::EsperaVoce => "espera você",
             Self::Desfecho(desfecho) => rotulo_do_desfecho_da_tarefa(desfecho),
         }
@@ -705,8 +729,8 @@ pub fn rotulo_do_desfecho_da_tarefa(desfecho: &str) -> &str {
         "parada" => "parada",
         "aprovacao_expirada" => "aprovação vencida",
         "interrompida" => "interrompida",
-        "revisao_sem_decisao" => "o juiz não decidiu",
-        "revisao_sem_acordo" => "o juiz reprovou de novo",
+        "revisao_sem_decisao" => "revisão sem decisão",
+        "revisao_sem_acordo" => "entrega reprovada de novo",
         outro => outro,
     }
 }
@@ -724,10 +748,10 @@ pub fn rotulo_da_causa(causa: &str) -> &str {
         "aprovacao_expirada" => "o pedido de aprovação venceu",
         "servidor_encerrando" => "o servidor foi encerrado",
         "partida" => "o servidor reiniciou no meio",
-        "revisao_aprovada" => "o juiz aprovou",
-        "revisao_reprovada" => "o juiz reprovou",
-        "revisao_sem_acordo" => "o juiz reprovou de novo",
-        "revisao_sem_decisao" => "o juiz não decidiu",
+        "revisao_aprovada" => "entrega aprovada",
+        "revisao_reprovada" => "entrega reprovada",
+        "revisao_sem_acordo" => "entrega reprovada de novo",
+        "revisao_sem_decisao" => "revisão sem decisão",
         outra => outra,
     }
 }
@@ -785,14 +809,27 @@ pub fn linha_da_passagem(passagem: &PassagemDaTarefa) -> LinhaDaPassagem {
     LinhaDaPassagem { linha, nota: nota_da_passagem(passagem) }
 }
 
-/// A frase da tarefa aberta que espera o juiz.
-pub const JUIZ_REVISANDO: &str = "O juiz está revisando a entrega. Até ele decidir, a tarefa não pode ser movida, editada nem arquivada.";
+/// A tarefa aguarda o parecer e nenhum bot está vinculado à revisão.
+pub const AGUARDA_PARECER: &str =
+    "A entrega aguarda o parecer da revisão. Até a decisão, a tarefa não pode ser movida, editada nem arquivada.";
+
+/// A frase da tarefa aberta que espera um bot revisor.
+pub fn frase_do_bot_revisando(nome_do_bot: Option<&str>) -> String {
+    match nome_do_bot {
+        Some(nome) => {
+            format!("O bot {nome} está revisando a entrega. Até ele decidir, a tarefa não pode ser movida, editada nem arquivada.")
+        }
+        None => "O bot revisor está revisando a entrega. Até ele decidir, a tarefa não pode ser movida, editada nem arquivada.".to_owned(),
+    }
+}
 
 /// O que a tarefa aberta diz da revisão, acima dos botões.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RevisaoNaTela {
-    /// O juiz ainda não decidiu: a tela diz `JUIZ_REVISANDO` e não mostra botão.
-    JuizRevisando,
+    /// Sem vínculo de um bot ativo, a tela diz `AGUARDA_PARECER` e não mostra botão.
+    AguardaParecer,
+    /// O bot revisor ainda não decidiu: a tela diz `frase_do_bot_revisando` e não mostra botão.
+    BotRevisando { nome_do_bot: Option<String> },
     /// A revisão parou na pessoa: por quê, e o que a última passagem da revisão deixou escrito.
     EsperaVoce { motivo: String, nota: Option<NotaDaPassagem> },
 }
@@ -801,8 +838,19 @@ pub enum RevisaoNaTela {
 /// A nota é a da última passagem do histórico, se ela é da revisão: com o histórico ainda a caminho
 /// ou em falta, a tela diz só o motivo.
 pub fn revisao_na_tela(tarefa: &Tarefa, passagens: &[PassagemDaTarefa]) -> Option<RevisaoNaTela> {
+    revisao_na_tela_com_revisor(tarefa, passagens, &[])
+}
+
+/// O template pode mudar durante a revisão. Só a atividade do bot identifica o revisor em curso.
+pub fn revisao_na_tela_com_revisor(tarefa: &Tarefa, passagens: &[PassagemDaTarefa], bots: &[Bot]) -> Option<RevisaoNaTela> {
     match espera_na_revisao(tarefa)? {
-        EsperaNaRevisao::OJuiz => Some(RevisaoNaTela::JuizRevisando),
+        EsperaNaRevisao::OJuiz => {
+            let ativo = bots.iter().find(|bot| bot.turno_ativo && bot.tarefa_ativa.as_deref() == Some(&tarefa.id));
+            Some(match ativo {
+                Some(bot) => RevisaoNaTela::BotRevisando { nome_do_bot: Some(bot.nome.clone()) },
+                None => RevisaoNaTela::AguardaParecer,
+            })
+        }
         EsperaNaRevisao::APessoa => {
             let motivo = match tarefa.desfecho.as_deref() {
                 Some(desfecho) => format!("Espera você: {}.", rotulo_do_desfecho_da_tarefa(desfecho)),
@@ -839,15 +887,59 @@ pub fn so_as_arquivadas(tarefas: Vec<Tarefa>) -> Vec<Tarefa> {
     arquivadas
 }
 
+/// Busca uma página das tarefas arquivadas do ambiente. Num servidor anterior à rota paginada
+/// (`404 nao_encontrado` na primeira página), cai para `?arquivadas=1` e filtra no cliente.
+pub fn buscar_arquivadas(
+    api: &Api,
+    credencial: &Credencial,
+    ambiente_id: &str,
+    antes: Option<&str>,
+) -> Result<ListaTarefasArquivadas, ErroApi> {
+    match api.listar_tarefas_arquivadas(credencial, ambiente_id, antes, None) {
+        Ok(pagina) => Ok(pagina),
+        Err(erro) if antes.is_none() && nao_encontrado(&erro) => {
+            let lista = api.listar_tarefas(credencial, ambiente_id, true)?;
+            Ok(ListaTarefasArquivadas { tarefas: so_as_arquivadas(lista.tarefas), tem_mais: false })
+        }
+        Err(erro) => Err(erro),
+    }
+}
+
+/// Cursor da próxima página de tarefas arquivadas (`<arquivadaEm>-<id>`), a partir da última
+/// tarefa já carregada na lista.
+pub fn cursor_das_arquivadas(tarefas: &[Tarefa]) -> Option<String> {
+    let ultima = tarefas.last()?;
+    let arquivada_em = ultima.arquivada_em?;
+    Some(format!("{arquivada_em}-{}", ultima.id))
+}
+
+/// Acrescenta uma nova página de arquivadas ao fim da lista, ignorando não arquivadas e ids já
+/// presentes.
+pub fn juntar_arquivadas(atuais: &mut Vec<Tarefa>, novas: Vec<Tarefa>) {
+    let vistos: HashSet<String> = atuais.iter().map(|tarefa| tarefa.id.clone()).collect();
+    for tarefa in novas {
+        if tarefa.arquivada_em.is_some() && !vistos.contains(&tarefa.id) {
+            atuais.push(tarefa);
+        }
+    }
+}
+
 /// A linha da conversa de um bot que está rodando uma tarefa. O pedido de aprovação de uma tarefa
 /// só se decide na tarefa aberta: a linha diz que ele existe e leva até lá. `titulo` é o da
 /// tarefa, quando o app a conhece.
 pub fn frase_da_tarefa_do_bot(titulo: Option<&str>, espera_aprovacao: bool) -> String {
+    frase_da_tarefa_do_bot_em(titulo, espera_aprovacao, false)
+}
+
+/// O mesmo, distinguindo quando o bot está revisando a entrega em vez de rodando a tentativa.
+pub fn frase_da_tarefa_do_bot_em(titulo: Option<&str>, espera_aprovacao: bool, revisando: bool) -> String {
     let qual = match titulo {
         Some(titulo) => format!("a tarefa «{titulo}»"),
         None => "uma tarefa".to_owned(),
     };
-    if espera_aprovacao {
+    if revisando {
+        format!("Este bot está revisando {qual}.")
+    } else if espera_aprovacao {
         format!("Este bot está rodando {qual} e espera a sua aprovação.")
     } else {
         format!("Este bot está rodando {qual}.")
@@ -862,9 +954,10 @@ pub fn mensagem_da_recusa(erro: &ErroApi) -> String {
     };
     match codigo.as_str() {
         "tarefa_rodando" => "A tarefa está rodando. Pare a tarefa ou espere o fim dela.".to_owned(),
-        "tarefa_em_revisao" => "O juiz está revisando a entrega desta tarefa. Espere a decisão dele.".to_owned(),
+        "tarefa_em_revisao" => "A entrega aguarda o parecer da revisão. Espere a decisão para alterar a tarefa.".to_owned(),
         "tarefa_ja_rodou" => "O bot de uma tarefa que já rodou não muda.".to_owned(),
         "movimento_invalido" => "A tarefa já saiu dessa coluna.".to_owned(),
+        "entrega_desatualizada" => "A entrega mudou. Leia a nova resposta antes de aprovar.".to_owned(),
         "limite_de_tarefas" => format!(
             "O ambiente chegou ao limite de {} tarefas. Arquive as que já terminaram para criar outra.",
             limites::TAREFAS_ATIVAS_POR_AMBIENTE
@@ -879,7 +972,7 @@ pub fn mensagem_da_recusa(erro: &ErroApi) -> String {
         "ambiente_com_tarefas" => "Só um ambiente sem tarefas pode ser apagado, e as arquivadas também contam.".to_owned(),
         "ambiente_com_rotinas" => "O ambiente tem rotina. Apague a rotina, ou leve-a a outro ambiente, antes de apagar este.".to_owned(),
         "template_em_uso" => {
-            "Há tarefa ou rotina usando este template. Conclua ou arquive a tarefa, ou troque o template dela ou da rotina.".to_owned()
+            "Antes de apagar, retire este template das tarefas e rotinas que o usam e da revisão de outros templates.".to_owned()
         }
         "limite_de_rotinas" => format!("O servidor chegou ao limite de {} rotinas. Apague uma para criar outra.", limites::ROTINAS),
         "dados_invalidos" => "O servidor não aceitou os dados. Confira os campos e tente de novo.".to_owned(),
@@ -923,6 +1016,8 @@ mod testes {
             nome: nome.into(),
             instrucoes: String::new(),
             revisao: "nenhuma".into(),
+            revisor_bot_id: None,
+            revisor_template_id: None,
             criado_em: n,
             atualizado_em: n,
         }
@@ -1336,7 +1431,7 @@ mod testes {
         let mut quadro = com(vec![na_tentativa(1, tarefa(1, Rodando)), tarefa(2, Backlog)]);
         let (rodando, parada) = (id_da_tarefa(1), id_da_tarefa(2));
         assert!(!quadro.parando(&rodando));
-        quadro.marcar_parando(&rodando);
+        quadro.marcar_parando(&rodando, 1);
         assert!(quadro.parando(&rodando));
         // Um evento que a deixa em Rodando não desfaz a marca.
         quadro.aplicar_evento(&salva(na_tentativa(1, tarefa(1, Rodando))));
@@ -1346,9 +1441,9 @@ mod testes {
         assert!(!quadro.parando(&rodando));
         // O aceite que chega depois de a tarefa sair de Rodando não marca nada, nem o de uma
         // tarefa parada ou desconhecida.
-        quadro.marcar_parando(&rodando);
-        quadro.marcar_parando(&parada);
-        quadro.marcar_parando("tarefa0000000009");
+        quadro.marcar_parando(&rodando, 1);
+        quadro.marcar_parando(&parada, 1);
+        quadro.marcar_parando("tarefa0000000009", 1);
         assert!(!quadro.parando(&rodando) && !quadro.parando(&parada) && !quadro.parando("tarefa0000000009"));
         // Mandada de novo, ela roda sem a marca da tentativa anterior.
         quadro.aplicar_evento(&salva(na_tentativa(2, tarefa(1, Rodando))));
@@ -1356,11 +1451,26 @@ mod testes {
     }
 
     #[test]
+    fn parando_nao_passa_de_uma_tentativa_a_outra_mesmo_sem_evento_de_fim() {
+        let id = id_da_tarefa(1);
+        let mut quadro = com(vec![na_tentativa(1, tarefa(1, Rodando))]);
+        quadro.marcar_parando(&id, 1);
+        quadro.aplicar_evento(&salva(na_tentativa(2, tarefa(1, Rodando))));
+        assert!(!quadro.parando(&id));
+        quadro.marcar_parando(&id, 1);
+        assert!(!quadro.parando(&id));
+        quadro.marcar_parando(&id, 2);
+        assert!(quadro.parando(&id));
+        assert!(quadro.aplicar_foto(com(vec![na_tentativa(3, tarefa(1, Rodando))]).para_foto(), quadro.revisao()));
+        assert!(!quadro.parando(&id));
+    }
+
+    #[test]
     fn parando_sai_com_a_resposta_a_arquivada_e_a_foto_que_tiram_a_tarefa_de_rodando() {
         let rodando = id_da_tarefa(1);
         let marcado = || {
             let mut quadro = com(vec![na_tentativa(1, tarefa(1, Rodando))]);
-            quadro.marcar_parando(&rodando);
+            quadro.marcar_parando(&rodando, 1);
             quadro
         };
         let mut quadro = marcado();
@@ -1862,21 +1972,21 @@ mod testes {
         let quadro = com(Vec::new());
         let aprovacoes = Aprovacoes::default();
         let selo = |tarefa: &Tarefa| quadro.cartao(tarefa, Some("Scout"), &aprovacoes).selo;
-        assert_eq!(selo(&em_revisao(1, 1, "completa")), Some(Selo::JuizRevisando));
+        assert_eq!(selo(&em_revisao(1, 1, "completa")), Some(Selo::AguardaParecer));
         for desfecho in ["revisao_sem_decisao", "revisao_sem_acordo", "do_futuro"] {
             assert_eq!(selo(&em_revisao(1, 1, desfecho)), Some(Selo::EsperaVoce), "{desfecho}");
         }
         assert_eq!(selo(&tarefa(1, Revisao)), Some(Selo::EsperaVoce));
         // A arquivada não espera ninguém: a lista das arquivadas diz como a revisão acabou.
         assert_eq!(selo(&arquivada(em_revisao(1, 2, "revisao_sem_acordo"))), Some(Selo::Desfecho("revisao_sem_acordo".into())));
-        assert_eq!(Selo::Desfecho("revisao_sem_acordo".into()).rotulo(), "o juiz reprovou de novo");
+        assert_eq!(Selo::Desfecho("revisao_sem_acordo".into()).rotulo(), "entrega reprovada de novo");
     }
 
     #[test]
     fn o_selo_tem_o_texto_do_cartao_e_o_desfecho_desconhecido_sai_como_veio() {
         assert_eq!(Selo::EsperaAprovacao.rotulo(), "espera aprovação");
         assert_eq!(Selo::Rodando.rotulo(), "rodando…");
-        assert_eq!(Selo::JuizRevisando.rotulo(), "juiz revisando…");
+        assert_eq!(Selo::AguardaParecer.rotulo(), "aguarda parecer");
         assert_eq!(Selo::EsperaVoce.rotulo(), "espera você");
         let desfechos =
             ["parada", "falhou", "aprovacao_expirada", "interrompida", "do_futuro"].map(|desfecho| Selo::Desfecho(desfecho.into()));
@@ -1918,8 +2028,8 @@ mod testes {
             ("parada", "parada"),
             ("aprovacao_expirada", "aprovação vencida"),
             ("interrompida", "interrompida"),
-            ("revisao_sem_decisao", "o juiz não decidiu"),
-            ("revisao_sem_acordo", "o juiz reprovou de novo"),
+            ("revisao_sem_decisao", "revisão sem decisão"),
+            ("revisao_sem_acordo", "entrega reprovada de novo"),
             ("desfecho_do_futuro", "desfecho_do_futuro"),
         ];
         for (desfecho, rotulo) in esperado {
@@ -1940,10 +2050,10 @@ mod testes {
             ("aprovacao_expirada", "o pedido de aprovação venceu"),
             ("servidor_encerrando", "o servidor foi encerrado"),
             ("partida", "o servidor reiniciou no meio"),
-            ("revisao_aprovada", "o juiz aprovou"),
-            ("revisao_reprovada", "o juiz reprovou"),
-            ("revisao_sem_acordo", "o juiz reprovou de novo"),
-            ("revisao_sem_decisao", "o juiz não decidiu"),
+            ("revisao_aprovada", "entrega aprovada"),
+            ("revisao_reprovada", "entrega reprovada"),
+            ("revisao_sem_acordo", "entrega reprovada de novo"),
+            ("revisao_sem_decisao", "revisão sem decisão"),
             ("causa_do_futuro", "causa_do_futuro"),
         ];
         for (causa, rotulo) in esperado {
@@ -1961,7 +2071,7 @@ mod testes {
     fn cada_recusa_do_servidor_que_a_pessoa_resolve_tem_frase_propria() {
         let esperado = [
             (recusa(409, "tarefa_rodando"), "A tarefa está rodando. Pare a tarefa ou espere o fim dela."),
-            (recusa(409, "tarefa_em_revisao"), "O juiz está revisando a entrega desta tarefa. Espere a decisão dele."),
+            (recusa(409, "tarefa_em_revisao"), "A entrega aguarda o parecer da revisão. Espere a decisão para alterar a tarefa."),
             (recusa(409, "tarefa_ja_rodou"), "O bot de uma tarefa que já rodou não muda."),
             (recusa(409, "movimento_invalido"), "A tarefa já saiu dessa coluna."),
             (
@@ -1984,7 +2094,7 @@ mod testes {
             ),
             (
                 recusa(409, "template_em_uso"),
-                "Há tarefa ou rotina usando este template. Conclua ou arquive a tarefa, ou troque o template dela ou da rotina.",
+                "Antes de apagar, retire este template das tarefas e rotinas que o usam e da revisão de outros templates.",
             ),
             (recusa(409, "limite_de_rotinas"), "O servidor chegou ao limite de 50 rotinas. Apague uma para criar outra."),
             (recusa(400, "dados_invalidos"), "O servidor não aceitou os dados. Confira os campos e tente de novo."),
@@ -2060,23 +2170,23 @@ mod testes {
         let linhas = [
             (
                 da_revisao(1, Revisao, Concluida, "revisao_aprovada", Some("Está tudo certo.")),
-                "Concluída · o juiz aprovou",
+                "Concluída · entrega aprovada",
                 do_revisor("Está tudo certo."),
             ),
             (
                 da_revisao(2, Revisao, Pronta, "revisao_reprovada", Some("Falta o rodapé.")),
-                "Pronta · o juiz reprovou",
+                "Pronta · entrega reprovada",
                 do_revisor("Falta o rodapé."),
             ),
             // A passagem que não troca de coluna é um acontecimento da revisão, não "Revisão → Revisão".
             (
                 da_revisao(3, Revisao, Revisao, "revisao_sem_acordo", Some("Ainda falta o rodapé.")),
-                "Segue em Revisão · o juiz reprovou de novo",
+                "Segue em Revisão · entrega reprovada de novo",
                 do_revisor("Ainda falta o rodapé."),
             ),
             (
                 da_revisao(4, Revisao, Revisao, "revisao_sem_decisao", Some("O juiz não respondeu dentro do prazo.")),
-                "Segue em Revisão · o juiz não decidiu",
+                "Segue em Revisão · revisão sem decisão",
                 do_servidor("O juiz não respondeu dentro do prazo."),
             ),
             (
@@ -2118,9 +2228,9 @@ mod testes {
         // Esperando o juiz: só a frase, com ou sem histórico.
         let do_juiz = em_revisao(1, 1, "completa");
         let entrou = da_revisao(3, Rodando, Revisao, "turno_completo", None);
-        assert_eq!(revisao_na_tela(&do_juiz, std::slice::from_ref(&entrou)), Some(RevisaoNaTela::JuizRevisando));
-        assert_eq!(revisao_na_tela(&do_juiz, &[]), Some(RevisaoNaTela::JuizRevisando));
-        assert!(JUIZ_REVISANDO.starts_with("O juiz está revisando a entrega."));
+        assert_eq!(revisao_na_tela(&do_juiz, std::slice::from_ref(&entrou)), Some(RevisaoNaTela::AguardaParecer));
+        assert_eq!(revisao_na_tela(&do_juiz, &[]), Some(RevisaoNaTela::AguardaParecer));
+        assert!(AGUARDA_PARECER.starts_with("A entrega aguarda o parecer da revisão."));
 
         // Esperando a pessoa: o motivo é o desfecho, e a nota é a da última passagem.
         let sem_acordo = em_revisao(1, 2, "revisao_sem_acordo");
@@ -2133,7 +2243,7 @@ mod testes {
         assert_eq!(
             revisao_na_tela(&sem_acordo, &historico),
             Some(RevisaoNaTela::EsperaVoce {
-                motivo: "Espera você: o juiz reprovou de novo.".into(),
+                motivo: "Espera você: entrega reprovada de novo.".into(),
                 nota: Some(NotaDaPassagem { rotulo: "Comentário do revisor", texto: "Ainda falta o rodapé.".into() }),
             })
         );
@@ -2142,13 +2252,13 @@ mod testes {
         assert_eq!(
             revisao_na_tela(&sem_decisao, &[entrou.clone(), parou]),
             Some(RevisaoNaTela::EsperaVoce {
-                motivo: "Espera você: o juiz não decidiu.".into(),
+                motivo: "Espera você: revisão sem decisão.".into(),
                 nota: Some(NotaDaPassagem { rotulo: "Nota da revisão", texto: "O turno do juiz falhou.".into() }),
             })
         );
         // Com o histórico ainda a caminho, ou parado antes da passagem da revisão, só o motivo: a
         // nota de uma reprovação antiga não é a desta espera.
-        let so_o_motivo = Some(RevisaoNaTela::EsperaVoce { motivo: "Espera você: o juiz reprovou de novo.".into(), nota: None });
+        let so_o_motivo = Some(RevisaoNaTela::EsperaVoce { motivo: "Espera você: entrega reprovada de novo.".into(), nota: None });
         assert_eq!(revisao_na_tela(&sem_acordo, &[]), so_o_motivo);
         assert_eq!(revisao_na_tela(&sem_acordo, &historico[..3]), so_o_motivo);
         assert_eq!(revisao_na_tela(&sem_acordo, &historico[..1]), so_o_motivo);
@@ -2210,6 +2320,20 @@ mod testes {
     }
 
     #[test]
+    fn cursor_e_juncao_de_paginas_de_arquivadas_evitam_duplicatas() {
+        let em = |quando: u64, tarefa: Tarefa| Tarefa { arquivada_em: Some(quando), ..tarefa };
+        assert_eq!(cursor_das_arquivadas(&[]), None);
+        assert_eq!(cursor_das_arquivadas(&[tarefa(1, Backlog)]), None);
+
+        let mut pagina = vec![em(30, tarefa(3, Concluida)), em(20, tarefa(2, Falhou))];
+        assert_eq!(cursor_das_arquivadas(&pagina), Some(format!("20-{}", id_da_tarefa(2))));
+
+        juntar_arquivadas(&mut pagina, vec![em(20, tarefa(2, Falhou)), tarefa(9, Backlog), em(10, tarefa(1, Backlog))]);
+        let ids: Vec<&str> = pagina.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, [id_da_tarefa(3), id_da_tarefa(2), id_da_tarefa(1)]);
+    }
+
+    #[test]
     fn a_linha_da_conversa_do_bot_diz_a_tarefa_que_ele_roda_e_se_ela_espera_a_pessoa() {
         assert_eq!(frase_da_tarefa_do_bot(Some("Conferir o site"), false), "Este bot está rodando a tarefa «Conferir o site».");
         assert_eq!(
@@ -2219,6 +2343,50 @@ mod testes {
         // A tarefa que o app ainda não conhece não tem título para mostrar.
         assert_eq!(frase_da_tarefa_do_bot(None, false), "Este bot está rodando uma tarefa.");
         assert_eq!(frase_da_tarefa_do_bot(None, true), "Este bot está rodando uma tarefa e espera a sua aprovação.");
+        assert_eq!(frase_da_tarefa_do_bot_em(Some("Conferir o site"), false, true), "Este bot está revisando a tarefa «Conferir o site».");
+        assert_eq!(frase_da_tarefa_do_bot_em(None, false, true), "Este bot está revisando uma tarefa.");
+    }
+
+    #[test]
+    fn tarefa_revisada_por_bot_mostra_selo_e_frase_do_bot_revisor() {
+        let mut quadro = Quadro::default();
+        let revisor = Template { revisao: "bot".into(), revisor_bot_id: Some(BOT.into()), ..template(1, "Com bot") };
+        quadro.aplicar_evento(&Evento::TemplateSalvo { template: revisor.clone() });
+        let mut t = tarefa(1, Revisao);
+        t.template_id = Some(revisor.id.clone());
+        t.desfecho = Some("completa".into());
+
+        let cartao = quadro.cartao(&t, Some("Dev"), &Aprovacoes::default());
+        assert_eq!(cartao.selo, Some(Selo::AguardaParecer));
+        assert_eq!(revisao_na_tela(&t, &[]), Some(RevisaoNaTela::AguardaParecer));
+
+        let bot = Bot {
+            id: BOT.into(),
+            nome: "Revisor".into(),
+            instrucoes: String::new(),
+            modelo: None,
+            motor: "claude-code".into(),
+            esforco: None,
+            cor: None,
+            acesso: None,
+            criado_em: 1,
+            atualizado_em: 1,
+            turno_ativo: false,
+            tarefa_ativa: None,
+        };
+        let mut bot = Bot { turno_ativo: true, tarefa_ativa: Some("outra".into()), ..bot };
+        assert_eq!(revisao_na_tela_com_revisor(&t, &[], std::slice::from_ref(&bot)), Some(RevisaoNaTela::AguardaParecer));
+        quadro.aplicar_evento(&Evento::TemplateSalvo { template: Template { revisao: "juiz".into(), revisor_bot_id: None, ..revisor } });
+        bot.tarefa_ativa = Some(t.id.clone());
+        assert_eq!(revisao_na_tela_com_revisor(&t, &[], &[bot]), Some(RevisaoNaTela::BotRevisando { nome_do_bot: Some("Revisor".into()) }));
+        assert_eq!(
+            frase_do_bot_revisando(Some("Revisor")),
+            "O bot Revisor está revisando a entrega. Até ele decidir, a tarefa não pode ser movida, editada nem arquivada."
+        );
+        assert_eq!(
+            frase_do_bot_revisando(None),
+            "O bot revisor está revisando a entrega. Até ele decidir, a tarefa não pode ser movida, editada nem arquivada."
+        );
     }
 
     #[test]

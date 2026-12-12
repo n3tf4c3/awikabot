@@ -17,11 +17,13 @@ interface Props extends Omit<TextInputProps, 'value' | 'onChangeText' | 'style'>
    * recebe um teto folgado; quem diz que o texto passou do limite é o erro do formulário.
    */
   limite?: number;
+  /** A validação do nome ignora os espaços das pontas. O valor no campo continua intacto. */
+  apararNaContagem?: boolean;
 }
 
 /** Rótulo, caixa de texto e a linha de ajuda ou de erro. */
-export function Campo({ rotulo, valor, aoMudar, erro, ajuda, limite, multiline, maxLength, ...resto }: Props) {
-  const usados = limite === undefined ? 0 : contarCaracteres(valor);
+export function Campo({ rotulo, valor, aoMudar, erro, ajuda, limite, apararNaContagem, multiline, maxLength, ...resto }: Props) {
+  const usados = limite === undefined ? 0 : contarCaracteres(valor, apararNaContagem);
   return (
     <View style={estilos.campo}>
       <Text style={estilos.rotulo}>{rotulo}</Text>

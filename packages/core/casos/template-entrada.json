@@ -1,0 +1,67 @@
+{
+  "descricao": "Casos da validação do formulário de template. O esquema do contrato (EsquemaTemplateEntrada, em packages/core/src/index.ts) e o app de desktop (apps/desktop/crates/cliente/src/formulario_tarefa.rs, com a regra escrita à mão) testam contra esta mesma tabela. Cada caso traz os campos como o formulário os tem e o esperado: a entrada pronta para o servidor, ou os campos com erro, em ordem alfabética, com os nomes do contrato. O nome perde os espaços das pontas; as instruções vão como foram digitadas. O lado TypeScript é a fonte da verdade: se um caso discordar dele, o caso está errado.",
+  "formato": "Um texto é uma string ou uma lista de partes; cada parte é uma string ou { repete, vezes }, e as partes são emendadas. O tamanho conta caracteres Unicode (pontos de código). No caso, um campo ausente é o de padroes, que é o formulário como abre; na entrada esperada vale o mesmo. revisorBotId vale só, e sempre, em bot; revisorTemplateId é opcional em bot e nulo nas outras revisões. Um caso com a revisão pela metade não traz outro campo com erro: a regra do revisor só é conferida com os outros campos certos.",
+  "padroes": {
+    "nome": "Programador",
+    "instrucoes": "",
+    "revisao": "nenhuma",
+    "revisorBotId": null,
+    "revisorTemplateId": null
+  },
+  "casos": [
+    { "caso": "o formulário como abre", "entrada": {} },
+    { "caso": "nome de um caractere, o mínimo", "nome": "x", "entrada": { "nome": "x" } },
+    { "caso": "nome vazio", "nome": "", "erros": ["nome"] },
+    { "caso": "nome só com espaços", "nome": "   ", "erros": ["nome"] },
+    { "caso": "nome só com tabulação e quebra de linha", "nome": "\t\n\r\n", "erros": ["nome"] },
+    { "caso": "nome só com espaços que o trim() do JavaScript tira: U+00A0, U+3000, U+2028 e U+FEFF", "nome": "\u00a0\u3000\u2028\ufeff", "erros": ["nome"] },
+    { "caso": "espaços nas pontas do nome saem", "nome": "  Programador \n", "entrada": { "nome": "Programador" } },
+    { "caso": "U+0085 nas pontas do nome fica", "nome": "\u0085Programador\u0085", "entrada": { "nome": "\u0085Programador\u0085" } },
+    { "caso": "nome no limite: 60 letras", "nome": [{ "repete": "n", "vezes": 60 }], "entrada": { "nome": [{ "repete": "n", "vezes": 60 }] } },
+    { "caso": "nome um acima do limite: 61 letras", "nome": [{ "repete": "n", "vezes": 61 }], "erros": ["nome"] },
+    { "caso": "nome com emojis no limite: 60 caracteres", "nome": [{ "repete": "😀", "vezes": 60 }], "entrada": { "nome": [{ "repete": "😀", "vezes": 60 }] } },
+    { "caso": "nome com emojis um acima do limite", "nome": [{ "repete": "😀", "vezes": 61 }], "erros": ["nome"] },
+    { "caso": "nome no limite com espaços nas pontas", "nome": ["  ", { "repete": "n", "vezes": 60 }, " "], "entrada": { "nome": [{ "repete": "n", "vezes": 60 }] } },
+
+    { "caso": "instruções de várias linhas com espaços nas pontas ficam", "instrucoes": "  1. Leia o código.\n2. Rode os testes.\n", "entrada": { "instrucoes": "  1. Leia o código.\n2. Rode os testes.\n" } },
+    { "caso": "instruções no limite: 8000 letras", "instrucoes": [{ "repete": "i", "vezes": 8000 }], "entrada": { "instrucoes": [{ "repete": "i", "vezes": 8000 }] } },
+    { "caso": "instruções um acima do limite: 8001 letras", "instrucoes": [{ "repete": "i", "vezes": 8001 }], "erros": ["instrucoes"] },
+    { "caso": "instruções com emojis no limite", "instrucoes": [{ "repete": "😀", "vezes": 8000 }], "entrada": { "instrucoes": [{ "repete": "😀", "vezes": 8000 }] } },
+    { "caso": "instruções com emojis um acima do limite", "instrucoes": [{ "repete": "😀", "vezes": 8001 }], "erros": ["instrucoes"] },
+    { "caso": "instruções acima do limite por um espaço no fim", "instrucoes": [{ "repete": "i", "vezes": 8000 }, " "], "erros": ["instrucoes"] },
+
+    { "caso": "revisão pelo juiz", "revisao": "juiz", "entrada": { "revisao": "juiz" } },
+    { "caso": "revisão por bot, sem template do revisor", "revisao": "bot", "revisorBotId": "bot0000000000001", "entrada": { "revisao": "bot", "revisorBotId": "bot0000000000001" } },
+    { "caso": "revisão por bot, com template do revisor", "revisao": "bot", "revisorBotId": "bot0000000000001", "revisorTemplateId": "tplrevisor000001", "entrada": { "revisao": "bot", "revisorBotId": "bot0000000000001", "revisorTemplateId": "tplrevisor000001" } },
+    { "caso": "revisão desconhecida", "revisao": "pessoa", "erros": ["revisao"] },
+    { "caso": "revisão vazia", "revisao": "", "erros": ["revisao"] },
+    { "caso": "revisão com maiúscula", "revisao": "Bot", "erros": ["revisao"] },
+
+    { "caso": "revisão por bot sem bot revisor", "revisao": "bot", "erros": ["revisorBotId"] },
+    { "caso": "revisão por bot sem bot revisor, mesmo com template do revisor", "revisao": "bot", "revisorTemplateId": "tplrevisor000001", "erros": ["revisorBotId"] },
+    { "caso": "sem revisão com bot revisor", "revisao": "nenhuma", "revisorBotId": "bot0000000000001", "erros": ["revisorBotId"] },
+    { "caso": "revisão pelo juiz com bot revisor", "revisao": "juiz", "revisorBotId": "bot0000000000001", "erros": ["revisorBotId"] },
+    { "caso": "sem revisão com template do revisor", "revisao": "nenhuma", "revisorTemplateId": "tplrevisor000001", "erros": ["revisorTemplateId"] },
+    { "caso": "revisão pelo juiz com template do revisor", "revisao": "juiz", "revisorTemplateId": "tplrevisor000001", "erros": ["revisorTemplateId"] },
+    { "caso": "sem revisão com bot e template do revisor", "revisao": "nenhuma", "revisorBotId": "bot0000000000001", "revisorTemplateId": "tplrevisor000001", "erros": ["revisorBotId", "revisorTemplateId"] },
+    { "caso": "revisão pelo juiz com bot e template do revisor", "revisao": "juiz", "revisorBotId": "bot0000000000001", "revisorTemplateId": "tplrevisor000001", "erros": ["revisorBotId", "revisorTemplateId"] },
+
+    { "caso": "bot revisor vazio não é nulo", "revisao": "bot", "revisorBotId": "", "erros": ["revisorBotId"] },
+    { "caso": "bot revisor com 15 caracteres", "revisao": "bot", "revisorBotId": "bot000000000001", "erros": ["revisorBotId"] },
+    { "caso": "bot revisor com 17 caracteres", "revisao": "bot", "revisorBotId": "bot00000000000001", "erros": ["revisorBotId"] },
+    { "caso": "bot revisor com maiúscula", "revisao": "bot", "revisorBotId": "Bot0000000000001", "erros": ["revisorBotId"] },
+    { "caso": "bot revisor com hífen", "revisao": "bot", "revisorBotId": "bot-000000000001", "erros": ["revisorBotId"] },
+    { "caso": "bot revisor com espaço na ponta", "revisao": "bot", "revisorBotId": "bot0000000000001 ", "erros": ["revisorBotId"] },
+    { "caso": "bot revisor que parece caminho", "revisao": "bot", "revisorBotId": "../../dispositiv", "erros": ["revisorBotId"] },
+
+    { "caso": "template do revisor vazio não é nulo", "revisao": "bot", "revisorBotId": "bot0000000000001", "revisorTemplateId": "", "erros": ["revisorTemplateId"] },
+    { "caso": "template do revisor com 15 caracteres", "revisao": "bot", "revisorBotId": "bot0000000000001", "revisorTemplateId": "tplrevisor00001", "erros": ["revisorTemplateId"] },
+    { "caso": "template do revisor com 17 caracteres", "revisao": "bot", "revisorBotId": "bot0000000000001", "revisorTemplateId": "tplrevisor0000001", "erros": ["revisorTemplateId"] },
+    { "caso": "template do revisor com maiúscula", "revisao": "bot", "revisorBotId": "bot0000000000001", "revisorTemplateId": "Tplrevisor000001", "erros": ["revisorTemplateId"] },
+    { "caso": "template do revisor com o texto null", "revisao": "bot", "revisorBotId": "bot0000000000001", "revisorTemplateId": "null", "erros": ["revisorTemplateId"] },
+
+    { "caso": "nome vazio e instruções acima do limite", "nome": " ", "instrucoes": [{ "repete": "i", "vezes": 8001 }], "erros": ["instrucoes", "nome"] },
+    { "caso": "bot e template do revisor fora do formato", "revisao": "bot", "revisorBotId": "bot", "revisorTemplateId": "tpl", "erros": ["revisorBotId", "revisorTemplateId"] },
+    { "caso": "todos os campos com erro de formato", "nome": "", "instrucoes": [{ "repete": "i", "vezes": 8001 }], "revisao": "outro", "revisorBotId": "", "revisorTemplateId": "", "erros": ["instrucoes", "nome", "revisao", "revisorBotId", "revisorTemplateId"] }
+  ]
+}

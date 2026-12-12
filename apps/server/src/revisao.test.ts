@@ -7,6 +7,7 @@ import { textoDaPergunta } from './juiz';
 import {
   ENUNCIADO_DA_REVISAO,
   NOTAS_SEM_DECISAO,
+  NOTAS_SEM_DECISAO_BOT,
   notaDoJuiz,
   perguntaDaRevisao,
   RESPOSTAS_DA_REVISAO,
@@ -117,9 +118,25 @@ describe('o veredito da escada', () => {
   });
 
   it('toda frase do servidor cabe na nota de uma passagem', () => {
-    const notas = Object.values(NOTAS_SEM_DECISAO);
+    const notas = [...Object.values(NOTAS_SEM_DECISAO), ...Object.values(NOTAS_SEM_DECISAO_BOT)];
     expect(new Set(notas).size).toBe(notas.length);
     for (const nota of notas) expect(EsquemaPassagemDaTarefa.shape.nota.safeParse(nota).success, nota).toBe(true);
+  });
+
+  it('quando quem revisa é um bot revisor, usa as frases próprias dele sem mudar as do juiz', () => {
+    expect(vereditoDaEscada(decidiu('aprovada', 'Tudo certo.'), 'bot')).toEqual({ tipo: 'aprovada', nota: 'Tudo certo.' });
+    expect(vereditoDaEscada(decidiu('reprovada', 'Falta teste.'), 'bot')).toEqual({ tipo: 'reprovada', nota: 'Falta teste.' });
+    expect(vereditoDaEscada(decidiu('sim', 'texto'), 'bot')).toEqual({ tipo: 'sem_decisao', nota: NOTAS_SEM_DECISAO_BOT.fora_do_esquema });
+    for (const razao of ['fora_do_esquema', 'ilegivel', 'atrasada', 'falha'] as const) {
+      expect(vereditoDaEscada({ quem: 'pessoa', tentativas: [{ decisor: 'bot:1', razao }] }, 'bot')).toEqual({
+        tipo: 'sem_decisao',
+        nota: NOTAS_SEM_DECISAO_BOT[razao],
+      });
+    }
+    expect(vereditoDaEscada({ quem: 'pessoa', tentativas: [] }, 'bot')).toEqual({
+      tipo: 'sem_decisao',
+      nota: NOTAS_SEM_DECISAO_BOT.semRevisor,
+    });
   });
 });
 

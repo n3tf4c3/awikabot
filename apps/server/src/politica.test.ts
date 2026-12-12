@@ -264,7 +264,7 @@ describe('pedidos do Codex', () => {
 });
 
 describe('turno de um decisor', () => {
-  it('só deixa passar a entrega da resposta presa ao esquema', () => {
+  it('só deixa passar a entrega da resposta presa ao esquema quando não tem pasta de leitura', () => {
     expect(avaliarFerramentaDoDecisor('StructuredOutput')).toEqual({ acao: 'permitir' });
   });
 
@@ -274,5 +274,50 @@ describe('turno de um decisor', () => {
 
   it('num turno de bot, a entrega da resposta não passa sozinha', () => {
     expect(acao('StructuredOutput', {})).toBe('perguntar');
+  });
+
+  it('bot revisor com pasta de leitura lê só dentro dela, entrega a resposta e nega todo o resto sem perguntar', () => {
+    expect(avaliarFerramentaDoDecisor('StructuredOutput', {}, pasta)).toEqual({ acao: 'permitir' });
+    expect(avaliarFerramentaDoDecisor('Read', { file_path: 'notas.txt' }, pasta)).toEqual({ acao: 'permitir' });
+    expect(avaliarFerramentaDoDecisor('Glob', { path: pasta, pattern: '**/*.txt' }, pasta)).toEqual({ acao: 'permitir' });
+    expect(avaliarFerramentaDoDecisor('Grep', { path: pasta, pattern: '.*', glob: '*.txt' }, pasta)).toEqual({ acao: 'permitir' });
+    expect(avaliarFerramentaDoDecisor('LS', { path: pasta }, pasta)).toEqual({ acao: 'permitir' });
+
+    // Leitura fora da pasta, com `..`, com `~` ou espaço nas pontas é negada sem cartão.
+    expect(avaliarFerramentaDoDecisor('Read', { file_path: path.join(fora, 'segredo.txt') }, pasta)).toEqual({
+      acao: 'negar',
+      motivo: 'o bot só lê arquivos da própria pasta de trabalho',
+    });
+    expect(avaliarFerramentaDoDecisor('Read', { file_path: '../fora/segredo.txt' }, pasta).acao).toBe('negar');
+    expect(avaliarFerramentaDoDecisor('Read', { file_path: '~/segredo.txt' }, pasta).acao).toBe('negar');
+    expect(avaliarFerramentaDoDecisor('Glob', { path: ' ~/.claude' }, pasta).acao).toBe('negar');
+    expect(avaliarFerramentaDoDecisor('Glob', { pattern: '../*.txt' }, pasta).acao).toBe('negar');
+
+    // Escrita, comando, rede, TodoWrite e ferramenta desconhecida são negadas sem cartão.
+    for (const [ferramenta, entrada] of [
+      ['Write', { file_path: 'notas.txt', content: 'x' }],
+      ['Edit', { file_path: 'notas.txt', old_string: 'a', new_string: 'b' }],
+      ['MultiEdit', { file_path: 'notas.txt', edits: [] }],
+      ['NotebookEdit', { notebook_path: 'a.ipynb', new_source: 'x' }],
+      ['Bash', { command: 'ls' }],
+      ['WebFetch', { url: 'https://example.com' }],
+      ['WebSearch', { query: 'teste' }],
+      ['TodoWrite', {}],
+      ['mcp__awika__delegar', {}],
+    ] as const) {
+      expect(avaliarFerramentaDoDecisor(ferramenta, entrada, pasta), ferramenta).toEqual({
+        acao: 'negar',
+        motivo: 'o turno do bot revisor só lê arquivos da pasta do ambiente',
+      });
+    }
+  });
+
+  it('bot revisor com pasta de leitura nega atalho simbólico que aponta para fora', (contexto) => {
+    try {
+      symlinkSync(fora, path.join(pasta, 'atalho-do-revisor'), 'junction');
+    } catch {
+      contexto.skip();
+    }
+    expect(avaliarFerramentaDoDecisor('Read', { file_path: 'atalho-do-revisor/segredo.txt' }, pasta).acao).toBe('negar');
   });
 });

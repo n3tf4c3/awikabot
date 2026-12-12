@@ -173,7 +173,7 @@ export function redutorDados(estado: EstadoDados, acao: AcaoDados): EstadoDados 
       // Quem diz se o bot está respondendo é o fluxo de eventos. A resposta de um POST ou PATCH pode
       // ter sido montada antes do começo ou do fim de um turno e não mexe nesse campo de bot já conhecido.
       const conhecido = estado.bots?.find((bot) => bot.id === acao.bot.id);
-      const bot = conhecido ? { ...acao.bot, turnoAtivo: conhecido.turnoAtivo } : acao.bot;
+      const bot = conhecido ? { ...acao.bot, turnoAtivo: conhecido.turnoAtivo, tarefaAtiva: conhecido.tarefaAtiva } : acao.bot;
       return { ...estado, bots: gravarBot(estado.bots, bot), revisaoBots: estado.revisaoBots + 1 };
     }
     case 'conversa_aberta':

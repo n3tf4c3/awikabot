@@ -92,6 +92,7 @@ export function useAvisoPush(sessao: Sessao | null): void {
     };
     // Se o servidor não confirma que esqueceu o endereço, a recarga tenta de novo, com espera crescente.
     const recarga = criarRecarga({
+      serializar: true,
       carregar: async () => {
         if ((await prepararAviso(recursos)) === 'esquecer_pendente') throw new Error('o servidor não esqueceu o endereço');
       },

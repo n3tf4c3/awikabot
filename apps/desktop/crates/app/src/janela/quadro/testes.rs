@@ -8,11 +8,11 @@ use std::time::Duration;
 use awikabot_cliente::api::Api;
 use awikabot_cliente::contrato::{
     Ambiente, AmbienteEntrada, Aprovacao, AprovacaoEstado, Bot, DecisaoAprovacao, DecisaoAprovacaoDecisao, Evento, GastoDaTarefa,
-    ListaMensagens, ListaPassagens, ListaTarefas, Mensagem, MensagemEstado, MensagemPapel, MovimentoDaTarefa, MovimentoDaTarefaPara,
-    PedidoTurno, RevisaoDeTemplate, Rotina, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada, limites,
+    ListaMensagens, ListaPassagens, ListaTarefasArquivadas, Mensagem, MensagemEstado, MensagemPapel, MovimentoDaTarefa,
+    MovimentoDaTarefaPara, PedidoTurno, RevisaoDeTemplate, Rotina, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada, limites,
 };
 use awikabot_cliente::fluxo::{Conexao, Sinal};
-use awikabot_cliente::formulario_tarefa::{ErrosTarefa, ErrosTemplate, edicao_do_template, validar_template};
+use awikabot_cliente::formulario_tarefa::{ErrosTarefa, ErrosTemplate, validar_template_em_edicao};
 use awikabot_cliente::gasto::{NADA_MEDIDO, conta_da_tarefa};
 use awikabot_cliente::quadro::{COMENTARIO_DO_REVISOR, NotaDaPassagem, RevisaoNaTela, linha_da_passagem, revisao_na_tela};
 use awikabot_cliente::rotinas::{CamposRotina, ErrosRotina, edicao_de_ligar, fuso_no_formato, mensagem_do_horario, validar_rotina};
@@ -138,7 +138,7 @@ fn tarefa_criada_e_movida_por_outro_aparelho_aparece_muda_de_coluna_e_mostra_o_s
     assert!(coluna.left() <= cartao.left() && cartao.right() <= coluna.right() && coluna.top() < cartao.top(), "{coluna:?} {cartao:?}");
 
     // Posta na fila, com o bot e o ambiente livres, ela começa na hora e para no pedido de aprovação.
-    let movimento = MovimentoDaTarefa { para: MovimentoDaTarefaPara::Pronta };
+    let movimento = MovimentoDaTarefa { para: MovimentoDaTarefaPara::Pronta, tentativa: None };
     let _: Tarefa = enviar_direto(&credencial, &format!("/v1/tarefas/{}/mover", tarefa.id), &movimento);
     esperar(&mut cx, &janela, "a tarefa rodando, à espera da pessoa", |janela| {
         coluna_no_app(janela, &tarefa.id) == Some(ColunaDaTarefa::Rodando) && selo_no_app(janela, &tarefa.id) == Some(Selo::EsperaAprovacao)
@@ -1162,6 +1162,12 @@ fn buscar_de_novo_traz_os_ambientes_na_hora_depois_de_a_foto_cair(cx: &mut TestA
     assert!(na_tela(&mut cx, "ambiente-0"));
     assert!(!na_tela(&mut cx, "ambientes-sem-lista") && !na_tela(&mut cx, "buscar-quadro-de-novo"));
     assert_eq!(buscas.load(Ordering::SeqCst), 3);
+    janela.update(&mut cx, |janela, cx| {
+        let sessao = aberta(janela).expect("sessão");
+        let (credencial, revisao) = (sessao.credencial.clone(), sessao.quadro.revisao());
+        janela.ao_buscar_quadro(&credencial, 1, revisao, Ok(Foto::ServidorAnterior), cx);
+        assert_eq!(aberta(janela).expect("sessão").quadro.suporte(), Suporte::Sim);
+    });
 }
 
 #[gpui::test]
@@ -2244,7 +2250,7 @@ fn so_os_pedidos_da_tarefa_aberta_tem_botoes_nela_e_o_teclado_nao_passa_ao_botao
             } else if caminho == "/v1/bots" {
                 Some(bot_rodando_a_tarefa())
             } else {
-                caminho.ends_with("/tarefas?arquivadas=1").then(|| RespostaFalsa::json(200, r#"{"tarefas":[]}"#))
+                caminho.ends_with("/tarefas/arquivadas").then(|| RespostaFalsa::json(200, r#"{"tarefas":[],"temMais":false}"#))
             }
         },
     );
@@ -2606,7 +2612,7 @@ fn a_resposta_de_uma_abertura_velha_e_descartada_e_o_aviso_de_eventos_perdidos_r
             if caminho.ends_with("/passagens") {
                 Some(passagens_de_mentira(TAREFA_UM, 1))
             } else {
-                caminho.ends_with("/tarefas?arquivadas=1").then(|| RespostaFalsa::json(200, r#"{"tarefas":[]}"#))
+                caminho.ends_with("/tarefas/arquivadas").then(|| RespostaFalsa::json(200, r#"{"tarefas":[],"temMais":false}"#))
             }
         },
     );
@@ -2723,10 +2729,20 @@ fn a_resposta_de_uma_abertura_velha_e_descartada_e_o_aviso_de_eventos_perdidos_r
         Tarefa { titulo: "Arquivada".into(), arquivada_em: Some(9), ..tarefa }
     });
     janela.update(&mut cx, |janela, cx| {
-        janela.ao_listar_arquivadas(&credencial, lista_velha, Ok(ListaTarefas { tarefas: vec![arquivada.clone()] }), cx);
+        janela.ao_listar_arquivadas(
+            &credencial,
+            lista_velha,
+            Ok(ListaTarefasArquivadas { tarefas: vec![arquivada.clone()], tem_mais: false }),
+            cx,
+        );
         janela.ao_listar_arquivadas(&credencial, lista_velha, Err(ErroApi::Rede("caiu".into())), cx);
         assert_eq!(titulos_das_arquivadas(janela), Some(Vec::new()));
-        janela.ao_listar_arquivadas(&credencial, lista_nova, Ok(ListaTarefas { tarefas: vec![arquivada.clone()] }), cx);
+        janela.ao_listar_arquivadas(
+            &credencial,
+            lista_nova,
+            Ok(ListaTarefasArquivadas { tarefas: vec![arquivada.clone()], tem_mais: false }),
+            cx,
+        );
         assert_eq!(titulos_das_arquivadas(janela), Some(vec!["Arquivada".to_owned()]));
     });
 }
@@ -2778,7 +2794,7 @@ fn com_a_busca_da_tarefa_falhando_o_painel_avisa_e_buscar_de_novo_pede_so_o_que_
         aberto.arquivadas.as_ref().is_some_and(|arquivadas| arquivadas.carga == Carga::Falhou)
     });
     assert!(na_tela(&mut cx, "arquivadas") && na_tela(&mut cx, "arquivadas-sem-lista") && !na_tela(&mut cx, "arquivada-0"));
-    assert_eq!(chegaram(&falso, &format!("GET /v1/ambientes/{AMBIENTE_UM}/tarefas?arquivadas=1 ")), 1);
+    assert_eq!(chegaram(&falso, &format!("GET /v1/ambientes/{AMBIENTE_UM}/tarefas/arquivadas ")), 1);
     clicar(&mut cx, "fechar-arquivadas");
     assert!(na_tela(&mut cx, "tarefa-aberta") && !na_tela(&mut cx, "arquivadas"));
     janela.read_with(&cx, |janela, _| assert_eq!(aviso_da_sessao(janela), None));
@@ -2812,10 +2828,10 @@ fn a_recusa_do_token_na_conversa_da_tarefa_aberta_desfaz_o_pareamento(cx: &mut T
 
 #[gpui::test]
 fn a_recusa_do_token_na_lista_de_arquivadas_desfaz_o_pareamento(cx: &mut TestAppContext) {
-    let (falso, janela, mut cx) = abrir_com_a_rota_recusada(|caminho| caminho.ends_with("?arquivadas=1"), cx);
+    let (falso, janela, mut cx) = abrir_com_a_rota_recusada(|caminho| caminho.ends_with("/tarefas/arquivadas"), cx);
     clicar(&mut cx, "ver-arquivadas");
     esperar(&mut cx, &janela, "de volta ao pareamento", |janela| aberta(janela).is_none());
-    assert_eq!(chegaram(&falso, &format!("GET /v1/ambientes/{AMBIENTE_UM}/tarefas?arquivadas=1 ")), 1);
+    assert_eq!(chegaram(&falso, &format!("GET /v1/ambientes/{AMBIENTE_UM}/tarefas/arquivadas ")), 1);
 }
 
 // --- A revisão da entrega ---------------------------------------------------------------
@@ -2828,10 +2844,10 @@ const BOTOES_DA_REVISAO: [&str; 4] = ["tarefa-aprovar-entrega", "tarefa-rodar-de
 
 const HISTORICO_ATE_A_PESSOA: [&str; 5] = [
     "Revisão · o bot terminou",
-    "Pronta · o juiz reprovou",
+    "Pronta · entrega reprovada",
     "Rodando · chamada pela fila",
     "Revisão · o bot terminou",
-    "Segue em Revisão · o juiz reprovou de novo",
+    "Segue em Revisão · entrega reprovada de novo",
 ];
 
 /// Uma tarefa do primeiro ambiente em Revisão, com o desfecho dado.
@@ -2839,7 +2855,7 @@ fn em_revisao_de_mentira(id: &str, desfecho: &str) -> String {
     tarefa_de_mentira(id, "revisao").replace(r#""desfecho":null"#, &format!(r#""desfecho":"{desfecho}""#))
 }
 
-/// As primeiras `quantas` passagens de uma tarefa que o juiz reprovou duas vezes seguidas: a última
+/// As primeiras `quantas` passagens de uma tarefa reprovada duas vezes seguidas: a última
 /// não sai de Revisão e leva a nota dele.
 fn passagens_da_revisao_de_mentira(tarefa_id: &str, quantas: usize) -> RespostaFalsa {
     let nota = format!(r#""{}""#, NOTA_DO_JUIZ.replace('\n', "\\n").replace('"', "\\\""));
@@ -2855,8 +2871,9 @@ fn passagens_da_revisao_de_mentira(tarefa_id: &str, quantas: usize) -> RespostaF
         .take(quantas)
         .zip(1..)
         .map(|((de, para, causa, nota), seq)| {
+            let mensagem = if seq == 4 { r#""mensagem00000004""# } else { "null" };
             format!(
-                r#"{{"id":"passagem0000000{seq}","tarefaId":"{tarefa_id}","seq":{seq},"de":"{de}","para":"{para}","causa":"{causa}","mensagemId":null,"nota":{nota},"criadaEm":{seq}}}"#
+                r#"{{"id":"passagem0000000{seq}","tarefaId":"{tarefa_id}","seq":{seq},"de":"{de}","para":"{para}","causa":"{causa}","mensagemId":{mensagem},"nota":{nota},"criadaEm":{seq}}}"#
             )
         })
         .collect();
@@ -2866,7 +2883,7 @@ fn passagens_da_revisao_de_mentira(tarefa_id: &str, quantas: usize) -> RespostaF
 /// O que a tarefa aberta diz quando a segunda reprovação do juiz a deixou com a pessoa.
 fn esperando_a_pessoa_com_a_nota(nota: &str) -> Option<RevisaoNaTela> {
     Some(RevisaoNaTela::EsperaVoce {
-        motivo: "Espera você: o juiz reprovou de novo.".into(),
+        motivo: "Espera você: entrega reprovada de novo.".into(),
         nota: Some(NotaDaPassagem { rotulo: COMENTARIO_DO_REVISOR, texto: nota.into() }),
     })
 }
@@ -2884,6 +2901,13 @@ fn em_revisao_o_cartao_diz_quem_a_tarefa_espera_e_so_a_tarefa_aberta_que_espera_
                 Some(passagens_da_revisao_de_mentira(TAREFA_UM, 1))
             } else if caminho == format!("/v1/tarefas/{TAREFA_DOIS}/passagens") {
                 Some(passagens_da_revisao_de_mentira(TAREFA_DOIS, 5))
+            } else if caminho == format!("/v1/tarefas/{TAREFA_DOIS}/mensagens") {
+                Some(RespostaFalsa::json(
+                    200,
+                    &format!(
+                        r#"{{"mensagens":[{{"id":"mensagem00000004","botId":"{BOT_DE_MENTIRA}","seq":4,"papel":"bot","texto":"Entrega","estado":"completa","criadaEm":4,"tarefaId":"{TAREFA_DOIS}"}}],"temMais":false}}"#
+                    ),
+                ))
             } else if metodo == "POST" && caminho.starts_with("/v1/tarefas/") {
                 // Outro aparelho já mandou a tarefa rodar de novo, ela voltou à Revisão, e nenhum
                 // desses eventos chegou a este app: no servidor, é o juiz que ela espera.
@@ -2901,11 +2925,11 @@ fn em_revisao_o_cartao_diz_quem_a_tarefa_espera_e_so_a_tarefa_aberta_que_espera_
     assert!(na_tela(&mut cx, "selo-revisao-0") && na_tela(&mut cx, "selo-revisao-1"));
     assert!(!na_tela(&mut cx, "acao-revisao-0") && !na_tela(&mut cx, "acao-revisao-1"));
     janela.read_with(&cx, |janela, _| {
-        assert_eq!(selo_no_app(janela, TAREFA_UM), Some(Selo::JuizRevisando));
+        assert_eq!(selo_no_app(janela, TAREFA_UM), Some(Selo::AguardaParecer));
         assert_eq!(selo_no_app(janela, TAREFA_DOIS), Some(Selo::EsperaVoce));
     });
     // A que espera a pessoa chama por ela com a cor de aviso; a que espera o juiz, não.
-    assert!(cor_do_selo(&Selo::EsperaVoce) == tema::estado_de_aviso() && cor_do_selo(&Selo::JuizRevisando) != tema::estado_de_aviso());
+    assert!(cor_do_selo(&Selo::EsperaVoce) == tema::estado_de_aviso() && cor_do_selo(&Selo::AguardaParecer) != tema::estado_de_aviso());
 
     // Das colunas, nem o caminho do botão aprova a entrega: a tarefa não está aberta.
     janela.update(&mut cx, |janela, cx| janela.agir_na_tarefa(TAREFA_DOIS, Acao::AprovarEntrega, cx));
@@ -2919,7 +2943,7 @@ fn em_revisao_o_cartao_diz_quem_a_tarefa_espera_e_so_a_tarefa_aberta_que_espera_
     assert!(na_tela(&mut cx, "revisao-da-tarefa") && na_tela(&mut cx, "selo-da-tarefa") && !na_tela(&mut cx, "nota-da-revisao"));
     assert!(botoes_da_tarefa(&mut cx).is_empty());
     janela.read_with(&cx, |janela, _| {
-        assert_eq!(revisao_da_tarefa_na_tela(janela), Some(RevisaoNaTela::JuizRevisando));
+        assert_eq!(revisao_da_tarefa_na_tela(janela), Some(RevisaoNaTela::AguardaParecer));
         assert_eq!(historico(janela), HISTORICO_ATE_A_PESSOA[..1]);
     });
     // Nem o caminho dos botões move, edita ou arquiva a tarefa que o juiz está revisando.
@@ -2963,7 +2987,10 @@ fn em_revisao_o_cartao_diz_quem_a_tarefa_espera_e_so_a_tarefa_aberta_que_espera_
     clicar(&mut cx, "tarefa-aprovar-entrega");
     esperar(&mut cx, &janela, "a frase da recusa", |janela| aviso_do_quadro(janela).is_some());
     janela.read_with(&cx, |janela, _| {
-        assert_eq!(aviso_do_quadro(janela).as_deref(), Some("O juiz está revisando a entrega desta tarefa. Espere a decisão dele."));
+        assert_eq!(
+            aviso_do_quadro(janela).as_deref(),
+            Some("A entrega aguarda o parecer da revisão. Espere a decisão para alterar a tarefa.")
+        );
         assert!(aberta(janela).is_some_and(|sessao| !sessao.quadro.em_curso(TAREFA_DOIS)));
         assert_eq!((coluna_no_app(janela, TAREFA_DOIS), aviso_da_sessao(janela)), (Some(ColunaDaTarefa::Revisao), None));
     });
@@ -2993,7 +3020,7 @@ fn a_revisao_que_para_na_pessoa_sem_a_tarefa_trocar_de_coluna_traz_os_botoes_e_b
     esperar(&mut cx, &janela, "a tarefa aberta, esperando o juiz", |janela| tarefa_carregada(janela, TAREFA_UM));
     assert!(botoes_da_tarefa(&mut cx).is_empty());
     janela.read_with(&cx, |janela, _| {
-        assert_eq!(revisao_da_tarefa_na_tela(janela), Some(RevisaoNaTela::JuizRevisando));
+        assert_eq!(revisao_da_tarefa_na_tela(janela), Some(RevisaoNaTela::AguardaParecer));
         assert_eq!(historico(janela), HISTORICO_ATE_A_PESSOA[..4]);
     });
     assert_eq!(buscas(), 1);
@@ -3010,7 +3037,7 @@ fn a_revisao_que_para_na_pessoa_sem_a_tarefa_trocar_de_coluna_traz_os_botoes_e_b
     passos.store(5, Ordering::SeqCst);
     salvar(&mut cx, &|tarefa: &mut Tarefa| tarefa.desfecho = Some("revisao_sem_acordo".into()));
     janela.read_with(&cx, |janela, _| assert_eq!(selo_no_app(janela, TAREFA_UM), Some(Selo::EsperaVoce)));
-    // Antes de o histórico voltar, a tarefa já diz por que espera a pessoa e já tem os botões.
+    // Os botões já aparecem, mas a resposta ainda não chegou e a aprovação fica inativa.
     assert_eq!(botoes_da_tarefa(&mut cx), BOTOES_DA_REVISAO);
     esperar(&mut cx, &janela, "a passagem da nota no histórico", |janela| historico(janela).len() == 5);
     janela.read_with(&cx, |janela, _| {
@@ -3018,6 +3045,10 @@ fn a_revisao_que_para_na_pessoa_sem_a_tarefa_trocar_de_coluna_traz_os_botoes_e_b
         assert_eq!(revisao_da_tarefa_na_tela(janela), esperando_a_pessoa_com_a_nota(NOTA_DO_JUIZ));
     });
     assert!(na_tela(&mut cx, "nota-da-revisao"));
+    clicar(&mut cx, "tarefa-aprovar-entrega");
+    janela.update(&mut cx, |janela, cx| janela.agir_na_tarefa(TAREFA_UM, Acao::AprovarEntrega, cx));
+    cx.run_until_parked();
+    assert_eq!(chegaram(&falso, "POST /v1/tarefas/"), 0);
     assert_eq!(buscas(), 2);
 
     // O evento que não muda a coluna nem o desfecho não pede o histórico de novo.
@@ -3028,7 +3059,13 @@ fn a_revisao_que_para_na_pessoa_sem_a_tarefa_trocar_de_coluna_traz_os_botoes_e_b
 
 /// Um template que pede a revisão do juiz, criado por outro aparelho.
 fn template_com_revisao(credencial: &Credencial) -> Template {
-    let entrada = TemplateEntrada { nome: "Com revisão".into(), instrucoes: None, revisao: Some(RevisaoDeTemplate::Juiz) };
+    let entrada = TemplateEntrada {
+        nome: "Com revisão".into(),
+        instrucoes: None,
+        revisao: Some(RevisaoDeTemplate::Juiz),
+        revisor_bot_id: None,
+        revisor_template_id: None,
+    };
     enviar_direto(credencial, "/v1/templates", &entrada)
 }
 
@@ -3049,7 +3086,7 @@ fn por_na_fila_a_tarefa_que_o_juiz_reprova(
         prioridade: None,
     };
     let tarefa: Tarefa = enviar_direto(credencial, &format!("/v1/ambientes/{}/tarefas", ambiente.id), &entrada);
-    let movimento = MovimentoDaTarefa { para: MovimentoDaTarefaPara::Pronta };
+    let movimento = MovimentoDaTarefa { para: MovimentoDaTarefaPara::Pronta, tentativa: None };
     enviar_direto(credencial, &format!("/v1/tarefas/{}/mover", tarefa.id), &movimento)
 }
 
@@ -3123,7 +3160,7 @@ fn a_tarefa_que_o_juiz_reprova_duas_vezes_espera_a_pessoa_que_aprova_a_entrega_o
         livre(janela, &segunda)
             && parou_na_pessoa(janela, &segunda, 4)
             && historico(janela).len() == 15
-            && ultima_do_historico(janela).as_deref() == Some("Segue em Revisão · o juiz reprovou de novo")
+            && ultima_do_historico(janela).as_deref() == Some("Segue em Revisão · entrega reprovada de novo")
     });
     janela.read_with(&cx, |janela, _| {
         assert_eq!(historico(janela)[8..10], ["Pronta · movida pela pessoa", "Rodando · chamada pela fila"]);
@@ -3182,7 +3219,7 @@ fn a_tarefa_que_o_juiz_aprova_passa_pela_revisao_e_chega_a_concluida_com_a_nota_
     clicar(&mut cx, "tarefa-por-na-fila");
     esperar(&mut cx, &janela, "a tarefa concluída pelo juiz, com o histórico", |janela| {
         coluna_no_app(janela, &tarefa.id) == Some(ColunaDaTarefa::Concluida)
-            && ultima_do_historico(janela).as_deref() == Some("Concluída · o juiz aprovou")
+            && ultima_do_historico(janela).as_deref() == Some("Concluída · entrega aprovada")
     });
     janela.read_with(&cx, |janela, _| {
         assert_eq!(
@@ -3192,7 +3229,7 @@ fn a_tarefa_que_o_juiz_aprova_passa_pela_revisao_e_chega_a_concluida_com_a_nota_
                 "Pronta · movida pela pessoa",
                 "Rodando · chamada pela fila",
                 "Revisão · o bot terminou",
-                "Concluída · o juiz aprovou"
+                "Concluída · entrega aprovada"
             ]
         );
         assert_eq!(notas_do_historico(janela), [NotaDaPassagem { rotulo: COMENTARIO_DO_REVISOR, texto: NOTA_DO_SIMULADO.into() }]);
@@ -3366,7 +3403,7 @@ fn a_tela_de_templates_cria_edita_so_o_que_mudou_e_apaga_no_servidor(cx: &mut Te
 
     // Sem nome, o aviso aparece no campo e nada sai do app.
     clicar(&mut cx, "salvar-template");
-    assert_eq!(texto_do_template(&janela, &mut cx).2, ErrosTemplate { nome: Some(SEM_NOME.into()), instrucoes: None });
+    assert_eq!(texto_do_template(&janela, &mut cx).2, ErrosTemplate { nome: Some(SEM_NOME.into()), ..ErrosTemplate::default() });
     assert!(na_tela(&mut cx, "aviso-do-nome-do-template") && !na_tela(&mut cx, "aviso-das-instrucoes-do-template"));
     janela.read_with(&cx, |janela, _| {
         assert!(do_template(janela).is_some_and(|formulario| formulario.pedido.is_none()));
@@ -3404,7 +3441,13 @@ fn a_tela_de_templates_cria_edita_so_o_que_mudou_e_apaga_no_servidor(cx: &mut Te
 
     // Só o nome muda: as instruções que outro aparelho trocou no meio não são desfeitas.
     clicar(&mut cx, "template-3");
-    let edicao = TemplateEdicao { nome: None, instrucoes: Some("Instruções de outro aparelho.".into()), revisao: None };
+    let edicao = TemplateEdicao {
+        nome: None,
+        instrucoes: Some("Instruções de outro aparelho.".into()),
+        revisao: None,
+        revisor_bot_id: None,
+        revisor_template_id: None,
+    };
     Api::new().editar_template(&credencial, &criado.id, &edicao).expect("edição de outro aparelho");
     esperar(&mut cx, &janela, "as instruções de outro aparelho", |janela| {
         templates_no_app(janela).get(DE_FABRICA).is_some_and(|(_, instrucoes)| instrucoes == "Instruções de outro aparelho.")
@@ -3502,7 +3545,13 @@ fn o_formulario_de_template_escolhe_a_revisao_manda_so_ela_quando_so_ela_muda_e_
 
     // Só a revisão muda: as instruções que outro aparelho trocou no meio não são desfeitas.
     clicar(&mut cx, "template-3");
-    let edicao = TemplateEdicao { nome: None, instrucoes: Some("Instruções de outro aparelho.".into()), revisao: None };
+    let edicao = TemplateEdicao {
+        nome: None,
+        instrucoes: Some("Instruções de outro aparelho.".into()),
+        revisao: None,
+        revisor_bot_id: None,
+        revisor_template_id: None,
+    };
     Api::new().editar_template(&credencial, &criado.id, &edicao).expect("edição de outro aparelho");
     esperar(&mut cx, &janela, "as instruções de outro aparelho", |janela| {
         templates_no_app(janela).get(DE_FABRICA).is_some_and(|(_, instrucoes)| instrucoes == "Instruções de outro aparelho.")
@@ -3540,8 +3589,7 @@ fn a_revisao_que_o_app_nao_conhece_aparece_como_veio_e_a_edicao_de_outro_campo_n
         cx.run_until_parked();
         janela.read_with(cx, |janela, cx| {
             let formulario = do_template(janela).expect("formulário de template");
-            let entrada = validar_template(&formulario.campos(cx)).expect("válido");
-            edicao_do_template(formulario.template.as_ref().expect("template em edição"), &entrada)
+            validar_template_em_edicao(formulario.template.as_ref().expect("template em edição"), &formulario.campos(cx)).expect("válido")
         })
     };
 
@@ -3549,12 +3597,13 @@ fn a_revisao_que_o_app_nao_conhece_aparece_como_veio_e_a_edicao_de_outro_campo_n
     clicar(&mut cx, "templates");
     assert!(na_tela(&mut cx, "template-0") && na_tela(&mut cx, "revisao-do-template-0"));
 
-    // No formulário, ela aparece marcada, ao lado das duas que o app conhece, e nada mudou.
+    // No formulário, ela aparece marcada, ao lado das três que o app conhece, e nada mudou.
     clicar(&mut cx, "template-0");
     assert!(
         na_tela(&mut cx, "template-revisao-desconhecida")
             && na_tela(&mut cx, "template-revisao-0")
             && na_tela(&mut cx, "template-revisao-1")
+            && na_tela(&mut cx, "template-revisao-2")
     );
     assert_eq!(revisao_do_formulario(&janela, &mut cx), "bot_revisor");
     assert_eq!(edicao(&mut cx), None);
@@ -3564,7 +3613,16 @@ fn a_revisao_que_o_app_nao_conhece_aparece_como_veio_e_a_edicao_de_outro_campo_n
 
     // Mudar o nome não leva a revisão: o servidor fica com a que tem.
     cx.simulate_input(" tudo");
-    assert_eq!(edicao(&mut cx), Some(TemplateEdicao { nome: Some("Revisar tudo".into()), instrucoes: None, revisao: None }));
+    assert_eq!(
+        edicao(&mut cx),
+        Some(TemplateEdicao {
+            nome: Some("Revisar tudo".into()),
+            instrucoes: None,
+            revisao: None,
+            revisor_bot_id: None,
+            revisor_template_id: None,
+        })
+    );
 
     // Escolhida uma das outras, ela vai, e a desconhecida sai da lista.
     clicar(&mut cx, "template-revisao-1");
@@ -3572,9 +3630,58 @@ fn a_revisao_que_o_app_nao_conhece_aparece_como_veio_e_a_edicao_de_outro_campo_n
     assert!(!na_tela(&mut cx, "template-revisao-desconhecida"));
     assert_eq!(
         edicao(&mut cx),
-        Some(TemplateEdicao { nome: Some("Revisar tudo".into()), instrucoes: None, revisao: Some(RevisaoDeTemplate::Juiz) })
+        Some(TemplateEdicao {
+            nome: Some("Revisar tudo".into()),
+            instrucoes: None,
+            revisao: Some(RevisaoDeTemplate::Juiz),
+            revisor_bot_id: None,
+            revisor_template_id: None,
+        })
     );
     assert_eq!(chegaram(&falso, "PATCH "), 0, "nada saiu sem o Salvar");
+}
+
+#[gpui::test]
+fn criar_e_editar_template_com_bot_revisor_na_tela(cx: &mut TestAppContext) {
+    let (_servidor, guardada, bot, _ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let credencial = guardada.credencial();
+    esperar(&mut cx, &janela, "os templates de fábrica", |janela| templates_no_app(janela).len() == DE_FABRICA);
+
+    clicar(&mut cx, "templates");
+    clicar(&mut cx, "novo-template");
+    cx.simulate_input("Revisado por bot");
+    // Os campos do bot revisor só aparecem ao escolher "Pelo bot".
+    assert!(!na_tela(&mut cx, "template-revisor-bot-0") && !na_tela(&mut cx, "template-revisor-template-nenhum"));
+    clicar(&mut cx, "template-revisao-2");
+    assert_eq!(revisao_do_formulario(&janela, &mut cx), "bot");
+    assert!(na_tela(&mut cx, "template-revisor-bot-0") && na_tela(&mut cx, "template-revisor-template-nenhum"));
+    // O primeiro bot elegível já nasce marcado; escolhe também o template "Revisor" (índice 1).
+    clicar(&mut cx, "template-revisor-template-1");
+    clicar(&mut cx, "salvar-template");
+    esperar(&mut cx, &janela, "template salvo com bot revisor", |janela| {
+        na_lista_de_templates(janela) && templates_no_app(janela).len() == DE_FABRICA + 1
+    });
+
+    let criado = templates_no_servidor(&credencial)[DE_FABRICA].clone();
+    assert_eq!(criado.revisao, "bot");
+    assert_eq!(criado.revisor_bot_id.as_deref(), Some(bot.id.as_str()));
+    assert_eq!(criado.revisor_template_id.as_deref(), Some("tplrevisor000001"));
+    assert!(na_tela(&mut cx, "revisao-do-template-3"));
+
+    // Abrir para editar: o próprio template não aparece na lista "Template do revisor".
+    clicar(&mut cx, "template-3");
+    assert!(
+        na_tela(&mut cx, "template-revisor-bot-0")
+            && na_tela(&mut cx, "template-revisor-template-2")
+            && !na_tela(&mut cx, "template-revisor-template-3")
+    );
+    // Voltar para "Sem revisão" oculta e limpa os campos do revisor no servidor.
+    clicar(&mut cx, "template-revisao-0");
+    assert!(!na_tela(&mut cx, "template-revisor-bot-0"));
+    clicar(&mut cx, "salvar-template");
+    esperar_fora(&mut cx, "revisão limpa no servidor", || templates_no_servidor(&credencial)[DE_FABRICA].revisao == "nenhuma");
+    let limpo = templates_no_servidor(&credencial)[DE_FABRICA].clone();
+    assert_eq!((limpo.revisao.as_str(), limpo.revisor_bot_id, limpo.revisor_template_id), ("nenhuma", None, None));
 }
 
 #[gpui::test]
@@ -3584,7 +3691,13 @@ fn apagar_um_template_em_uso_vira_frase_o_formulario_fica_e_o_template_ainda_se_
     let template: Template = enviar_direto(
         &credencial,
         "/v1/templates",
-        &TemplateEntrada { nome: "Escritor".into(), instrucoes: Some("Escreva.".into()), revisao: None },
+        &TemplateEntrada {
+            nome: "Escritor".into(),
+            instrucoes: Some("Escreva.".into()),
+            revisao: None,
+            revisor_bot_id: None,
+            revisor_template_id: None,
+        },
     );
     esperar(&mut cx, &janela, "o template novo", |janela| templates_no_app(janela).len() == DE_FABRICA + 1);
     let entrada = TarefaEntrada {
@@ -3604,7 +3717,7 @@ fn apagar_um_template_em_uso_vira_frase_o_formulario_fica_e_o_template_ainda_se_
     janela.read_with(&cx, |janela, _| {
         assert_eq!(
             aviso_do_quadro(janela).as_deref(),
-            Some("Há tarefa ou rotina usando este template. Conclua ou arquive a tarefa, ou troque o template dela ou da rotina.")
+            Some("Antes de apagar, retire este template das tarefas e rotinas que o usam e da revisão de outros templates.")
         );
         // O formulário fica, pronto para outro pedido, com o que a pessoa tinha.
         assert!(do_template(janela).is_some_and(|formulario| formulario.pedido.is_none()));
@@ -3631,17 +3744,24 @@ fn template_de_outro_aparelho_aparece_muda_e_some_na_lista_aberta_e_o_apagado_fe
     assert!(!na_tela(&mut cx, "template-3"));
 
     // Um template criado por outro aparelho entra na lista aberta, e a mudança de nome também.
-    let primeiro: Template =
-        enviar_direto(&credencial, "/v1/templates", &TemplateEntrada { nome: "Escritor".into(), instrucoes: None, revisao: None });
+    let primeiro: Template = enviar_direto(
+        &credencial,
+        "/v1/templates",
+        &TemplateEntrada { nome: "Escritor".into(), instrucoes: None, revisao: None, revisor_bot_id: None, revisor_template_id: None },
+    );
     esperar(&mut cx, &janela, "o template de outro aparelho", |janela| templates_no_app(janela).len() == DE_FABRICA + 1);
     assert!(na_tela(&mut cx, "template-3") && !na_tela(&mut cx, "template-4"));
-    let edicao = TemplateEdicao { nome: Some("Redator".into()), instrucoes: None, revisao: None };
+    let edicao =
+        TemplateEdicao { nome: Some("Redator".into()), instrucoes: None, revisao: None, revisor_bot_id: None, revisor_template_id: None };
     Api::new().editar_template(&credencial, &primeiro.id, &edicao).expect("edição de outro aparelho");
     esperar(&mut cx, &janela, "o nome novo na lista", |janela| {
         templates_no_app(janela).get(DE_FABRICA).is_some_and(|(nome, _)| nome == "Redator")
     });
-    let segundo: Template =
-        enviar_direto(&credencial, "/v1/templates", &TemplateEntrada { nome: "Tradutor".into(), instrucoes: None, revisao: None });
+    let segundo: Template = enviar_direto(
+        &credencial,
+        "/v1/templates",
+        &TemplateEntrada { nome: "Tradutor".into(), instrucoes: None, revisao: None, revisor_bot_id: None, revisor_template_id: None },
+    );
     esperar(&mut cx, &janela, "o segundo template", |janela| templates_no_app(janela).len() == DE_FABRICA + 2);
     assert!(na_tela(&mut cx, "template-4"));
 
@@ -3819,7 +3939,7 @@ fn falso_com_o_pedido_da_tarefa() -> ServidorFalso {
             } else if caminho == "/v1/bots" {
                 Some(bot_rodando_a_tarefa())
             } else {
-                caminho.ends_with("/tarefas?arquivadas=1").then(|| RespostaFalsa::json(200, r#"{"tarefas":[]}"#))
+                caminho.ends_with("/tarefas/arquivadas").then(|| RespostaFalsa::json(200, r#"{"tarefas":[],"temMais":false}"#))
             }
         },
     )
@@ -4054,7 +4174,16 @@ fn com_a_tela_de_templates_sobre_a_tarefa_aberta_o_cartao_perde_os_botoes_e_volt
 const TEMPLATE_NOVO: &str = r#"{"id":"templatetemplat9","nome":"Novo","instrucoes":"","criadoEm":1,"atualizadoEm":1}"#;
 
 fn template_de_mentira(id: &str, nome: &str) -> Template {
-    Template { id: id.into(), nome: nome.into(), instrucoes: String::new(), revisao: "nenhuma".into(), criado_em: 1, atualizado_em: 1 }
+    Template {
+        id: id.into(),
+        nome: nome.into(),
+        instrucoes: String::new(),
+        revisao: "nenhuma".into(),
+        revisor_bot_id: None,
+        revisor_template_id: None,
+        criado_em: 1,
+        atualizado_em: 1,
+    }
 }
 
 /// A abertura do formulário de template que está na tela.
@@ -4151,6 +4280,8 @@ fn a_resposta_de_um_pedido_que_o_fluxo_ja_passou_na_frente_nao_desfaz_o_que_o_fl
         nome: "Do outro aparelho".into(),
         instrucoes: "Revise.".into(),
         revisao: "nenhuma".into(),
+        revisor_bot_id: None,
+        revisor_template_id: None,
         criado_em: 1,
         atualizado_em: 3,
     };
@@ -4297,7 +4428,7 @@ fn execucoes_na_tela(janela: &Janela) -> Option<usize> {
 
 #[gpui::test]
 fn a_tela_de_rotinas_cria_liga_roda_agora_mostra_o_historico_edita_e_apaga_no_servidor(cx: &mut TestAppContext) {
-    let (_servidor, guardada, bot, ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let (servidor, guardada, bot, ambiente, janela, mut cx) = abrir_com_quadro(cx);
     let credencial = guardada.credencial();
     esperar(&mut cx, &janela, "o servidor com rotinas", |janela| {
         aberta(janela).is_some_and(|sessao| sessao.quadro.tem_rotinas() == Some(true))
@@ -4375,6 +4506,11 @@ fn a_tela_de_rotinas_cria_liga_roda_agora_mostra_o_historico_edita_e_apaga_no_se
     let tarefa_id = execucoes[0].tarefa_id.clone().expect("a tarefa criada");
     esperar(&mut cx, &janela, "a tarefa da rotina no quadro", |janela| coluna_no_app(janela, &tarefa_id).is_some());
     janela.read_with(&cx, |janela, _| assert!(da_rotina(janela).is_some(), "rodar não fecha o formulário"));
+
+    // Com o histórico aberto, uma execução em outro aparelho deve aparecer sem reabrir a tela.
+    let outro = parear_pela_api(&servidor, "Segundo desktop");
+    Api::new().rodar_rotina(&outro.credencial(), &criada.id).expect("rodar em outro desktop");
+    esperar(&mut cx, &janela, "a execução do outro aparelho no histórico", |janela| execucoes_na_tela(janela) == Some(2));
 
     // Só o título muda: o resto fica como o servidor tem.
     cx.simulate_keystrokes(&"backspace ".repeat("Conferir o site".len()));
@@ -4664,4 +4800,98 @@ fn o_clique_no_aviso_com_a_tarefa_do_pedido_ja_aberta_por_baixo_da_tela_de_rotin
     cx.simulate_keystrokes("enter space");
     cx.run_until_parked();
     assert_eq!(decisoes_no_falso(&falso), Vec::<String>::new(), "o aviso só traz a pessoa ao cartão");
+}
+
+#[gpui::test]
+fn a_lista_de_arquivadas_carrega_paginas_pelo_botao_e_abre_item_da_segunda_pagina(cx: &mut TestAppContext) {
+    let arq_um = format!(
+        r#"{{"id":"{TAREFA_UM}","ambienteId":"{AMBIENTE_UM}","botId":"{BOT_DE_MENTIRA}","templateId":null,"titulo":"Mais nova arquivada","descricao":"","prioridade":1,"coluna":"concluida","desfecho":"completa","tentativas":1,"prontaEm":1,"arquivadaEm":200,"criadaEm":1,"atualizadaEm":200}}"#
+    );
+    let arq_dois = format!(
+        r#"{{"id":"{TAREFA_DOIS}","ambienteId":"{AMBIENTE_UM}","botId":"{BOT_DE_MENTIRA}","templateId":null,"titulo":"Mais antiga arquivada","descricao":"","prioridade":1,"coluna":"falhou","desfecho":"parada","tentativas":1,"prontaEm":1,"arquivadaEm":100,"criadaEm":1,"atualizadaEm":100}}"#
+    );
+    let falso = servidor_com_rotas(
+        fluxo_parado,
+        |caminho| foto_de_mentira(caminho, &[ambiente_de_mentira(AMBIENTE_UM, "Loja")], &[], true),
+        move |metodo, caminho| {
+            if metodo == "GET" && caminho == format!("/v1/ambientes/{AMBIENTE_UM}/tarefas/arquivadas") {
+                Some(RespostaFalsa::json(200, &format!(r#"{{"tarefas":[{arq_um}],"temMais":true}}"#)))
+            } else if metodo == "GET" && caminho == format!("/v1/ambientes/{AMBIENTE_UM}/tarefas/arquivadas?antes=200-{TAREFA_UM}") {
+                Some(RespostaFalsa::json(200, &format!(r#"{{"tarefas":[{arq_dois}],"temMais":false}}"#)))
+            } else if metodo == "GET" && caminho == format!("/v1/tarefas/{TAREFA_DOIS}/passagens") {
+                Some(passagens_de_mentira(TAREFA_DOIS, 1))
+            } else {
+                None
+            }
+        },
+    );
+    let (janela, mut cx) = abrir_o_quadro_no_falso(&falso, cx);
+
+    clicar(&mut cx, "ver-arquivadas");
+    esperar(&mut cx, &janela, "primeira página de arquivadas", |janela| {
+        titulos_das_arquivadas(janela) == Some(vec!["Mais nova arquivada".into()])
+    });
+    assert!(na_tela(&mut cx, "arquivada-0") && !na_tela(&mut cx, "arquivada-1") && na_tela(&mut cx, "carregar-mais-arquivadas"));
+
+    clicar(&mut cx, "carregar-mais-arquivadas");
+    esperar(&mut cx, &janela, "segunda página de arquivadas", |janela| {
+        titulos_das_arquivadas(janela) == Some(vec!["Mais nova arquivada".into(), "Mais antiga arquivada".into()])
+    });
+    assert!(na_tela(&mut cx, "arquivada-1") && !na_tela(&mut cx, "carregar-mais-arquivadas"));
+
+    // Abrir a tarefa vinda da segunda página funciona como qualquer arquivada, só para leitura.
+    clicar(&mut cx, "arquivada-1");
+    esperar(&mut cx, &janela, "segunda arquivada aberta", |janela| {
+        tarefa_na_tela(janela).is_some_and(|t| t.tarefa_id == TAREFA_DOIS && t.carga_da_conversa == Carga::Pronta)
+    });
+    assert!(na_tela(&mut cx, "tarefa-aberta") && !na_tela(&mut cx, "tarefa-editar"));
+}
+
+#[gpui::test]
+fn servidor_anterior_as_arquivadas_paginadas_e_ao_bot_revisor(cx: &mut TestAppContext) {
+    // Simula um servidor anterior às migrações 14 e 15:
+    // - templates não trazem `revisorBotId` nem `revisorTemplateId`;
+    // - POST /v1/templates recusa `revisao: "bot"` com 400 `dados_invalidos`;
+    // - `/tarefas/arquivadas` responde 404, enquanto `?arquivadas=1` responde a lista completa.
+    let arquivada = format!(
+        r#"{{"id":"{TAREFA_UM}","ambienteId":"{AMBIENTE_UM}","botId":"{BOT_DE_MENTIRA}","templateId":null,"titulo":"Legada","descricao":"","prioridade":1,"coluna":"concluida","desfecho":"completa","tentativas":1,"prontaEm":1,"arquivadaEm":50,"criadaEm":1,"atualizadaEm":50}}"#
+    );
+    let template_legado = format!(
+        r#"{{"id":"{TEMPLATE_DE_MENTIRA}","nome":"Legado","instrucoes":"Revise.","revisao":"juiz","criadoEm":1,"atualizadoEm":1}}"#
+    );
+    let falso = servidor_com_rotas(
+        fluxo_parado,
+        move |caminho| match caminho {
+            "/v1/templates" => RespostaFalsa::json(200, &format!(r#"{{"templates":[{template_legado}]}}"#)),
+            _ => foto_de_mentira(caminho, &[ambiente_de_mentira(AMBIENTE_UM, "Loja")], &[], true),
+        },
+        move |metodo, caminho| match (metodo, caminho) {
+            ("GET", c) if c == format!("/v1/ambientes/{AMBIENTE_UM}/tarefas/arquivadas") => Some(RespostaFalsa::json(404, NAO_ENCONTRADO)),
+            ("GET", c) if c == format!("/v1/ambientes/{AMBIENTE_UM}/tarefas?arquivadas=1") => {
+                Some(RespostaFalsa::json(200, &format!(r#"{{"tarefas":[{arquivada}]}}"#)))
+            }
+            ("POST", "/v1/templates") => Some(RespostaFalsa::json(400, r#"{"erro":"dados_invalidos"}"#)),
+            _ => None,
+        },
+    );
+    let (janela, mut cx) = abrir_o_quadro_no_falso(&falso, cx);
+
+    // 1. Arquivadas: o desktop faz fallback transparente para `?arquivadas=1`.
+    clicar(&mut cx, "ver-arquivadas");
+    esperar(&mut cx, &janela, "arquivada carregada pelo fallback", |janela| titulos_das_arquivadas(janela) == Some(vec!["Legada".into()]));
+    assert!(na_tela(&mut cx, "arquivada-0") && !na_tela(&mut cx, "carregar-mais-arquivadas"));
+    clicar(&mut cx, "fechar-arquivadas");
+
+    // 2. Templates: o legado abre normalmente e tentar criar `revisao: "bot"` mostra o erro sem fechar o formulário.
+    clicar(&mut cx, "templates");
+    assert!(na_tela(&mut cx, "template-0"));
+    clicar(&mut cx, "novo-template");
+    cx.simulate_input("Com bot revisor");
+    clicar(&mut cx, "template-revisao-2");
+    clicar(&mut cx, "salvar-template");
+    esperar(&mut cx, &janela, "recusa do servidor antigo no formulário", |janela| {
+        aberta(janela).is_some_and(|sessao| sessao.aviso_do_quadro.is_some())
+    });
+    assert!(na_tela(&mut cx, "salvar-template") && na_tela(&mut cx, "aviso-do-quadro"));
+    assert_eq!(chegaram(&falso, "POST /v1/templates "), 1);
 }

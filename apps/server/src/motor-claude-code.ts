@@ -23,10 +23,11 @@ export function prepararChamada(
   // configuração. Sem isto, um gancho gravado ali rodaria comandos no turno seguinte, sem aprovação.
   args.push('--setting-sources=user');
   if (pedido.saida) {
-    // Turno de decisão: nenhuma ferramenta nem servidor MCP. A única ferramenta que sobra é a
-    // `StructuredOutput`, por onde o motor entrega a resposta presa ao esquema; ela passa pelo
-    // gancho como as outras, e a política só a deixa passar no turno de um decisor.
-    args.push('--tools=', '--strict-mcp-config', `--json-schema=${JSON.stringify(pedido.saida.esquema)}`);
+    // Turno de decisão: sem servidor MCP e com a resposta final presa ao esquema (`StructuredOutput`).
+    // Sem `permitirLeitura` (o juiz), nenhuma ferramenta; com ela (bot revisor), só as de leitura,
+    // que ainda passam pelo gancho e ficam presas à pasta do ambiente.
+    const ferramentas = pedido.saida.permitirLeitura ? 'Read,Glob,Grep' : '';
+    args.push(`--tools=${ferramentas}`, '--strict-mcp-config', `--json-schema=${JSON.stringify(pedido.saida.esquema)}`);
   }
   if (pedido.instrucoes) args.push(`--append-system-prompt=${pedido.instrucoes}`);
   if (pedido.modelo) args.push(`--model=${pedido.modelo}`);

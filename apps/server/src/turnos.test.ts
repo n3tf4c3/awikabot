@@ -341,6 +341,55 @@ describe('vaga reservada para um turno que não é de bot', () => {
     await turnos.pararTodos(5);
     expect(turnos.saindo()).toBe(true);
   });
+
+  it('a vaga de um bot revisor ocupa o bot e o ambiente, publica bot_salvo e responde ao parar do bot', () => {
+    const banco = novoBanco();
+    const barramento = new Barramento();
+    const eventos: unknown[] = [];
+    barramento.assinar(undefined, (item) => eventos.push(item.evento));
+    const turnos = new GestorDeTurnos({ banco, barramento, motor: criarMotorDirigido().motor, limite: 3, pastaDosBots: pasta });
+    const revisor = criarBot(banco, { nome: 'Revisor', instrucoes: '', modelo: null });
+    const outro = criarBot(banco, { nome: 'Outro', instrucoes: '', modelo: null });
+    const ambiente = criarAmbiente(banco, { nome: 'Site' }).id;
+    const criada = criarTarefa(banco, ambiente, { botId: outro.id, templateId: null, titulo: 'T', descricao: '', prioridade: 1 });
+    if (!criada.ok) throw new Error('esperava criar');
+    moverTarefa(banco, criada.tarefa.id, 'pronta');
+    const tarefa = obterTarefa(banco, criada.tarefa.id)!;
+
+    let parado = 0;
+    const vaga = turnos.reservarVaga(
+      () => {
+        parado += 1;
+      },
+      { botId: revisor.id, ambienteId: ambiente, tarefaId: tarefa.id },
+    );
+    expect(vaga).not.toBeNull();
+    expect(turnos.ativo(revisor.id)).toBe(true);
+    expect(turnos.tarefaAtiva(revisor.id)).toBe(tarefa.id);
+    expect(turnos.ambienteOcupado(ambiente)).toBe(true);
+    expect(turnos.iniciar(revisor, 'oi')).toEqual({ ok: false, motivo: 'turno_em_andamento' });
+    expect(turnos.iniciarDaTarefa({ bot: outro, tarefa, pasta: path.join(pasta, 'amb-r'), instrucoes: '', texto: 'T' })).toEqual({
+      ok: false,
+      motivo: 'ambiente_ocupado',
+    });
+    // Outra reserva para o mesmo bot ou mesmo ambiente é recusada.
+    expect(turnos.reservarVaga(() => {}, { botId: revisor.id })).toBeNull();
+    expect(turnos.reservarVaga(() => {}, { ambienteId: ambiente })).toBeNull();
+    // Parar o bot aciona o `parar` da reserva; `pararTarefa` continua só para a tentativa rodando.
+    expect(turnos.pararTarefa(tarefa.id)).toBe(false);
+    expect(turnos.parar(revisor.id)).toBe(true);
+    expect(parado).toBe(1);
+    expect(eventos).toEqual([
+      expect.objectContaining({ tipo: 'bot_salvo', bot: expect.objectContaining({ id: revisor.id, turnoAtivo: true, tarefaAtiva: tarefa.id }) }),
+    ]);
+
+    vaga!();
+    expect(turnos.ativo(revisor.id)).toBe(false);
+    expect(turnos.tarefaAtiva(revisor.id)).toBeNull();
+    expect(turnos.ambienteOcupado(ambiente)).toBe(false);
+    expect(eventos).toHaveLength(2);
+    expect(eventos[1]).toMatchObject({ tipo: 'bot_salvo', bot: { id: revisor.id, turnoAtivo: false, tarefaAtiva: null } });
+  });
 });
 
 describe('começo de turno que falha', () => {

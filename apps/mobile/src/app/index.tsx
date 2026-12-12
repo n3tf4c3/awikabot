@@ -56,9 +56,11 @@ function Separador() {
 
 /** A entrada da lista "Precisa de você", no alto da lista de bots, com quantas coisas esperam a pessoa. */
 function EntradaPendencias({ aoAbrir }: { aoAbrir: () => void }) {
-  const { linhas, incompleta } = usePendencias();
+  const { linhas, carregando, falhou, truncada, semRota } = usePendencias();
+  const incompleta = carregando || falhou || truncada || semRota;
   const quantas = linhas.length;
-  const resumo = quantas === 0 ? 'Nada espera por você' : quantas === 1 ? '1 item espera por você' : `${quantas} itens esperam por você`;
+  const semItens = carregando ? 'Carregando…' : falhou ? 'Falha ao atualizar' : semRota ? 'Só pedidos de aprovação' : truncada ? 'Lista parcial' : 'Nada espera por você';
+  const resumo = quantas === 0 ? semItens : quantas === 1 ? '1 item espera por você' : `${quantas} itens esperam por você`;
   return (
     <Pressable
       accessibilityRole="button"
@@ -67,7 +69,7 @@ function EntradaPendencias({ aoAbrir }: { aoAbrir: () => void }) {
       style={({ pressed }) => [estilos.entrada, pressed && estilos.linhaPressionada]}>
       <View style={estilos.entradaTexto}>
         <Text style={estilos.nome}>Precisa de você</Text>
-        <Text style={estilos.detalhe}>{incompleta ? `${resumo}, pelo que o app sabe` : resumo}</Text>
+        <Text style={estilos.detalhe}>{incompleta && quantas > 0 ? `${resumo} na lista parcial` : resumo}</Text>
       </View>
       {quantas > 0 ? (
         <View style={estilos.contagem}>

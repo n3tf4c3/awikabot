@@ -108,3 +108,8 @@ export function motorParaCriarBot(id: string, catalogo: Catalogo = CATALOGO, emP
 export function esforcoValido(motor: MotorDoCatalogo, esforco: string | null): boolean {
   return esforco === null || motor.esforcos.some((opcao) => opcao.id === esforco);
 }
+
+/** O motor sabe responder a uma pergunta fechada, como juiz ou bot revisor. */
+export function motorDecide(id: string, catalogo: Catalogo = CATALOGO): boolean {
+  return motorDoCatalogo(id, catalogo)?.papeis.includes('decisao') ?? false;
+}

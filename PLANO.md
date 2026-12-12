@@ -2793,7 +2793,7 @@ Hoje um bot é uma conversa só, numa pasta só dele, e o acesso (assinatura ou 
    Feito em 02/12 no desktop: o quadro passou por teste que clica nos botões e pela prova visual no Windows, sem motor real e sem app instalado. Pendentes: o celular, que é a segunda parte do passo, com desenho próprio, e a prova visual no macOS, que só a CI roda. Ver "Etapa 8, passo 3: resultado do quadro no desktop".
 4. **Revisão**: o juiz e, depois, um bot com o template de revisor; as rodadas e a volta ao executor.
    Verificar: entrega aprovada e reprovada; a resposta do juiz fora do esquema sobe à pessoa; duas rodadas sem acordo param na pessoa.
-   Feito em 05/12, no servidor e no contrato, a primeira parte: o juiz. A tarefa de um template com revisão passa por ele antes de concluir: aprovada, conclui; reprovada, volta uma vez a quem a executou, com o comentário; duas reprovações seguidas e toda resposta que não é decisão param na pessoa. Só com juiz de mentira e com o motor simulado. Pendente: o bot com o template de revisor, que é a segunda parte do passo. A tela entrou no desktop no mesmo dia (o campo da revisão no template, e os botões e a nota na tarefa em Revisão), vista só no Windows e com o motor simulado. Ver "Etapa 8, passo 4: resultado da revisão pelo juiz" e "Etapa 8, passo 4: resultado da revisão no desktop".
+   Feito em 05/12, no servidor e no contrato, a primeira parte: o juiz. A tarefa de um template com revisão passa por ele antes de concluir: aprovada, conclui; reprovada, volta uma vez a quem a executou, com o comentário; duas reprovações seguidas e toda resposta que não é decisão param na pessoa. Só com juiz de mentira e com o motor simulado. A tela entrou no desktop no mesmo dia (o campo da revisão no template, e os botões e a nota na tarefa em Revisão), vista só no Windows e com o motor simulado. Em 11/12 entrou a segunda parte: o bot revisor (servidor, contrato e desktop, com `revisao: bot`, `revisorBotId` e `revisorTemplateId` opcional), também provado com motores de mentira/simulado e testes da janela GPUI, ainda sem motor real nem prova visual. Ver "Etapa 8, passo 4: resultado da revisão pelo juiz", "Etapa 8, passo 4: resultado da revisão no desktop" e "Etapa 8, passo 4 (2ª parte): resultado do bot revisor".
 5. **Tentativas e custo por tarefa**: quantas vezes rodou e quanto gastou, onde o motor informar.
    Feito em 05/12, no servidor e no contrato: a tarefa leva o `gasto` dela, somado em todas as tentativas e nos turnos do juiz. A duração é medida pelo servidor, em todo motor; o custo e os tokens são o que o motor informa, e ficam nulos quando ele não informa. Só o Claude Code informa, e os nomes dos campos de tokens dele não foram vistos num evento real; o Codex e o Antigravity não informam nada. Quantas vezes a tarefa rodou já estava nela desde o passo 2 (`tentativas`). Só com motores de mentira e com o simulado. No mesmo dia a conta ganhou tela no desktop, na tarefa aberta. Pendente: a tela no celular. Ver "Etapa 8, passo 5: resultado das tentativas e do custo por tarefa" e "Etapa 8, passo 5: resultado do gasto no desktop".
 
@@ -3104,7 +3104,56 @@ Não feito nem visto:
 - o desktop novo contra um servidor anterior à revisão: pelo esquema daquele servidor, a criação passaria sem o campo e a edição só com a revisão voltaria como `dados_invalidos`; isso não rodou;
 - o app instalado e o celular, que não tem quadro.
 
-O que falta do passo 4 continua sendo o bot revisor.
+O que faltava do passo 4 quando esta parte fechou era o bot revisor, entregue em 11/12 na seção abaixo.
+
+## Etapa 8, passo 4 (2ª parte): resultado do bot revisor (2026-12-11)
+
+O servidor, o contrato e o app de desktop ganharam o bot revisor como segunda opção de revisão automática de um template, ao lado do juiz do servidor. O celular não mudou de tela (continua sem quadro nem tela de templates) e nenhum motor de verdade rodou.
+
+Decisões confirmadas pelo titular antes do código:
+
+1. **Veredito estruturado na escada de decisão com leitura somente da pasta do ambiente**: o bot revisor responde `aprovada` ou `reprovada` + `motivo` na escada (`subirEscada`), sem cartões de aprovação, sem escrita, sem comando e sem rede; no Claude Code recebe leitura restrita à pasta do ambiente sob o gancho, e no Codex julga só pelo texto. A conversa da tarefa (`mensagens`) continua sendo só do executor, e o gasto do turno do bot revisor soma na conta da tarefa.
+2. **Escolha no template da tarefa**: o template ganhou `revisao: 'bot'`, `revisorBotId` (obrigatório em `bot`, nulo nos outros modos) e `revisorTemplateId` (opcional em `bot`, nulo nos outros modos).
+
+O que entrou:
+
+- **Contrato** (`packages/core`): `REVISOES_DE_TEMPLATE` agora tem `nenhuma`, `juiz` e `bot`; `revisaoCompleta` valida a combinação de `revisao`, `revisorBotId` e `revisorTemplateId` em `EsquemaTemplateEntrada`, `EsquemaTemplateEdicao` e `EsquemaTemplate` (campos nulos por padrão na leitura para retrocompatibilidade). Nova tabela compartilhada `packages/core/casos/template-entrada.json` (48 casos), testada em `template-entrada.test.ts` e no desktop. Contrato em Rust (`apps/desktop/crates/cliente/src/contrato.rs`) gerado de novo.
+- **Banco e templates** (`banco.ts`, `templates.ts`, `tarefas.ts`, `catalogo.ts`): migração 14 adiciona `revisor_bot_id` e `revisor_template_id` em `templates`. Criação e edição validam em transação que `revisorBotId` existe e tem motor com papel `decisao` (`motorDecide`), e que `revisorTemplateId` existe e não é auto-referência; trocar `revisao` para fora de `bot` sem mandar os dois campos os zera automaticamente para clientes antigos. `templateEmUso` impede apagar um template usado em `revisor_template_id` (409 `template_em_uso`), e `PATCH /v1/templates/:id` chama `esteira.despachar()`.
+- **Política, gancho e drivers** (`politica.ts`, `gancho.ts`, `motor.ts`, `motor-claude-code.ts`, `motor-simulado.ts`, `juiz.ts`): `avaliarFerramentaDoDecisor` aceita `pastaDeLeitura` opcional — quando definida, libera `StructuredOutput` e ferramentas `SO_LEITURA` dentro da pasta do ambiente, e nega todo o resto sem cartão; `motor-claude-code.ts` passa `--tools=Read,Glob,Grep` quando `pedido.saida?.permitirLeitura` é verdadeiro; `motor-simulado.ts` ganhou `!revisor-ler` e `!revisor-gravar` para exercitar o gancho em revisão.
+- **Turnos, revisão e esteira** (`turnos.ts`, `revisao.ts`, `esteira.ts`, `main.ts`): `GestorDeTurnos.reservarVaga` aceita `botId`, `ambienteId` e `tarefaId`, marca o bot revisor ocupado com `bot_salvo` na entrada e na saída, e `parar(botId)` encerra a revisão levando a tarefa à pessoa com nota própria (`NOTAS_SEM_DECISAO_BOT`). `Esteira.revisar` usa o bot revisor com o motor, modelo, esforço, acesso e instruções dele + template do revisor opcional, pula revisões cujo bot ou ambiente estejam ocupados sem travar as outras, reserva o ambiente só no Claude Code (com leitura) e soma duração, custo e tokens no `gasto` da tarefa. `marcarRevisoesInterrompidas` usa a nota própria do bot revisor na partida.
+- **Desktop** (`catalogo.rs`, `formulario_tarefa.rs`, `quadro.rs`, `janela/quadro/templates.rs`, `janela/quadro/tarefa.rs`, `janela/desenho.rs`): formulário de template com "Pelo bot", lista "Bot revisor" filtrada pelos bots cujo motor decide (com aviso quando não há nenhum elegível) e lista "Template do revisor" opcional sem auto-referência; lista de templates mostra "revisão por <bot>"; cartão em Revisão mostra `Selo::BotRevisando` (`"bot revisando…"`); tarefa aberta mostra o nome do bot revisor; conversa do bot revisor mostra `"Este bot está revisando a tarefa «...»."`.
+
+Provas finais em 11/12, no Windows, no branch `etapa-8-passo-4-bot-revisor`:
+
+- `pnpm lint` (com `EXPO_NO_TELEMETRY=1`) e `pnpm typecheck`: limpos nos três workspaces.
+- `pnpm test`: 345 testes no `core` (8 arquivos, incluindo `template-entrada.test.ts`), 1.197 no celular (19 arquivos) e 1.057 no servidor (36 arquivos: 35 arquivos + `motor-claude-code.test.ts` com 16/16; 4 pulos de ambiente no Windows).
+- `pnpm server:build` e `node scripts/verificar.mjs`: 60 de 60 verificações passaram em duas execuções seguidas (15,5 s e 15,7 s), com o motor simulado, incluindo o novo passo F8 de revisão por bot (leitura no ambiente, escrita negada sem cartão, `template_em_uso` no template do revisor, soma do gasto e resposta inválida subindo à pessoa) e a comparação de templates no O1.
+- Desktop: `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` limpos; `cargo test --workspace` com 652 testes passaram (347 de unidade do cliente, incluindo `template_segue_a_mesma_tabela_do_esquema_do_contrato`, 17 de atualização, 26 de contrato contra o servidor real, incluindo `bot_revisor_no_template_e_revisao_da_tarefa_no_contrato`, 13 de fluxo e 249 da janela GPUI, incluindo `criar_e_editar_template_com_bot_revisor_na_tela`).
+- Quebras de propósito (falsificação): três feitas e revertidas — liberar escrita em `avaliarFerramentaDoDecisor` com `pastaDeLeitura` (pega por `politica.test.ts` e `gancho.test.ts`), tirar `revisor_template_id` de `templateEmUso` (pega por `tarefas.test.ts`) e desligar `permitirLeitura` na `esteira.ts` (pega pelo passo F8 de revisão por bot do `verificar.mjs`).
+
+Não feito nem visto:
+
+- nenhum turno de bot revisor rodou com Claude Code nem Codex de verdade (no Pi ou em contêiner);
+- os passos da prova visual do macOS (`scripts/macos/prova-visual.sh`) foram espelhados e conferidos por sintaxe (`bash -n`), mas não rodaram na CI do macOS;
+- o celular continua sem tela de templates nem quadro;
+- a compatibilidade do desktop novo com um servidor anterior à migração 14/15 foi provada só contra servidor de mentira (não contra um binário de servidor antigo de verdade).
+
+### Paginação das tarefas arquivadas, compatibilidade e prova visual no desktop (Achado 73, 2026-12-11)
+
+Na mesma branch (`etapa-8-passo-4-bot-revisor`), foram fechados os itens locais que não dependem da VM nem do Pi:
+
+- **Paginação de tarefas arquivadas (Achado 73 resolvido):**
+  - **Contrato** (`packages/core`): `LIMITES.arquivadasPorPagina = 50` e `EsquemaListaTarefasArquivadas` (`{ tarefas, temMais }`), levados ao contrato em Rust (`ListaTarefasArquivadas`).
+  - **Banco e servidor** (`banco.ts`, `tarefas.ts`, `app.ts`): migração 15 cria o índice parcial `tarefas_arquivadas_por_ambiente` em `(ambiente_id, arquivada_em DESC, id DESC) WHERE arquivada_em IS NOT NULL`; `GET /v1/ambientes/:id/tarefas/arquivadas` pagina por cursor keyset `antes=<arquivadaEm>-<id>` (`lerCursorDeArquivadas` e `listarTarefasArquivadas`), sem `TEMP B-TREE` (conferido por `EXPLAIN QUERY PLAN` em `banco.test.ts`); `GET /v1/ambientes/:id/tarefas?arquivadas=1` segue mantida para clientes antigos.
+  - **Desktop** (`api.rs`, `quadro.rs`, `janela/quadro.rs`, `janela/quadro/tarefa.rs`): `Api::listar_tarefas_arquivadas` valida id e cursor antes da rede; `buscar_arquivadas` usa a rota paginada e cai automaticamente para `?arquivadas=1` se um servidor anterior responder `404 nao_encontrado`; a tela "Arquivadas" ganhou o botão `"Carregar mais"` (`flex_none` para não encolher dentro da lista rolável).
+- **Testes de compatibilidade com servidor anterior:** `tests/contrato.rs` (`paginacao_de_tarefas_arquivadas_e_fallback_para_servidor_anterior`) e `janela/quadro/testes.rs` (`servidor_anterior_as_arquivadas_paginadas_e_ao_bot_revisor`, provando tanto o fallback de arquivadas em 404 quanto a recusa `400 dados_invalidos` de `revisao: bot` aparecendo como aviso no formulário, além de `a_lista_de_arquivadas_carrega_paginas_pelo_botao_e_abre_item_da_segunda_pagina`).
+- **Prova visual do desktop:** `scripts/desktop-prova-visual.ps1` estendida e rodada no Windows (passou com código 0; capturas conferidas visualmente e pastas temporárias removidas em seguida): `44b-arquivadas-com-carregar-mais.png` (51 arquivadas, cursor conferido pelo servidor, botão `"Carregar mais"` sem corte), `47b-formulario-de-template-por-bot.png` (`"Pelo bot"`, `"Bot revisor"`, `"Template do revisor"`), `47c-template-por-bot-criado.png` (`"revisão por Scout"` no tema escuro), `51-templates-no-tema-claro.png` (`"revisão por Scout"` no tema claro) e `52-formulario-de-tarefa-no-tema-claro.png`. Os mesmos passos foram espelhados em `scripts/macos/prova-visual.sh` (validado com `bash -n`, sem rodar no macOS).
+- **Provas finais (11/12):**
+  - `pnpm lint` (com `EXPO_NO_TELEMETRY=1`) e `pnpm typecheck`: limpos.
+  - `pnpm test`: 345 testes no `core` (8 arquivos), 1.197 no celular (19 arquivos) e 1.051 no servidor (36 arquivos: 1.050 passaram + 1 pulado no Windows, `deploy.test.ts` sem `sh` no PATH).
+  - `pnpm server:build` + `node scripts/verificar.mjs`: 61 de 61 verificações passaram em duas execuções seguidas, incluindo o novo passo F8 de paginação de tarefas arquivadas por cursor.
+  - Falsificação: remover `(arquivada_em, id) < (?, ?)` de `listarTarefasArquivadas` fez falhar `tarefas.test.ts` e `app.test.ts` (revertido em seguida).
+  - Desktop: `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` limpos; `cargo test --workspace` com 656 de 656 testes (348 cliente, 17 atualização, 27 contrato, 13 fluxo, 251 janela GPUI).
 
 ## Etapa 8, passo 5: resultado das tentativas e do custo por tarefa (2026-12-05)
 

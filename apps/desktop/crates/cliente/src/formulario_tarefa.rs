@@ -9,8 +9,10 @@
 //! do template, e a escolha da revisão, que vem de uma lista (`validar_template`).
 
 use crate::api::id_valido;
+use crate::catalogo::motor_decide;
 use crate::contrato::{
-    AmbienteEntrada, RevisaoDeTemplate, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada, limites,
+    AmbienteEntrada, Bot, Catalogo, RevisaoDeTemplate, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada,
+    limites,
 };
 use crate::formulario_bot::{aparar, mensagem_das_instrucoes, tamanho};
 
@@ -151,14 +153,34 @@ pub fn validar_ambiente(nome: &str) -> Result<AmbienteEntrada, String> {
 
 /// A lista de revisão do formulário de template: o valor do contrato e o texto da tela. A primeira
 /// é a de um template novo.
-pub const REVISOES: [(RevisaoDeTemplate, &str); 2] = [(RevisaoDeTemplate::Nenhuma, "Sem revisão"), (RevisaoDeTemplate::Juiz, "Pelo juiz")];
+pub const REVISOES: [(RevisaoDeTemplate, &str); 3] =
+    [(RevisaoDeTemplate::Nenhuma, "Sem revisão"), (RevisaoDeTemplate::Juiz, "Pelo juiz"), (RevisaoDeTemplate::Bot, "Pelo bot")];
 
-/// O que o formulário diz embaixo da lista de revisão: o que o juiz faz e o que isso custa.
+/// O que o formulário diz embaixo da lista de revisão quando não é por bot: o que o juiz faz e o que isso custa.
 pub const AJUDA_DA_REVISAO: &str = "O juiz lê a entrega de cada tarefa deste template: aprova, ou manda rodar de novo com um comentário. \
      Na segunda reprovação seguida, ou sem decisão dele, a tarefa espera você em Revisão. \
      Cada revisão gasta uso da conta do motor do juiz.";
 
-/// O valor da revisão no contrato, como ele vai pela rede: `nenhuma` ou `juiz`.
+/// O que o formulário diz embaixo da lista de revisão quando a revisão é feita por um bot.
+pub const AJUDA_DA_REVISAO_POR_BOT: &str = "O bot escolhido revisa a entrega de cada tarefa deste template, seguindo o template do revisor se houver um. \
+     No Claude Code ele lê arquivos do ambiente sem alterar nada nem abrir cartões; no Codex julga só pelo texto. \
+     Na segunda reprovação seguida, ou sem decisão dele, a tarefa espera você em Revisão. \
+     Cada revisão gasta uso da conta do motor do bot revisor.";
+
+/// A ajuda certa para a revisão escolhida no formulário.
+pub fn ajuda_da_revisao(valor: &str) -> &'static str {
+    match revisao_do_valor(valor) {
+        Some(RevisaoDeTemplate::Bot) => AJUDA_DA_REVISAO_POR_BOT,
+        _ => AJUDA_DA_REVISAO,
+    }
+}
+
+/// Os bots que podem revisar entregas: só os de motores com papel de decisão no catálogo.
+pub fn bots_revisores<'a>(bots: &'a [Bot], catalogo: Option<&Catalogo>) -> Vec<&'a Bot> {
+    bots.iter().filter(|bot| motor_decide(catalogo, &bot.motor)).collect()
+}
+
+/// O valor da revisão no contrato, como ele vai pela rede: `nenhuma`, `juiz` ou `bot`.
 pub fn valor_da_revisao(revisao: RevisaoDeTemplate) -> String {
     serde_json::to_value(revisao).ok().and_then(|valor| valor.as_str().map(str::to_owned)).unwrap_or_default()
 }
@@ -179,27 +201,47 @@ pub fn rotulo_da_revisao(valor: &str) -> &str {
 /// O que a lista de templates diz da revisão de um deles; nada do que não pede revisão, que é o
 /// caso de quase todo template.
 pub fn revisao_na_lista(template: &Template) -> Option<String> {
+    revisao_na_lista_com_bots(template, &[])
+}
+
+/// O mesmo, usando a lista de bots do app para mostrar o nome do bot revisor quando ele está lá.
+pub fn revisao_na_lista_com_bots(template: &Template, bots: &[Bot]) -> Option<String> {
     match revisao_do_valor(&template.revisao) {
         Some(RevisaoDeTemplate::Nenhuma) => None,
         Some(RevisaoDeTemplate::Juiz) => Some("revisão pelo juiz".to_owned()),
+        Some(RevisaoDeTemplate::Bot) => {
+            let nome = template.revisor_bot_id.as_deref().and_then(|id| bots.iter().find(|bot| bot.id == id)).map(|bot| bot.nome.as_str());
+            Some(match nome {
+                Some(nome) => format!("revisão por {nome}"),
+                None => "revisão por bot".to_owned(),
+            })
+        }
         None => Some(format!("revisão: {}", template.revisao)),
     }
 }
 
-/// O formulário de template como a pessoa o preenche: dois campos de texto e a revisão, que vem de
-/// uma lista e fica guardada no valor do contrato. Num template que veio de um servidor mais novo,
-/// a revisão pode ser uma que este app não conhece: ela fica como veio até a pessoa escolher outra.
+/// O formulário de template como a pessoa o preenche: dois campos de texto, a revisão e, quando ela
+/// é por bot, o bot revisor e o template opcional que ele segue. Num template de um servidor mais
+/// novo, a revisão pode ser uma que este app não conhece: ela fica como veio até a pessoa trocar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CamposTemplate {
     pub nome: String,
     pub instrucoes: String,
     pub revisao: String,
+    pub revisor_bot_id: Option<String>,
+    pub revisor_template_id: Option<String>,
 }
 
 /// O formulário como abre para criar: vazio e sem revisão.
 impl Default for CamposTemplate {
     fn default() -> Self {
-        Self { nome: String::new(), instrucoes: String::new(), revisao: valor_da_revisao(REVISOES[0].0) }
+        Self {
+            nome: String::new(),
+            instrucoes: String::new(),
+            revisao: valor_da_revisao(REVISOES[0].0),
+            revisor_bot_id: None,
+            revisor_template_id: None,
+        }
     }
 }
 
@@ -208,43 +250,117 @@ impl Default for CamposTemplate {
 pub struct ErrosTemplate {
     pub nome: Option<String>,
     pub instrucoes: Option<String>,
+    pub revisao: Option<String>,
+    pub revisor_bot: Option<String>,
+    pub revisor_template: Option<String>,
 }
 
-/// A entrada de um template pronta para o servidor, ou a frase de cada campo. As regras são as do
-/// bot, com o limite do template: o nome perde os espaços das pontas e tem de 1 a `NOME_TEMPLATE`
-/// caracteres (`NomeTemplate`, no contrato); as instruções vão como foram digitadas, com até
-/// `INSTRUCOES` caracteres, e sempre vão, mesmo vazias. A revisão da lista também sempre vai; a que
-/// o app não conhece não vai, e o servidor fica com a que tem.
+fn mensagem_do_revisor_bot() -> String {
+    "Escolha um bot revisor da lista.".to_owned()
+}
+
+fn mensagem_do_revisor_template() -> String {
+    "Escolha um template do revisor da lista.".to_owned()
+}
+
+/// A entrada de um template pronta para o servidor, ou a frase de cada campo. Segue exatamente
+/// `EsquemaTemplateEntrada`, testada contra `packages/core/casos/template-entrada.json`: o nome
+/// perde os espaços das pontas e tem de 1 a `NOME_TEMPLATE` caracteres; as instruções vão como
+/// foram digitadas, com até `INSTRUCOES` caracteres; `bot` pede `revisor_bot_id` e aceita
+/// `revisor_template_id`, e as outras revisões exigem os dois vazios.
 pub fn validar_template(campos: &CamposTemplate) -> Result<TemplateEntrada, ErrosTemplate> {
     let nome = aparar(&campos.nome);
-    let erros = ErrosTemplate {
+    let revisao = revisao_do_valor(&campos.revisao);
+    let mut erros = ErrosTemplate {
         nome: (!(1..=limites::NOME_TEMPLATE).contains(&tamanho(nome)))
             .then(|| format!("Informe um nome com até {} caracteres.", limites::NOME_TEMPLATE)),
         instrucoes: (tamanho(&campos.instrucoes) > limites::INSTRUCOES).then(mensagem_das_instrucoes),
+        revisao: revisao.is_none().then(|| "Escolha uma revisão da lista.".to_owned()),
+        revisor_bot: campos.revisor_bot_id.as_deref().is_some_and(|id| !id_valido(id)).then(mensagem_do_revisor_bot),
+        revisor_template: campos.revisor_template_id.as_deref().is_some_and(|id| !id_valido(id)).then(mensagem_do_revisor_template),
     };
     if erros != ErrosTemplate::default() {
         return Err(erros);
     }
-    Ok(TemplateEntrada { nome: nome.to_owned(), instrucoes: Some(campos.instrucoes.clone()), revisao: revisao_do_valor(&campos.revisao) })
+    let Some(revisao) = revisao else {
+        return Err(erros);
+    };
+    if (revisao == RevisaoDeTemplate::Bot) != campos.revisor_bot_id.is_some() {
+        erros.revisor_bot = Some(mensagem_do_revisor_bot());
+    }
+    if revisao != RevisaoDeTemplate::Bot && campos.revisor_template_id.is_some() {
+        erros.revisor_template = Some(mensagem_do_revisor_template());
+    }
+    if erros != ErrosTemplate::default() {
+        return Err(erros);
+    }
+    Ok(TemplateEntrada {
+        nome: nome.to_owned(),
+        instrucoes: Some(campos.instrucoes.clone()),
+        revisao: Some(revisao),
+        revisor_bot_id: campos.revisor_bot_id.clone(),
+        revisor_template_id: campos.revisor_template_id.clone(),
+    })
 }
 
 /// O formulário preenchido com o template, para editar.
 pub fn campos_do_template(template: &Template) -> CamposTemplate {
-    CamposTemplate { nome: template.nome.clone(), instrucoes: template.instrucoes.clone(), revisao: template.revisao.clone() }
+    CamposTemplate {
+        nome: template.nome.clone(),
+        instrucoes: template.instrucoes.clone(),
+        revisao: template.revisao.clone(),
+        revisor_bot_id: template.revisor_bot_id.clone(),
+        revisor_template_id: template.revisor_template_id.clone(),
+    }
 }
 
 /// Só o que mudou em relação ao template, para o `PATCH`. `None` quando nada mudou: o formulário
 /// fecha sem pedido, e o servidor recusaria uma edição vazia. Instruções ausentes na entrada valem
-/// o mesmo que no servidor: texto vazio. A revisão só vai quando a escolhida não é a que o template
-/// tem: a que o app não conhece, se a pessoa não a trocou, chega aqui ausente e fica como está.
+/// o mesmo que no servidor: texto vazio. Os campos do revisor saem como `Some(None)` quando o
+/// template tinha um valor e deixou de ter.
 pub fn edicao_do_template(original: &Template, nova: &TemplateEntrada) -> Option<TemplateEdicao> {
     let instrucoes = nova.instrucoes.as_deref().unwrap_or_default();
     let edicao = TemplateEdicao {
         nome: (nova.nome != original.nome).then(|| nova.nome.clone()),
         instrucoes: (instrucoes != original.instrucoes).then(|| instrucoes.to_owned()),
         revisao: nova.revisao.filter(|revisao| valor_da_revisao(*revisao) != original.revisao),
+        revisor_bot_id: (nova.revisor_bot_id != original.revisor_bot_id).then(|| nova.revisor_bot_id.clone()),
+        revisor_template_id: (nova.revisor_template_id != original.revisor_template_id).then(|| nova.revisor_template_id.clone()),
     };
-    (edicao != TemplateEdicao { nome: None, instrucoes: None, revisao: None }).then_some(edicao)
+    let vazia = TemplateEdicao { nome: None, instrucoes: None, revisao: None, revisor_bot_id: None, revisor_template_id: None };
+    (edicao != vazia).then_some(edicao)
+}
+
+/// Valida o formulário em modo de edição e monta o `PATCH` esparso. Se o template veio de um
+/// servidor mais novo com uma revisão que este app não conhece e a pessoa não a trocou, só nome e
+/// instruções são validados e enviados, mantendo a revisão do servidor intacta.
+pub fn validar_template_em_edicao(original: &Template, campos: &CamposTemplate) -> Result<Option<TemplateEdicao>, ErrosTemplate> {
+    if revisao_do_valor(&original.revisao).is_none() && campos.revisao == original.revisao {
+        let nome = aparar(&campos.nome);
+        let erros = ErrosTemplate {
+            nome: (!(1..=limites::NOME_TEMPLATE).contains(&tamanho(nome)))
+                .then(|| format!("Informe um nome com até {} caracteres.", limites::NOME_TEMPLATE)),
+            instrucoes: (tamanho(&campos.instrucoes) > limites::INSTRUCOES).then(mensagem_das_instrucoes),
+            ..ErrosTemplate::default()
+        };
+        if erros != ErrosTemplate::default() {
+            return Err(erros);
+        }
+        let edicao = TemplateEdicao {
+            nome: (nome != original.nome).then(|| nome.to_owned()),
+            instrucoes: (campos.instrucoes != original.instrucoes).then(|| campos.instrucoes.clone()),
+            revisao: None,
+            revisor_bot_id: None,
+            revisor_template_id: None,
+        };
+        let vazia = TemplateEdicao { nome: None, instrucoes: None, revisao: None, revisor_bot_id: None, revisor_template_id: None };
+        return Ok((edicao != vazia).then_some(edicao));
+    }
+    let nova = validar_template(campos)?;
+    if nova.revisor_template_id.as_deref() == Some(original.id.as_str()) {
+        return Err(ErrosTemplate { revisor_template: Some(mensagem_do_revisor_template()), ..ErrosTemplate::default() });
+    }
+    Ok(edicao_do_template(original, &nova))
 }
 
 #[cfg(test)]
@@ -338,9 +454,28 @@ mod testes {
             nome: "Revisor".into(),
             instrucoes: "Leia com cuidado.".into(),
             revisao: "nenhuma".into(),
+            revisor_bot_id: None,
+            revisor_template_id: None,
             criado_em: 1,
             atualizado_em: 2,
         }
+    }
+
+    fn edicao_vazia() -> TemplateEdicao {
+        TemplateEdicao { nome: None, instrucoes: None, revisao: None, revisor_bot_id: None, revisor_template_id: None }
+    }
+
+    fn campos_com_erro_do_template(erros: &ErrosTemplate) -> Vec<&'static str> {
+        [
+            ("instrucoes", &erros.instrucoes),
+            ("nome", &erros.nome),
+            ("revisao", &erros.revisao),
+            ("revisorBotId", &erros.revisor_bot),
+            ("revisorTemplateId", &erros.revisor_template),
+        ]
+        .into_iter()
+        .filter_map(|(campo, erro)| erro.is_some().then_some(campo))
+        .collect()
     }
 
     #[test]
@@ -350,34 +485,60 @@ mod testes {
             Ok(TemplateEntrada {
                 nome: "Revisor".into(),
                 instrucoes: Some("  linha 1\n".into()),
-                revisao: Some(RevisaoDeTemplate::Nenhuma)
+                revisao: Some(RevisaoDeTemplate::Nenhuma),
+                revisor_bot_id: None,
+                revisor_template_id: None,
             })
         );
         // Instruções vazias também vão: o servidor guarda o texto vazio.
         assert_eq!(
             validar_template(&campos_do_template_de("Revisor", "")),
-            Ok(TemplateEntrada { nome: "Revisor".into(), instrucoes: Some(String::new()), revisao: Some(RevisaoDeTemplate::Nenhuma) })
+            Ok(TemplateEntrada {
+                nome: "Revisor".into(),
+                instrucoes: Some(String::new()),
+                revisao: Some(RevisaoDeTemplate::Nenhuma),
+                revisor_bot_id: None,
+                revisor_template_id: None,
+            })
         );
     }
 
     #[test]
     fn a_revisao_do_template_vem_da_lista_e_sempre_vai_na_criacao() {
         // O formulário abre sem revisão, e a lista é a do contrato, na ordem da tela.
-        assert_eq!(CamposTemplate::default(), CamposTemplate { nome: String::new(), instrucoes: String::new(), revisao: "nenhuma".into() });
-        assert_eq!(REVISOES.map(|(revisao, _)| valor_da_revisao(revisao)), ["nenhuma", "juiz"]);
-        assert_eq!(REVISOES.map(|(_, rotulo)| rotulo), ["Sem revisão", "Pelo juiz"]);
+        assert_eq!(
+            CamposTemplate::default(),
+            CamposTemplate {
+                nome: String::new(),
+                instrucoes: String::new(),
+                revisao: "nenhuma".into(),
+                revisor_bot_id: None,
+                revisor_template_id: None,
+            }
+        );
+        assert_eq!(REVISOES.map(|(revisao, _)| valor_da_revisao(revisao)), ["nenhuma", "juiz", "bot"]);
+        assert_eq!(REVISOES.map(|(_, rotulo)| rotulo), ["Sem revisão", "Pelo juiz", "Pelo bot"]);
         for (revisao, rotulo) in REVISOES {
             let valor = valor_da_revisao(revisao);
             assert_eq!(revisao_do_valor(&valor), Some(revisao));
             assert_eq!(rotulo_da_revisao(&valor), rotulo);
-            let entrada = validar_template(&com_revisao(&valor, campos_do_template_de("Revisor", ""))).expect("válido");
+            let campos = CamposTemplate {
+                revisao: valor.clone(),
+                revisor_bot_id: (revisao == RevisaoDeTemplate::Bot).then(|| BOT.into()),
+                ..campos_do_template_de("Revisor", "")
+            };
+            let entrada = validar_template(&campos).expect("válido");
             assert_eq!(entrada.revisao, Some(revisao), "{valor}");
         }
-        // A que o app não conhece sai como veio na tela e não vai para o servidor.
-        assert_eq!(revisao_do_valor("bot_revisor"), None);
-        assert_eq!(rotulo_da_revisao("bot_revisor"), "bot_revisor");
-        let entrada = validar_template(&com_revisao("bot_revisor", campos_do_template_de("Revisor", ""))).expect("válido");
-        assert_eq!(entrada.revisao, None);
+        // A que o app não conhece sai como veio na tela e é recusada na criação.
+        assert_eq!(revisao_do_valor("revisao_do_futuro"), None);
+        assert_eq!(rotulo_da_revisao("revisao_do_futuro"), "revisao_do_futuro");
+        assert_eq!(
+            validar_template(&com_revisao("revisao_do_futuro", campos_do_template_de("Revisor", "")))
+                .as_ref()
+                .map_err(campos_com_erro_do_template),
+            Err(vec!["revisao"])
+        );
     }
 
     #[test]
@@ -385,7 +546,26 @@ mod testes {
         let com = |revisao: &str| revisao_na_lista(&Template { revisao: revisao.into(), ..template() });
         assert_eq!(com("nenhuma"), None);
         assert_eq!(com("juiz").as_deref(), Some("revisão pelo juiz"));
-        assert_eq!(com("bot_revisor").as_deref(), Some("revisão: bot_revisor"));
+        assert_eq!(com("bot").as_deref(), Some("revisão por bot"));
+        assert_eq!(com("revisao_do_futuro").as_deref(), Some("revisão: revisao_do_futuro"));
+
+        let bot = Bot {
+            id: BOT.into(),
+            nome: "Revisor Claude".into(),
+            instrucoes: String::new(),
+            modelo: None,
+            motor: "claude-code".into(),
+            esforco: None,
+            cor: None,
+            acesso: None,
+            criado_em: 1,
+            atualizado_em: 1,
+            turno_ativo: false,
+            tarefa_ativa: None,
+        };
+        let por_bot = Template { revisao: "bot".into(), revisor_bot_id: Some(BOT.into()), ..template() };
+        assert_eq!(revisao_na_lista_com_bots(&por_bot, &[bot]).as_deref(), Some("revisão por Revisor Claude"));
+        assert_eq!(revisao_na_lista_com_bots(&por_bot, &[]).as_deref(), Some("revisão por bot"));
     }
 
     #[test]
@@ -393,6 +573,11 @@ mod testes {
         assert!(AJUDA_DA_REVISAO.starts_with("O juiz lê a entrega"));
         assert!(AJUDA_DA_REVISAO.ends_with("Cada revisão gasta uso da conta do motor do juiz."));
         assert!(!AJUDA_DA_REVISAO.contains("  "), "a quebra do texto no código não vira espaço dobrado na tela");
+        assert!(AJUDA_DA_REVISAO_POR_BOT.starts_with("O bot escolhido revisa a entrega"));
+        assert!(!AJUDA_DA_REVISAO_POR_BOT.contains("  "));
+        assert_eq!(ajuda_da_revisao("bot"), AJUDA_DA_REVISAO_POR_BOT);
+        assert_eq!(ajuda_da_revisao("juiz"), AJUDA_DA_REVISAO);
+        assert_eq!(ajuda_da_revisao("nenhuma"), AJUDA_DA_REVISAO);
     }
 
     #[test]
@@ -404,13 +589,13 @@ mod testes {
         assert!(validar_template(&campos_do_template_de(&no_limite, &"ã".repeat(limites::INSTRUCOES))).is_ok());
         for recusado in [String::new(), " \t ".to_owned(), format!("{no_limite}a")] {
             let erros = validar_template(&campos_do_template_de(&recusado, "")).expect_err("nome recusado");
-            assert_eq!(erros, ErrosTemplate { nome: Some(frase_do_nome.clone()), instrucoes: None }, "{recusado:?}");
+            assert_eq!(erros, ErrosTemplate { nome: Some(frase_do_nome.clone()), ..ErrosTemplate::default() }, "{recusado:?}");
         }
         let erros = validar_template(&campos_do_template_de("Revisor", &"i".repeat(limites::INSTRUCOES + 1))).expect_err("instruções");
-        assert_eq!(erros, ErrosTemplate { nome: None, instrucoes: Some(frase_das_instrucoes.clone()) });
+        assert_eq!(erros, ErrosTemplate { instrucoes: Some(frase_das_instrucoes.clone()), ..ErrosTemplate::default() });
         // Os dois campos com problema vêm juntos.
         let erros = validar_template(&campos_do_template_de("", &"i".repeat(limites::INSTRUCOES + 1))).expect_err("os dois");
-        assert_eq!(erros, ErrosTemplate { nome: Some(frase_do_nome), instrucoes: Some(frase_das_instrucoes) });
+        assert_eq!(erros, ErrosTemplate { nome: Some(frase_do_nome), instrucoes: Some(frase_das_instrucoes), ..ErrosTemplate::default() });
     }
 
     #[test]
@@ -421,11 +606,11 @@ mod testes {
         assert_eq!(edicao_do_template(&original, &entrada("Revisor", "Leia com cuidado.")), None);
         assert_eq!(
             edicao_do_template(&original, &entrada("Revisor chefe", "Leia com cuidado.")),
-            Some(TemplateEdicao { nome: Some("Revisor chefe".into()), instrucoes: None, revisao: None })
+            Some(TemplateEdicao { nome: Some("Revisor chefe".into()), ..edicao_vazia() })
         );
         assert_eq!(
             edicao_do_template(&original, &entrada("Revisor", "")),
-            Some(TemplateEdicao { nome: None, instrucoes: Some(String::new()), revisao: None })
+            Some(TemplateEdicao { instrucoes: Some(String::new()), ..edicao_vazia() })
         );
         // Os espaços das pontas do nome não são mudança.
         assert_eq!(edicao_do_template(&original, &entrada("  Revisor ", "Leia com cuidado.")), None);
@@ -435,31 +620,135 @@ mod testes {
     fn a_edicao_do_template_so_leva_a_revisao_que_a_pessoa_trocou() {
         let com = |revisao: &str| Template { revisao: revisao.into(), ..template() };
         let escolhendo = |original: &Template, revisao: &str| {
-            let nova = validar_template(&com_revisao(revisao, campos_do_template(original))).expect("válido");
-            edicao_do_template(original, &nova)
+            let campos = CamposTemplate {
+                revisao: revisao.into(),
+                revisor_bot_id: (revisao == "bot").then(|| BOT.into()),
+                revisor_template_id: None,
+                ..campos_do_template(original)
+            };
+            validar_template_em_edicao(original, &campos).expect("válido")
         };
-        let so_a_revisao = |revisao| Some(TemplateEdicao { nome: None, instrucoes: None, revisao: Some(revisao) });
+        let so_a_revisao = |revisao| Some(TemplateEdicao { revisao: Some(revisao), ..edicao_vazia() });
         // O formulário abre com a revisão que o template tem, e a mesma escolha não é mudança.
         assert_eq!(campos_do_template(&com("juiz")).revisao, "juiz");
         assert_eq!(escolhendo(&com("nenhuma"), "nenhuma"), None);
         assert_eq!(escolhendo(&com("juiz"), "juiz"), None);
         assert_eq!(escolhendo(&com("nenhuma"), "juiz"), so_a_revisao(RevisaoDeTemplate::Juiz));
         assert_eq!(escolhendo(&com("juiz"), "nenhuma"), so_a_revisao(RevisaoDeTemplate::Nenhuma));
+        assert_eq!(
+            escolhendo(&com("nenhuma"), "bot"),
+            Some(TemplateEdicao { revisao: Some(RevisaoDeTemplate::Bot), revisor_bot_id: Some(Some(BOT.into())), ..edicao_vazia() })
+        );
+
+        // Trocar de `bot` para `nenhuma` limpa os campos do revisor com `Some(None)`.
+        let por_bot = Template {
+            revisao: "bot".into(),
+            revisor_bot_id: Some(BOT.into()),
+            revisor_template_id: Some("tplrevisor000001".into()),
+            ..template()
+        };
+        let saindo = escolhendo(&por_bot, "nenhuma");
+        assert_eq!(
+            saindo,
+            Some(TemplateEdicao {
+                revisao: Some(RevisaoDeTemplate::Nenhuma),
+                revisor_bot_id: Some(None),
+                revisor_template_id: Some(None),
+                ..edicao_vazia()
+            })
+        );
+        assert_eq!(serde_json::to_string(&saindo).expect("json"), r#"{"revisao":"nenhuma","revisorBotId":null,"revisorTemplateId":null}"#);
+        // Autorreferência no template do revisor é recusada na edição.
+        let auto_ref = CamposTemplate { revisor_template_id: Some(por_bot.id.clone()), ..campos_do_template(&por_bot) };
+        assert_eq!(
+            validar_template_em_edicao(&por_bot, &auto_ref).as_ref().map_err(campos_com_erro_do_template),
+            Err(vec!["revisorTemplateId"])
+        );
 
         // A revisão de um servidor mais novo: sem a pessoa mexer nela, a edição de outro campo não
         // a leva, e a que não muda nada continua sem pedido.
-        let do_futuro = com("bot_revisor");
-        assert_eq!(campos_do_template(&do_futuro).revisao, "bot_revisor");
-        assert_eq!(escolhendo(&do_futuro, "bot_revisor"), None);
-        let outro_nome =
-            validar_template(&CamposTemplate { nome: "Revisor chefe".into(), ..campos_do_template(&do_futuro) }).expect("válido");
+        let do_futuro = com("revisao_do_futuro");
+        assert_eq!(campos_do_template(&do_futuro).revisao, "revisao_do_futuro");
+        assert_eq!(validar_template_em_edicao(&do_futuro, &campos_do_template(&do_futuro)), Ok(None));
+        let outro_nome = CamposTemplate { nome: "Revisor chefe".into(), ..campos_do_template(&do_futuro) };
         assert_eq!(
-            edicao_do_template(&do_futuro, &outro_nome),
-            Some(TemplateEdicao { nome: Some("Revisor chefe".into()), instrucoes: None, revisao: None })
+            validar_template_em_edicao(&do_futuro, &outro_nome),
+            Ok(Some(TemplateEdicao { nome: Some("Revisor chefe".into()), ..edicao_vazia() }))
         );
         // Trocada por uma da lista, ela vai.
         assert_eq!(escolhendo(&do_futuro, "nenhuma"), so_a_revisao(RevisaoDeTemplate::Nenhuma));
         assert_eq!(escolhendo(&do_futuro, "juiz"), so_a_revisao(RevisaoDeTemplate::Juiz));
+    }
+
+    #[test]
+    fn template_segue_a_mesma_tabela_do_esquema_do_contrato() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct PadroesTemplate {
+            nome: String,
+            instrucoes: String,
+            revisao: String,
+            revisor_bot_id: Option<String>,
+            revisor_template_id: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct EntradaTemplateEsperada {
+            nome: Option<Texto>,
+            instrucoes: Option<Texto>,
+            revisao: Option<String>,
+            revisor_bot_id: Option<String>,
+            revisor_template_id: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct CasoTemplate {
+            caso: String,
+            nome: Option<Texto>,
+            instrucoes: Option<Texto>,
+            revisao: Option<String>,
+            revisor_bot_id: Option<String>,
+            revisor_template_id: Option<String>,
+            entrada: Option<EntradaTemplateEsperada>,
+            erros: Option<Vec<String>>,
+        }
+        #[derive(Deserialize)]
+        struct TabelaTemplate {
+            padroes: PadroesTemplate,
+            casos: Vec<CasoTemplate>,
+        }
+        let texto = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../packages/core/casos/template-entrada.json"));
+        let TabelaTemplate { padroes, casos } = serde_json::from_str(texto).expect("tabela de template");
+        assert!(casos.len() >= 45, "a tabela encolheu: {} casos", casos.len());
+        for caso in casos {
+            let digitado = CamposTemplate {
+                nome: caso.nome.as_ref().map(Texto::montar).unwrap_or_else(|| padroes.nome.clone()),
+                instrucoes: caso.instrucoes.as_ref().map(Texto::montar).unwrap_or_else(|| padroes.instrucoes.clone()),
+                revisao: caso.revisao.clone().unwrap_or_else(|| padroes.revisao.clone()),
+                revisor_bot_id: caso.revisor_bot_id.clone().or_else(|| padroes.revisor_bot_id.clone()),
+                revisor_template_id: caso.revisor_template_id.clone().or_else(|| padroes.revisor_template_id.clone()),
+            };
+            let obtido = validar_template(&digitado);
+            match (&caso.entrada, &caso.erros) {
+                (Some(esperada), None) => {
+                    let revisao = esperada.revisao.as_deref().unwrap_or(&padroes.revisao);
+                    let esperada = TemplateEntrada {
+                        nome: esperada.nome.as_ref().map(Texto::montar).unwrap_or_else(|| padroes.nome.clone()),
+                        instrucoes: Some(esperada.instrucoes.as_ref().map(Texto::montar).unwrap_or_else(|| padroes.instrucoes.clone())),
+                        revisao: revisao_do_valor(revisao),
+                        revisor_bot_id: esperada.revisor_bot_id.clone().or_else(|| padroes.revisor_bot_id.clone()),
+                        revisor_template_id: esperada.revisor_template_id.clone().or_else(|| padroes.revisor_template_id.clone()),
+                    };
+                    assert_eq!(obtido, Ok(esperada), "caso {:?}", caso.caso);
+                }
+                (None, Some(erros)) => {
+                    assert!(!erros.is_empty(), "caso {:?} sem erro", caso.caso);
+                    let obtidos = obtido.as_ref().map_err(campos_com_erro_do_template);
+                    assert_eq!(obtidos.map_err(|campos| campos.join(",")), Err(erros.join(",")), "caso {:?}", caso.caso);
+                }
+                _ => panic!("caso sem entrada nem erros, ou com os dois: {:?}", caso.caso),
+            }
+        }
     }
 
     // --- A tabela que o esquema do contrato também testa ------------------------------------

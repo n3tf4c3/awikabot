@@ -11,7 +11,7 @@ import {
   aplicarListaDePendencias,
   aplicarTarefaSalva,
   linhasDePendencias,
-  listaIncompleta,
+  situacaoDaLista,
   type EstadoPendencias,
 } from './pendencias';
 
@@ -204,11 +204,11 @@ describe('as linhas', () => {
 
   it('a lista incompleta: busca que falhou, dos pedidos ou das tarefas, e lista cortada pelo servidor', () => {
     const pronta = aplicarListaDePendencias(PENDENCIAS_VAZIAS, lista([]), 0);
-    expect(listaIncompleta(pronta, 'pronta')).toBe(false);
-    expect(listaIncompleta(pronta, 'falhou')).toBe(true);
-    expect(listaIncompleta({ ...pronta, carga: 'falhou' }, 'pronta')).toBe(true);
-    expect(listaIncompleta(aplicarListaDePendencias(PENDENCIAS_VAZIAS, lista([], true), 0), 'pronta')).toBe(true);
+    expect(situacaoDaLista(pronta, 'pronta').falhou).toBe(false);
+    expect(situacaoDaLista(pronta, 'falhou').falhou).toBe(true);
+    expect(situacaoDaLista({ ...pronta, carga: 'falhou' }, 'pronta').falhou).toBe(true);
+    expect(situacaoDaLista(aplicarListaDePendencias(PENDENCIAS_VAZIAS, lista([], true), 0), 'pronta')).toMatchObject({ falhou: false, truncada: true });
     // O servidor sem a rota não é falha: a tela diz isso de outro jeito.
-    expect(listaIncompleta({ ...pronta, carga: 'sem_rota' }, 'pronta')).toBe(false);
+    expect(situacaoDaLista({ ...pronta, carga: 'sem_rota' }, 'pronta').falhou).toBe(false);
   });
 });

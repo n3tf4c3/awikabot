@@ -35,6 +35,7 @@ const RESPOSTAS: Record<string, ZodType> = {
   GastoDaTarefa: core.EsquemaGastoDaTarefa,
   Tarefa: core.EsquemaTarefa,
   ListaTarefas: core.EsquemaListaTarefas,
+  ListaTarefasArquivadas: core.EsquemaListaTarefasArquivadas,
   PassagemDaTarefa: core.EsquemaPassagemDaTarefa,
   ListaPassagens: core.EsquemaListaPassagens,
   Esteira: core.EsquemaEsteira,

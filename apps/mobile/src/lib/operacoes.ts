@@ -74,12 +74,12 @@ function cargaUnica(rodada: (ultima: boolean) => Promise<boolean>): () => Promis
 }
 
 export function criarOperacoes(api: Api, armazem: ArmazemDados): Operacoes {
-  const carregarBots = cargaUnica(async (ultima) => {
+  const carregarBots = cargaUnica(async () => {
     const revisao = armazem.estado().revisaoBots;
     const { bots } = await api.listarBots();
     const mudouNoMeio = armazem.estado().revisaoBots !== revisao;
-    // Lista possivelmente velha só entra se for a primeira que o app tem ou se as rodadas acabaram.
-    if (!mudouNoMeio || ultima || armazem.estado().bots === null) armazem.despachar({ tipo: 'bots_carregados', bots });
+    // Se o limite de rodadas acabar, conserva os eventos que já chegaram.
+    if (!mudouNoMeio || armazem.estado().bots === null) armazem.despachar({ tipo: 'bots_carregados', bots });
     return mudouNoMeio;
   });
 
@@ -178,7 +178,14 @@ export function criarOperacoes(api: Api, armazem: ArmazemDados): Operacoes {
     },
 
     async editarBot(id, edicao) {
+      // O redutor troca a referência só do bot que mudou. Um evento ou outra edição pode chegar antes do PATCH.
+      const anterior = armazem.estado().bots?.find((item) => item.id === id);
       const bot = await api.editarBot(id, edicao);
+      const atual = armazem.estado().bots?.find((item) => item.id === id);
+      if (atual !== anterior) {
+        void carregarBots().catch(() => {});
+        return atual ?? bot;
+      }
       armazem.despachar({ tipo: 'bot_gravado', bot });
       return bot;
     },

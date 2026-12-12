@@ -80,8 +80,25 @@ export const NOTAS_SEM_DECISAO = {
   falha: 'O turno do juiz falhou.',
   naoCoube: 'A tarefa e a entrega não cabem na pergunta que o servidor faz ao juiz.',
   semJuiz: 'Nenhum juiz respondeu à revisão.',
+  desligada: 'A revisão foi desligada enquanto a entrega esperava. Confira a entrega.',
   partida: 'O servidor reiniciou antes de o juiz decidir.',
-} as const satisfies Record<SemDecisao | 'naoCoube' | 'semJuiz' | 'partida', string>;
+} as const satisfies Record<SemDecisao | 'naoCoube' | 'semJuiz' | 'desligada' | 'partida', string>;
+
+/**
+ * O mesmo para a revisão por bot: frases fixas do servidor, nunca o texto cru de uma resposta
+ * ilegível ou fora do esquema.
+ */
+export const NOTAS_SEM_DECISAO_BOT = {
+  fora_do_esquema: 'O bot revisor respondeu fora do que a pergunta admite.',
+  ilegivel: 'A resposta do bot revisor não pôde ser lida.',
+  atrasada: 'O bot revisor não respondeu dentro do prazo.',
+  falha: 'O turno do bot revisor falhou.',
+  parada: 'O turno do bot revisor foi parado.',
+  naoCoube: 'A tarefa e a entrega não cabem na pergunta que o servidor faz ao bot revisor.',
+  semRevisor: 'O bot revisor escolhido no template não está disponível para revisar.',
+  pastaAlterada: 'Outra tarefa usou a pasta antes da revisão. Confira a entrega.',
+  partida: 'O servidor reiniciou antes de o bot revisor decidir.',
+} as const satisfies Record<SemDecisao | 'parada' | 'naoCoube' | 'semRevisor' | 'pastaAlterada' | 'partida', string>;
 
 export const semDecisao = (nota: string): Veredito => ({ tipo: 'sem_decisao', nota });
 
@@ -102,13 +119,14 @@ export function notaDoJuiz(motivo: string): string {
  * Lê o resultado da escada. Só a resposta `aprovada` aprova e só a `reprovada` reprova; tudo o mais
  * (nenhum decisor decidiu, ou um valor que a pergunta não tem) fica sem decisão e vai à pessoa.
  */
-export function vereditoDaEscada(resultado: ResultadoDaEscada): Veredito {
+export function vereditoDaEscada(resultado: ResultadoDaEscada, quem: 'juiz' | 'bot' = 'juiz'): Veredito {
+  const notas = quem === 'bot' ? NOTAS_SEM_DECISAO_BOT : NOTAS_SEM_DECISAO;
   if (resultado.quem === 'pessoa') {
     const ultima = resultado.tentativas.at(-1);
-    return semDecisao(ultima ? NOTAS_SEM_DECISAO[ultima.razao] : NOTAS_SEM_DECISAO.semJuiz);
+    return semDecisao(ultima ? notas[ultima.razao] : quem === 'bot' ? NOTAS_SEM_DECISAO_BOT.semRevisor : NOTAS_SEM_DECISAO.semJuiz);
   }
   const { resposta, motivo } = resultado.decisao;
   if (resposta === RESPOSTAS_DA_REVISAO.aprovada) return { tipo: 'aprovada', nota: notaDoJuiz(motivo) };
   if (resposta === RESPOSTAS_DA_REVISAO.reprovada) return { tipo: 'reprovada', nota: notaDoJuiz(motivo) };
-  return semDecisao(NOTAS_SEM_DECISAO.fora_do_esquema);
+  return semDecisao(notas.fora_do_esquema);
 }

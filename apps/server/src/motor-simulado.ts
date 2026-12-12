@@ -33,6 +33,13 @@ const RESPOSTA_INVALIDA = 'invalida';
 const RESPOSTA_QUE_NAO_VEM = 'demora';
 
 /**
+ * A marca com que um teste faz o turno de decisão pedir uma ferramenta pelo gancho antes de
+ * responder: `!revisor-ler <caminho>` pede `Read` e `!revisor-gravar <caminho>` pede `Write`.
+ * O veredito do gancho vai no `motivo` da resposta, para o teste conferir o que passou e o que negou.
+ */
+const FERRAMENTA_DO_REVISOR = /!revisor-(ler|gravar) ([^\r\n]+)/;
+
+/**
  * O texto que faz o bot falar e não terminar: `!demora <fala>`, no começo do texto do turno ou de uma
  * linha dele. Numa tarefa, o texto do turno é o título e, depois de uma linha em branco, a descrição:
  * é na descrição que o teste escreve a marca. O turno só termina se for parado.
@@ -118,12 +125,29 @@ export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
     } else if (pedido.saida) {
       // Turno de decisão: como o Claude Code, entrega a resposta pela `StructuredOutput`, que passa
       // pelo gancho. Sem a passagem, o turno termina sem resposta.
-      const resposta = { resposta: respostaSimulada(pedido.saida.esquema, pedido.texto), motivo: 'resposta do motor simulado' };
-      const consulta =
-        pedido.gancho === null
-          ? Promise.resolve<RespostaDoGancho>({ decisao: 'deny', motivo: 'sem gancho' })
-          : consultarGancho(pedido.gancho, 'StructuredOutput', resposta);
-      void consulta.then((veredito) => {
+      const saida = pedido.saida;
+      const ferramentaDoRevisor = FERRAMENTA_DO_REVISOR.exec(pedido.texto);
+      const decidir = async (): Promise<void> => {
+        let motivo = 'resposta do motor simulado';
+        if (ferramentaDoRevisor) {
+          const [, tipo = '', alvo = ''] = ferramentaDoRevisor;
+          const vereditoDaFerramenta: RespostaDoGancho =
+            pedido.gancho === null
+              ? { decisao: 'deny', motivo: 'sem gancho' }
+              : tipo === 'ler'
+                ? await consultarGancho(pedido.gancho, 'Read', { file_path: alvo })
+                : await consultarGancho(pedido.gancho, 'Write', { file_path: alvo, content: 'conteúdo de teste' });
+          motivo =
+            vereditoDaFerramenta.decisao === 'allow'
+              ? `ferramenta permitida: ${alvo}`
+              : `ferramenta negada: ${vereditoDaFerramenta.motivo}`;
+        }
+        if (terminado) return;
+        const resposta = { resposta: respostaSimulada(saida.esquema, pedido.texto), motivo };
+        const veredito: RespostaDoGancho =
+          pedido.gancho === null
+            ? { decisao: 'deny', motivo: 'sem gancho' }
+            : await consultarGancho(pedido.gancho, 'StructuredOutput', resposta);
         if (terminado) return;
         terminado = true;
         resolver({
@@ -133,7 +157,8 @@ export function criarMotorSimulado(opcoes: { atrasoMs?: number } = {}): Motor {
           ...(veredito.decisao === 'allow' ? { estruturada: resposta } : {}),
           uso: { ...USO_SIMULADO },
         });
-      });
+      };
+      void decidir();
     } else if (ferramenta) {
       const [, tipo = '', alvo = ''] = ferramenta;
       const consulta =

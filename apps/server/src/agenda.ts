@@ -32,6 +32,7 @@ export const relogioDoSistema: RelogioDaAgenda = {
  * seguinte, e não no fim de uma espera calculada com a hora velha.
  */
 export const ESPERA_MAXIMA_MS = 60_000;
+const ESPERA_APOS_FALHA_MS = 5_000;
 
 /**
  * O disparo que acorda atrasado mais que isto não cria tarefa: fica `perdida`, como o horário que
@@ -92,44 +93,59 @@ export class Agenda {
     this.desmarcar = null;
   }
 
-  private programar(): void {
+  private programar(esperaMinima = 0): void {
     this.desmarcar?.();
     this.desmarcar = null;
-    const proximo = proximoHorarioDaAgenda(this.banco);
-    const espera = proximo === null ? ESPERA_MAXIMA_MS : Math.min(Math.max(proximo - this.relogio.agora(), 0), ESPERA_MAXIMA_MS);
+    let espera = ESPERA_MAXIMA_MS;
+    try {
+      const proximo = proximoHorarioDaAgenda(this.banco);
+      if (proximo !== null) espera = Math.min(Math.max(proximo - this.relogio.agora(), esperaMinima), ESPERA_MAXIMA_MS);
+    } catch {
+      console.error('agenda: não foi possível ler o próximo horário');
+      espera = ESPERA_APOS_FALHA_MS;
+    }
     this.desmarcar = this.relogio.programar(() => this.acordar(), espera);
   }
 
   /** Dispara o que venceu e marca o relógio para o horário seguinte. */
   acordar(): void {
+    this.desmarcar?.();
     this.desmarcar = null;
     if (!this.ligada) return;
+    let criou = false;
+    let falhou = false;
+    const registrarFalha = (erro: unknown): void => {
+      falhou = true;
+      console.error(`agenda: o disparo falhou (${erro instanceof Error ? erro.name : 'erro desconhecido'})`);
+    };
     try {
       const agora = this.relogio.agora();
       for (const rotina of recalcularDistantes(this.banco, agora)) this.publicar({ tipo: 'rotina_salva', rotina });
-      let criou = false;
       for (const vencida of rotinasVencidas(this.banco, agora)) {
-        if (vencida.proximoDisparo === null) continue;
-        if (agora - vencida.proximoDisparo > TOLERANCIA_MS) {
-          const rotina = registrarPerdida(this.banco, vencida.id, agora);
-          if (rotina) this.publicar({ tipo: 'rotina_salva', rotina });
-          continue;
+        try {
+          if (vencida.proximoDisparo === null) continue;
+          if (agora - vencida.proximoDisparo > TOLERANCIA_MS) {
+            const rotina = registrarPerdida(this.banco, vencida.id, agora);
+            if (rotina) this.publicar({ tipo: 'rotina_salva', rotina });
+            continue;
+          }
+          const disparo = dispararRotina(this.banco, vencida.id, 'horario', vencida.proximoDisparo, agora);
+          if (!disparo) continue;
+          if (disparo.tarefa) {
+            criou = true;
+            this.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(disparo.tarefa) });
+          }
+          this.publicar({ tipo: 'rotina_salva', rotina: disparo.rotina });
+        } catch (erro) {
+          registrarFalha(erro);
         }
-        const disparo = dispararRotina(this.banco, vencida.id, 'horario', vencida.proximoDisparo, agora);
-        if (!disparo) continue;
-        if (disparo.tarefa) {
-          this.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(disparo.tarefa) });
-          criou = true;
-        }
-        this.publicar({ tipo: 'rotina_salva', rotina: disparo.rotina });
       }
       // Depois dos avisos: quem ouve vê a tarefa em Pronta antes de a ver em Rodando.
       if (criou) this.despachar();
     } catch (erro) {
-      // Sem o conteúdo: a mensagem do SQLite não leva dado do banco, mas a de outro erro poderia.
-      console.error(`agenda: o disparo falhou (${erro instanceof Error ? erro.name : 'erro desconhecido'})`);
+      registrarFalha(erro);
     } finally {
-      if (this.ligada) this.programar();
+      if (this.ligada) this.programar(falhou ? ESPERA_APOS_FALHA_MS : 0);
     }
   }
 }

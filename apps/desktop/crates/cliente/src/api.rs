@@ -10,9 +10,9 @@ use ureq::{Agent, Body, http};
 use crate::contrato::{
     AcessoDoMotor, Ambiente, AmbienteEdicao, AmbienteEntrada, Aprovacao, Bot, BotEdicao, BotEntrada, Catalogo, ChaveDoMotor,
     DecisaoAprovacao, Erro, EscolhaDeAcesso, Esteira, ExecucaoDeRotina, ListaAcessos, ListaAmbientes, ListaAprovacoes, ListaBots,
-    ListaExecucoes, ListaMensagens, ListaPassagens, ListaPendencias, ListaRotinas, ListaTarefas, ListaTemplates, ModoDeAcesso,
-    MovimentoDaTarefa, MovimentoDaTarefaPara, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno, Rotina, RotinaEdicao,
-    RotinaEntrada, Saude, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada,
+    ListaExecucoes, ListaMensagens, ListaPassagens, ListaPendencias, ListaRotinas, ListaTarefas, ListaTarefasArquivadas, ListaTemplates,
+    ModoDeAcesso, MovimentoDaTarefa, MovimentoDaTarefaPara, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno, Rotina,
+    RotinaEdicao, RotinaEntrada, Saude, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada,
 };
 use crate::formulario_bot::motor_valido;
 
@@ -74,6 +74,16 @@ impl std::error::Error for ErroApi {}
 /// Os ids do servidor têm 16 letras minúsculas ou dígitos. Nada fora disso entra num caminho.
 pub(crate) fn id_valido(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+}
+
+/// Cursor de paginação de tarefas arquivadas: `<inteiro>-<id>`, sem zero à esquerda.
+pub(crate) fn cursor_de_arquivadas_valido(cursor: &str) -> bool {
+    let Some((instante, id)) = cursor.split_once('-') else { return false };
+    let instante_ok = !instante.is_empty()
+        && (instante == "0" || !instante.starts_with('0'))
+        && instante.bytes().all(|byte| byte.is_ascii_digit())
+        && instante.parse::<u64>().is_ok();
+    instante_ok && id_valido(id)
 }
 
 /// A configuração comum dos agentes: status de erro chega como resposta, para o corpo ser lido;
@@ -342,6 +352,33 @@ impl Api {
         self.obter(credencial, &caminho_com_id("/v1/ambientes/", ambiente_id, consulta)?)
     }
 
+    /// `GET /v1/ambientes/:id/tarefas/arquivadas`: página das tarefas arquivadas, da última
+    /// arquivada para a mais antiga. `antes` é o cursor `<arquivadaEm>-<id>` da última tarefa da
+    /// página anterior. Um servidor anterior à rota responde 404 `nao_encontrado`.
+    pub fn listar_tarefas_arquivadas(
+        &self,
+        credencial: &Credencial,
+        ambiente_id: &str,
+        antes: Option<&str>,
+        limite: Option<u32>,
+    ) -> Result<ListaTarefasArquivadas, ErroApi> {
+        if let Some(cursor) = antes
+            && !cursor_de_arquivadas_valido(cursor)
+        {
+            return Err(ErroApi::IdInvalido);
+        }
+        let mut parametros = Vec::new();
+        if let Some(cursor) = antes {
+            parametros.push(format!("antes={cursor}"));
+        }
+        if let Some(n) = limite {
+            parametros.push(format!("limite={n}"));
+        }
+        let sufixo =
+            if parametros.is_empty() { "/tarefas/arquivadas".to_owned() } else { format!("/tarefas/arquivadas?{}", parametros.join("&")) };
+        self.obter(credencial, &caminho_com_id("/v1/ambientes/", ambiente_id, &sufixo)?)
+    }
+
     /// `POST /v1/ambientes/:id/tarefas`: a tarefa nasce no Backlog.
     pub fn criar_tarefa(&self, credencial: &Credencial, ambiente_id: &str, entrada: &TarefaEntrada) -> Result<Tarefa, ErroApi> {
         let caminho = caminho_com_id("/v1/ambientes/", ambiente_id, "/tarefas")?;
@@ -363,8 +400,16 @@ impl Api {
     /// Pronta com o bot e o ambiente livres, ela já volta rodando. Movimento que a coluna não
     /// admite, 409 `movimento_invalido`.
     pub fn mover_tarefa(&self, credencial: &Credencial, tarefa_id: &str, para: MovimentoDaTarefaPara) -> Result<Tarefa, ErroApi> {
+        self.mover(credencial, tarefa_id, MovimentoDaTarefa { para, tentativa: None })
+    }
+
+    pub fn aprovar_entrega(&self, credencial: &Credencial, tarefa_id: &str, tentativa: u64) -> Result<Tarefa, ErroApi> {
+        self.mover(credencial, tarefa_id, MovimentoDaTarefa { para: MovimentoDaTarefaPara::Concluida, tentativa: Some(tentativa) })
+    }
+
+    fn mover(&self, credencial: &Credencial, tarefa_id: &str, movimento: MovimentoDaTarefa) -> Result<Tarefa, ErroApi> {
         let caminho = caminho_com_id("/v1/tarefas/", tarefa_id, "/mover")?;
-        self.enviar(&credencial.servidor, Some(&credencial.token), &caminho, &MovimentoDaTarefa { para })
+        self.enviar(&credencial.servidor, Some(&credencial.token), &caminho, &movimento)
     }
 
     /// `POST /v1/tarefas/:id/arquivar`: só do Backlog, de Falhou ou de Concluída.
@@ -582,6 +627,15 @@ mod testes {
             ("apagar_ambiente", api.apagar_ambiente(&credencial, ruim).err()),
             ("listar_tarefas", api.listar_tarefas(&credencial, ruim, false).err()),
             ("listar_tarefas com arquivadas", api.listar_tarefas(&credencial, ruim, true).err()),
+            ("listar_tarefas_arquivadas", api.listar_tarefas_arquivadas(&credencial, ruim, None, None).err()),
+            (
+                "listar_tarefas_arquivadas cursor inválido",
+                api.listar_tarefas_arquivadas(&credencial, "abcdefgh12345678", Some("10-../etc"), None).err(),
+            ),
+            (
+                "listar_tarefas_arquivadas cursor com zero à esquerda",
+                api.listar_tarefas_arquivadas(&credencial, "abcdefgh12345678", Some("01-abcdefgh12345678"), None).err(),
+            ),
             ("criar_tarefa", api.criar_tarefa(&credencial, ruim, &entrada).err()),
             ("obter_tarefa", api.obter_tarefa(&credencial, ruim).err()),
             ("editar_tarefa", api.editar_tarefa(&credencial, ruim, &edicao).err()),
@@ -602,7 +656,8 @@ mod testes {
         // Recusado antes de sair: ninguém ouve no endereço.
         let credencial = Credencial { servidor: "http://127.0.0.1:9".into(), token: "t".repeat(43) };
         let api = Api::com_prazo(Duration::from_millis(1));
-        let edicao = TemplateEdicao { nome: Some("n".into()), instrucoes: None, revisao: None };
+        let edicao =
+            TemplateEdicao { nome: Some("n".into()), instrucoes: None, revisao: None, revisor_bot_id: None, revisor_template_id: None };
         for ruim in ["", "abc", "../dispositivo", "abcdefgh1234567?", "ABCDEFGH12345678"] {
             assert_eq!(api.editar_template(&credencial, ruim, &edicao).err(), Some(ErroApi::IdInvalido), "editar {ruim}");
             assert_eq!(api.apagar_template(&credencial, ruim).err(), Some(ErroApi::IdInvalido), "apagar {ruim}");

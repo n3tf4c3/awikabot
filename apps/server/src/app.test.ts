@@ -20,6 +20,7 @@ import {
   EsquemaListaMensagens,
   EsquemaListaPassagens,
   EsquemaListaTarefas,
+  EsquemaListaTarefasArquivadas,
   EsquemaListaTemplates,
   EsquemaRespostaPareamento,
   EsquemaRespostaTurno,
@@ -367,6 +368,7 @@ describe('autenticação', () => {
       ['PATCH', '/v1/ambientes/abcdefgh12345678'],
       ['DELETE', '/v1/ambientes/abcdefgh12345678'],
       ['GET', '/v1/ambientes/abcdefgh12345678/tarefas'],
+      ['GET', '/v1/ambientes/abcdefgh12345678/tarefas/arquivadas'],
       ['POST', '/v1/ambientes/abcdefgh12345678/tarefas'],
       ['GET', '/v1/tarefas/abcdefgh12345678'],
       ['PATCH', '/v1/tarefas/abcdefgh12345678'],
@@ -852,6 +854,15 @@ describe('acesso de cada bot', () => {
     expect((await editar(bot.id, { nome: 'Troca 2' })).status).toBe(200);
     expect(sessaoDaTarefa(bot.id)).toBe('tarefa-de-Troca');
 
+    // Se o último UPDATE falhar, nem o modo nem a sessão do bot podem mudar.
+    const falharLimpeza = () =>
+      ambiente.banco.exec("CREATE TEMP TRIGGER falha BEFORE UPDATE OF sessao_motor ON tarefas BEGIN SELECT RAISE(ABORT, 'falha local'); END");
+    falharLimpeza();
+    expect((await editar(bot.id, { acesso: 'chave' })).status).toBe(500);
+    expect(obterBot(ambiente.banco, bot.id)).toMatchObject({ acesso: 'assinatura', sessaoMotor: 'sessao-de-Troca' });
+    expect(sessaoDaTarefa(bot.id)).toBe('tarefa-de-Troca');
+    ambiente.banco.exec('DROP TRIGGER falha');
+
     // O bot que passa da assinatura para a chave muda de pasta: a conversa dele e a das tarefas dele se perdem, e só as dele.
     expect(EsquemaBot.parse(await (await editar(bot.id, { acesso: 'chave' })).json()).acesso).toBe('chave');
     expect(obterBot(ambiente.banco, bot.id)?.sessaoMotor).toBeNull();
@@ -864,6 +875,12 @@ describe('acesso de cada bot', () => {
 
     // A troca do acesso do motor leva as tarefas dos bots que o seguem, não as de quem tem o próprio acesso nem as de outro motor.
     porSessoes();
+    falharLimpeza();
+    expect((await ambiente.pedir(`/v1/motores/${MOTOR_CODEX}/acesso`, { token, metodo: 'PUT', corpo: { modo: 'chave' } })).status).toBe(500);
+    expect(ambiente.acessos.acesso(MOTOR_CODEX)).toMatchObject({ modo: 'assinatura', chaveGuardada: true });
+    expect(obterBot(ambiente.banco, vizinho.id)?.sessaoMotor).toBe('sessao-de-Vizinho');
+    expect(sessaoDaTarefa(vizinho.id)).toBe('tarefa-de-Vizinho');
+    ambiente.banco.exec('DROP TRIGGER falha');
     const doMotor = await ambiente.pedir(`/v1/motores/${MOTOR_CODEX}/acesso`, { token, metodo: 'PUT', corpo: { modo: 'chave' } });
     expect(doMotor.status).toBe(200);
     expect([bot, vizinho, comChave, doClaude].map((item) => sessaoDaTarefa(item.id))).toEqual([
@@ -878,6 +895,12 @@ describe('acesso de cada bot', () => {
     expect(sessaoDaTarefa(vizinho.id)).toBe('tarefa-de-Vizinho');
 
     // Apagar a chave devolve o motor à assinatura: de novo, as tarefas de quem o segue.
+    falharLimpeza();
+    expect((await ambiente.pedir(`/v1/motores/${MOTOR_CODEX}/chave`, { token, metodo: 'DELETE' })).status).toBe(500);
+    expect(ambiente.acessos.acesso(MOTOR_CODEX)).toMatchObject({ modo: 'chave', chaveGuardada: true });
+    expect(obterBot(ambiente.banco, vizinho.id)?.sessaoMotor).toBe('sessao-de-Vizinho');
+    expect(sessaoDaTarefa(vizinho.id)).toBe('tarefa-de-Vizinho');
+    ambiente.banco.exec('DROP TRIGGER falha');
     const semChave = await ambiente.pedir(`/v1/motores/${MOTOR_CODEX}/chave`, { token, metodo: 'DELETE' });
     expect(EsquemaAcessoDoMotor.parse(await semChave.json())).toMatchObject({ modo: 'assinatura', chaveGuardada: false });
     expect([bot, vizinho, comChave, doClaude].map((item) => sessaoDaTarefa(item.id))).toEqual([
@@ -1426,6 +1449,42 @@ describe('tarefas (F8)', () => {
     expect([naFila.status, await erroDe(naFila)]).toEqual([409, 'movimento_invalido']);
     expect((await obter(fica.id)).arquivadaEm).toBeNull();
     expect(dirigido.turnos).toHaveLength(1);
+  });
+
+  it('pagina tarefas arquivadas em /v1/ambientes/:id/tarefas/arquivadas com cursor e validação de query', async () => {
+    const botId = await criarBot();
+    const ambienteId = await criarAmbiente();
+    const ativa = await criarTarefa(ambienteId, { botId, titulo: 'Ativa' });
+    const criadas = [
+      await criarTarefa(ambienteId, { botId, titulo: 'Arq 1' }),
+      await criarTarefa(ambienteId, { botId, titulo: 'Arq 2' }),
+      await criarTarefa(ambienteId, { botId, titulo: 'Arq 3' }),
+    ];
+    for (const t of criadas) {
+      expect((await ambiente.pedir(`/v1/tarefas/${t.id}/arquivar`, { token, metodo: 'POST' })).status).toBe(200);
+    }
+
+    const r1 = await ambiente.pedir(`/v1/ambientes/${ambienteId}/tarefas/arquivadas?limite=2`, { token });
+    expect(r1.status).toBe(200);
+    const p1 = EsquemaListaTarefasArquivadas.parse(await r1.json());
+    expect(p1.tarefas).toHaveLength(2);
+    expect(p1.temMais).toBe(true);
+    expect(p1.tarefas.every((t) => t.id !== ativa.id && t.arquivadaEm !== null)).toBe(true);
+
+    const ultima = p1.tarefas.at(-1)!;
+    const r2 = await ambiente.pedir(`/v1/ambientes/${ambienteId}/tarefas/arquivadas?limite=2&antes=${ultima.arquivadaEm}-${ultima.id}`, { token });
+    expect(r2.status).toBe(200);
+    const p2 = EsquemaListaTarefasArquivadas.parse(await r2.json());
+    expect(p2.tarefas).toHaveLength(1);
+    expect(p2.temMais).toBe(false);
+    expect([...p1.tarefas, ...p2.tarefas].map((t) => t.id).sort()).toEqual(criadas.map((t) => t.id).sort());
+
+    // Ambiente desconhecido -> 404; cursor ou limite inválidos -> 400.
+    expect((await ambiente.pedir('/v1/ambientes/ambquenaoha00001/tarefas/arquivadas', { token })).status).toBe(404);
+    for (const ruim of ['antes=lixo', 'antes=01-abcdefgh12345678', 'limite=0', `limite=${LIMITES.arquivadasPorPagina + 1}`, 'limite=abc']) {
+      const r = await ambiente.pedir(`/v1/ambientes/${ambienteId}/tarefas/arquivadas?${ruim}`, { token });
+      expect([ruim, r.status, await erroDe(r)]).toEqual([ruim, 400, 'dados_invalidos']);
+    }
   });
 
   it('o ambiente com tarefa não se apaga, nem com ela arquivada', async () => {

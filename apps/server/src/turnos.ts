@@ -62,12 +62,27 @@ interface Ativo {
 }
 
 /**
- * Uma vaga do limite guardada para um turno que não é de bot: o do juiz, numa revisão. `parar` é
- * como o servidor, ao sair, manda esse turno parar; `devolvida` resolve quando a vaga volta.
+ * Uma vaga do limite guardada para um turno fora da conversa: o do juiz, que só gasta uma vaga do
+ * limite, ou o de um bot revisor, que também ocupa o bot e, quando lê arquivos, a pasta do
+ * ambiente. `parar` é como o servidor (ao sair) ou a pessoa (no "Parar" do bot) manda esse turno
+ * parar; `devolvida` resolve quando a vaga volta.
  */
 interface Reserva {
   parar: () => void;
   devolvida: Promise<void>;
+  botId: string | null;
+  ambienteId: string | null;
+  tarefaId: string | null;
+}
+
+/** O que uma vaga reservada pode ocupar além de um lugar no limite de turnos. */
+export interface OpcoesDeReserva {
+  /** O bot revisor: enquanto revisa, não conversa nem roda outra tarefa. */
+  botId?: string;
+  /** O ambiente que o revisor está lendo: nenhuma tarefa grava nele enquanto a leitura dura. */
+  ambienteId?: string;
+  /** A tarefa cuja entrega o bot revisa, para o app mostrar em que o bot está ocupado. */
+  tarefaId?: string;
 }
 
 /** De onde vem um turno e o que ele leva ao motor. */
@@ -151,14 +166,20 @@ export class GestorDeTurnos {
   }
 
   /**
-   * Guarda uma vaga do limite para um turno que não é de bot, e devolve a função que a solta; `null`
-   * se não há vaga ou se o servidor está saindo. A vaga conta como a de um turno: enquanto ela não
-   * volta, `iniciar` e `iniciarDaTarefa` a veem ocupada. `parar` é chamado se o servidor sair antes
-   * de a vaga voltar, e a saída espera a devolução junto com os turnos. Devolver chama `aoLiberar`,
-   * como o fim de um turno; devolver duas vezes não faz nada.
+   * Guarda uma vaga do limite para um turno de revisão (juiz ou bot revisor) e devolve a função que
+   * a solta; `null` se não há vaga, se o bot ou o ambiente já estão ocupados, ou se o servidor está
+   * saindo. A vaga conta como a de um turno: enquanto ela não volta, `iniciar` e `iniciarDaTarefa` a
+   * veem ocupada. `parar` é chamado se o servidor sair ou a pessoa mandar parar o bot antes de a
+   * vaga voltar, e a saída espera a devolução junto com os turnos. Quando ocupa um bot, avisa o app
+   * em `bot_salvo` na entrada e na saída. Devolver chama `aoLiberar`; devolver duas vezes não faz nada.
    */
-  reservarVaga(parar: () => void): (() => void) | null {
+  reservarVaga(parar: () => void, opcoes: OpcoesDeReserva = {}): (() => void) | null {
     if (this.encerrando) return null;
+    const botId = opcoes.botId ?? null;
+    const ambienteId = opcoes.ambienteId ?? null;
+    const tarefaId = opcoes.tarefaId ?? null;
+    if (botId !== null && this.ativo(botId)) return null;
+    if (ambienteId !== null && this.ambienteOcupado(ambienteId)) return null;
     if (this.ocupadas() >= this.limite) return null;
     let soltar = (): void => {};
     const reserva: Reserva = {
@@ -166,28 +187,45 @@ export class GestorDeTurnos {
       devolvida: new Promise<void>((ok) => {
         soltar = ok;
       }),
+      botId,
+      ambienteId,
+      tarefaId,
     };
     this.reservas.add(reserva);
+    if (botId !== null && this.banco.isOpen) {
+      const bot = obterBot(this.banco, botId);
+      if (bot) this.barramento.publicar({ tipo: 'bot_salvo', bot: paraContrato(bot, true, tarefaId) });
+    }
     return () => {
       if (!this.reservas.delete(reserva)) return;
       soltar();
+      if (botId !== null && !this.encerrando && this.banco.isOpen) {
+        const bot = obterBot(this.banco, botId);
+        if (bot) this.barramento.publicar({ tipo: 'bot_salvo', bot: paraContrato(bot, false) });
+      }
       if (!this.encerrando) this.aoLiberar?.();
     };
   }
 
-  /** O bot está ocupado: num turno da conversa dele ou numa tarefa. */
+  /** O bot está ocupado: num turno da conversa dele, numa tarefa ou revisando uma entrega. */
   ativo(botId: string): boolean {
-    return this.ativos.has(botId);
+    if (this.ativos.has(botId)) return true;
+    for (const reserva of this.reservas) if (reserva.botId === botId) return true;
+    return false;
   }
 
-  /** A tarefa que o bot roda; `null` se ele está livre ou se o turno é da conversa. */
+  /** A tarefa que o bot roda ou revisa; `null` se ele está livre ou se o turno é da conversa. */
   tarefaAtiva(botId: string): string | null {
-    return this.ativos.get(botId)?.tarefa?.id ?? null;
+    const ativo = this.ativos.get(botId);
+    if (ativo) return ativo.tarefa?.id ?? null;
+    for (const reserva of this.reservas) if (reserva.botId === botId) return reserva.tarefaId;
+    return null;
   }
 
-  /** Há uma tarefa do ambiente rodando: a pasta dele é de um turno por vez. */
+  /** Há uma tarefa do ambiente rodando ou um bot revisor lendo a pasta dele: ela é de um turno por vez. */
   ambienteOcupado(ambienteId: string): boolean {
     for (const ativo of this.ativos.values()) if (ativo.tarefa?.ambienteId === ambienteId) return true;
+    for (const reserva of this.reservas) if (reserva.ambienteId === ambienteId) return true;
     return false;
   }
 
@@ -199,7 +237,7 @@ export class GestorDeTurnos {
   iniciar(bot: BotInterno, texto: string): InicioDeTurno {
     // Um turno aceito depois do pedido de parada ficaria fora dos que o servidor espera fechar.
     if (this.encerrando) return { ok: false, motivo: 'servidor_encerrando' };
-    if (this.ativos.has(bot.id)) return { ok: false, motivo: 'turno_em_andamento' };
+    if (this.ativo(bot.id)) return { ok: false, motivo: 'turno_em_andamento' };
     if (this.ocupadas() >= this.limite) return { ok: false, motivo: 'limite_de_turnos' };
 
     // A pasta leva só o id gerado pelo servidor: nada vindo do app entra no caminho.
@@ -216,10 +254,10 @@ export class GestorDeTurnos {
   iniciarDaTarefa(pedido: PedidoDeTarefa): InicioDeTarefa {
     const { bot, tarefa } = pedido;
     if (this.encerrando) return { ok: false, motivo: 'servidor_encerrando' };
-    if (this.ativos.has(bot.id)) return { ok: false, motivo: 'turno_em_andamento' };
+    if (this.ativo(bot.id)) return { ok: false, motivo: 'turno_em_andamento' };
     // A pasta do ambiente é de um turno por vez, mesmo com outro bot livre.
     if (this.ambienteOcupado(tarefa.ambienteId)) return { ok: false, motivo: 'ambiente_ocupado' };
-    // O teto é um só: o turno de conversa, o de tarefa e o do juiz ocupam a mesma vaga.
+    // O teto é um só: o turno de conversa, o de tarefa e o da revisão ocupam a mesma vaga.
     if (this.ocupadas() >= this.limite) return { ok: false, motivo: 'limite_de_turnos' };
 
     const comeco = this.comecar({
@@ -310,12 +348,20 @@ export class GestorDeTurnos {
     return { usuario, resposta, tarefa };
   }
 
-  /** Para o que o bot estiver rodando: o turno da conversa dele ou a tarefa. */
+  /** Para o que o bot estiver rodando: o turno da conversa dele, a tarefa ou uma revisão. */
   parar(botId: string): boolean {
     const ativo = this.ativos.get(botId);
-    if (!ativo) return false;
-    ativo.turno.parar();
-    return true;
+    if (ativo) {
+      ativo.turno.parar();
+      return true;
+    }
+    for (const reserva of this.reservas) {
+      if (reserva.botId === botId) {
+        reserva.parar();
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Para a tentativa em curso de uma tarefa. O fim do turno é que a leva a Falhou. */

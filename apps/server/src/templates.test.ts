@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { EsquemaTemplate, LIMITES } from '@awikabot/core';
 import { abrirBanco, VERSAO_DO_ESQUEMA } from './banco';
-import { listarBots } from './bots';
+import { criarBot, listarBots } from './bots';
+import { MOTOR_ANTIGRAVITY, MOTOR_CODEX } from './catalogo';
 import { apagarTemplate, criarTemplate, editarTemplate, limiteDeTemplatesAtingido, listarTemplates, obterTemplate } from './templates';
 
 const pasta = mkdtempSync(path.join(os.tmpdir(), 'awikabot-templates-'));
@@ -61,33 +62,138 @@ describe('templates da pessoa', () => {
   it('cria, edita só o que a edição traz e apaga', () => {
     const banco = abrirBanco(':memory:');
     const criado = criarTemplate(banco, { nome: 'Testador', instrucoes: 'Escreva o teste antes.', revisao: 'nenhuma' }, 5_000_000_000_000);
-    expect(EsquemaTemplate.parse(criado)).toEqual(obterTemplate(banco, criado.id));
+    if (!criado.ok) throw new Error('esperava criar');
+    expect(EsquemaTemplate.parse(criado.template)).toEqual(obterTemplate(banco, criado.template.id));
     // O mais novo vai para o fim da lista.
-    expect(listarTemplates(banco).at(-1)?.id).toBe(criado.id);
+    expect(listarTemplates(banco).at(-1)?.id).toBe(criado.template.id);
 
-    const editado = editarTemplate(banco, criado.id, { nome: 'Testador 2' }, 5_000_000_000_001);
-    expect(editado).toMatchObject({ nome: 'Testador 2', instrucoes: 'Escreva o teste antes.', criadoEm: 5_000_000_000_000, atualizadoEm: 5_000_000_000_001 });
-    expect(editarTemplate(banco, criado.id, { instrucoes: '' })).toMatchObject({ nome: 'Testador 2', instrucoes: '' });
+    const editado = editarTemplate(banco, criado.template.id, { nome: 'Testador 2' }, 5_000_000_000_001);
+    expect(editado).toEqual({
+      ok: true,
+      template: expect.objectContaining({
+        nome: 'Testador 2',
+        instrucoes: 'Escreva o teste antes.',
+        criadoEm: 5_000_000_000_000,
+        atualizadoEm: 5_000_000_000_001,
+      }),
+    });
+    expect(editarTemplate(banco, criado.template.id, { instrucoes: '' })).toEqual({
+      ok: true,
+      template: expect.objectContaining({ nome: 'Testador 2', instrucoes: '' }),
+    });
 
-    expect(apagarTemplate(banco, criado.id)).toBe(true);
-    expect(apagarTemplate(banco, criado.id)).toBe(false);
-    expect(obterTemplate(banco, criado.id)).toBeNull();
-    expect(editarTemplate(banco, criado.id, { nome: 'X' })).toBeNull();
+    expect(apagarTemplate(banco, criado.template.id)).toBe(true);
+    expect(apagarTemplate(banco, criado.template.id)).toBe(false);
+    expect(obterTemplate(banco, criado.template.id)).toBeNull();
+    expect(editarTemplate(banco, criado.template.id, { nome: 'X' })).toEqual({ ok: false, motivo: 'nao_encontrado' });
     banco.close();
   });
 
   it('guarda quem revisa a entrega, e a edição só troca a revisão quando a traz', () => {
     const banco = abrirBanco(':memory:');
     const criado = criarTemplate(banco, { nome: 'Com revisão', instrucoes: 'Entregue o resumo.', revisao: 'juiz' }, 5_000_000_000_000);
-    expect(criado.revisao).toBe('juiz');
-    expect(EsquemaTemplate.parse(criado)).toEqual(obterTemplate(banco, criado.id));
+    if (!criado.ok) throw new Error('esperava criar');
+    expect(criado.template.revisao).toBe('juiz');
+    expect(EsquemaTemplate.parse(criado.template)).toEqual(obterTemplate(banco, criado.template.id));
     expect(listarTemplates(banco).map((template) => template.revisao)).toEqual(['nenhuma', 'nenhuma', 'nenhuma', 'juiz']);
 
     // Mudar o nome não desliga a revisão.
-    expect(editarTemplate(banco, criado.id, { nome: 'Outro nome' })).toMatchObject({ nome: 'Outro nome', instrucoes: 'Entregue o resumo.', revisao: 'juiz' });
-    expect(editarTemplate(banco, criado.id, { revisao: 'nenhuma' })).toMatchObject({ nome: 'Outro nome', instrucoes: 'Entregue o resumo.', revisao: 'nenhuma' });
-    expect(editarTemplate(banco, 'tplprogramador01', { revisao: 'juiz' })).toMatchObject({ nome: 'Programador', revisao: 'juiz' });
+    expect(editarTemplate(banco, criado.template.id, { nome: 'Outro nome' })).toEqual({
+      ok: true,
+      template: expect.objectContaining({ nome: 'Outro nome', instrucoes: 'Entregue o resumo.', revisao: 'juiz' }),
+    });
+    expect(editarTemplate(banco, criado.template.id, { revisao: 'nenhuma' })).toEqual({
+      ok: true,
+      template: expect.objectContaining({ nome: 'Outro nome', instrucoes: 'Entregue o resumo.', revisao: 'nenhuma' }),
+    });
+    expect(editarTemplate(banco, 'tplprogramador01', { revisao: 'juiz' })).toEqual({
+      ok: true,
+      template: expect.objectContaining({ nome: 'Programador', revisao: 'juiz' }),
+    });
     expect(obterTemplate(banco, 'tplrevisor000001')?.revisao).toBe('nenhuma');
+    banco.close();
+  });
+
+  it('revisão por bot exige bot existente com papel de decisão e recusa autorreferência e combinações inválidas', () => {
+    const banco = abrirBanco(':memory:');
+    const botClaude = criarBot(banco, { nome: 'Revisor Claude', instrucoes: '', modelo: null });
+    const botCodex = criarBot(banco, { nome: 'Revisor Codex', instrucoes: '', modelo: null, motor: MOTOR_CODEX });
+    const botAgy = criarBot(banco, { nome: 'Worker Agy', instrucoes: '', modelo: null, motor: MOTOR_ANTIGRAVITY });
+
+    // Bot de Claude Code e Codex têm papel de decisão; Antigravity não.
+    const criado = criarTemplate(banco, {
+      nome: 'Revisado por bot',
+      instrucoes: 'Entregue.',
+      revisao: 'bot',
+      revisorBotId: botClaude.id,
+      revisorTemplateId: 'tplrevisor000001',
+    });
+    expect(criado).toEqual({
+      ok: true,
+      template: expect.objectContaining({
+        revisao: 'bot',
+        revisorBotId: botClaude.id,
+        revisorTemplateId: 'tplrevisor000001',
+      }),
+    });
+    if (!criado.ok) throw new Error('esperava criar');
+    expect(EsquemaTemplate.parse(criado.template)).toEqual(obterTemplate(banco, criado.template.id));
+
+    expect(
+      criarTemplate(banco, { nome: 'Codex revisor', instrucoes: '', revisao: 'bot', revisorBotId: botCodex.id }),
+    ).toEqual({
+      ok: true,
+      template: expect.objectContaining({ revisao: 'bot', revisorBotId: botCodex.id, revisorTemplateId: null }),
+    });
+
+    // Recusas na criação: sem bot, bot inexistente, motor sem decisão, template inexistente, revisor em 'nenhuma'/'juiz'.
+    expect(criarTemplate(banco, { nome: 'Sem bot', instrucoes: '', revisao: 'bot' })).toEqual({ ok: false, motivo: 'dados_invalidos' });
+    expect(
+      criarTemplate(banco, { nome: 'Bot sumido', instrucoes: '', revisao: 'bot', revisorBotId: 'botquenaoha00001' }),
+    ).toEqual({ ok: false, motivo: 'dados_invalidos' });
+    expect(
+      criarTemplate(banco, { nome: 'Motor sem decisão', instrucoes: '', revisao: 'bot', revisorBotId: botAgy.id }),
+    ).toEqual({ ok: false, motivo: 'dados_invalidos' });
+    expect(
+      criarTemplate(banco, {
+        nome: 'Template sumido',
+        instrucoes: '',
+        revisao: 'bot',
+        revisorBotId: botClaude.id,
+        revisorTemplateId: 'tplquenaoha00001',
+      }),
+    ).toEqual({ ok: false, motivo: 'dados_invalidos' });
+    expect(
+      criarTemplate(banco, { nome: 'Inconsistente', instrucoes: '', revisao: 'juiz', revisorBotId: botClaude.id }),
+    ).toEqual({ ok: false, motivo: 'dados_invalidos' });
+
+    // Edição: preservar revisor ao renomear, recusar autorreferência, recusar limpar bot mantendo 'bot'.
+    expect(editarTemplate(banco, criado.template.id, { nome: 'Renomeado' })).toEqual({
+      ok: true,
+      template: expect.objectContaining({ nome: 'Renomeado', revisao: 'bot', revisorBotId: botClaude.id, revisorTemplateId: 'tplrevisor000001' }),
+    });
+    expect(editarTemplate(banco, criado.template.id, { revisorTemplateId: criado.template.id })).toEqual({
+      ok: false,
+      motivo: 'dados_invalidos',
+    });
+    expect(editarTemplate(banco, criado.template.id, { revisorBotId: null })).toEqual({ ok: false, motivo: 'dados_invalidos' });
+    expect(editarTemplate(banco, criado.template.id, { revisorBotId: botAgy.id })).toEqual({ ok: false, motivo: 'dados_invalidos' });
+    expect(editarTemplate(banco, criado.template.id, { revisorTemplateId: null })).toEqual({
+      ok: true,
+      template: expect.objectContaining({ revisao: 'bot', revisorBotId: botClaude.id, revisorTemplateId: null }),
+    });
+
+    // Compatibilidade com cliente antigo: mudar para 'nenhuma' ou 'juiz' sem mandar os campos do revisor limpa os dois.
+    expect(editarTemplate(banco, criado.template.id, { revisao: 'nenhuma' })).toEqual({
+      ok: true,
+      template: expect.objectContaining({ revisao: 'nenhuma', revisorBotId: null, revisorTemplateId: null }),
+    });
+    // Mas mandar revisor explícito junto com outra revisão continua sendo recusado.
+    expect(editarTemplate(banco, criado.template.id, { revisao: 'juiz', revisorBotId: botClaude.id })).toEqual({
+      ok: false,
+      motivo: 'dados_invalidos',
+    });
+    expect(editarTemplate(banco, criado.template.id, { revisao: 'bot' })).toEqual({ ok: false, motivo: 'dados_invalidos' });
     banco.close();
   });
 
@@ -98,9 +204,10 @@ describe('templates da pessoa', () => {
     for (let i = listarTemplates(banco).length; i < LIMITES.templates - 1; i += 1) inserir.run(`cheio${String(i).padStart(11, '0')}`);
     expect(limiteDeTemplatesAtingido(banco)).toBe(false);
     const ultimo = criarTemplate(banco, { nome: 'O último que cabe', instrucoes: '', revisao: 'nenhuma' });
+    if (!ultimo.ok) throw new Error('esperava criar');
     expect(listarTemplates(banco)).toHaveLength(LIMITES.templates);
     expect(limiteDeTemplatesAtingido(banco)).toBe(true);
-    expect(apagarTemplate(banco, ultimo.id)).toBe(true);
+    expect(apagarTemplate(banco, ultimo.template.id)).toBe(true);
     expect(limiteDeTemplatesAtingido(banco)).toBe(false);
     banco.close();
   });

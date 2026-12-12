@@ -175,6 +175,56 @@ describe('gancho de um turno de tarefa', () => {
       rmSync(raiz, { recursive: true, force: true });
     }
   });
+
+  it('no turno de bot revisor com pasta de leitura, deixa ler só o ambiente e nega escrita e comandos sem cartão', async () => {
+    const raiz = mkdtempSync(path.join(os.tmpdir(), 'awika-gancho-revisor-'));
+    const ambiente = path.join(raiz, 'amb');
+    const fora = path.join(raiz, 'fora');
+    try {
+      const ganchos = new Ganchos();
+      let cartoes = 0;
+      const aprovacoes = {
+        pedir: async () => {
+          cartoes += 1;
+          return 'aprovar' as const;
+        },
+      } as unknown as GestorDeAprovacoes;
+      const app = criarAppDoGancho({ ganchos, aprovacoes });
+      const token = ganchos.registrarDecisor(ambiente);
+      const perguntar = async (ferramenta: string, entrada: Record<string, unknown>): Promise<RespostaDoGancho> => {
+        const resposta = await app.request('/gancho', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-awika-turno': token },
+          body: JSON.stringify({ tool_name: ferramenta, tool_input: entrada }),
+        });
+        return (await resposta.json()) as RespostaDoGancho;
+      };
+
+      expect(await perguntar('StructuredOutput', { resposta: 'aprovada', motivo: 'ok' })).toEqual({
+        decisao: 'allow',
+        motivo: 'entrega da resposta',
+      });
+      expect(await perguntar('Read', { file_path: path.join(ambiente, 'codigo.ts') })).toEqual({
+        decisao: 'allow',
+        motivo: 'leitura dentro da pasta do ambiente',
+      });
+      expect(await perguntar('Read', { file_path: path.join(fora, 'segredo.txt') })).toEqual({
+        decisao: 'deny',
+        motivo: 'o bot só lê arquivos da própria pasta de trabalho',
+      });
+      expect(await perguntar('Write', { file_path: path.join(ambiente, 'codigo.ts'), content: 'x' })).toEqual({
+        decisao: 'deny',
+        motivo: 'o turno do bot revisor só lê arquivos da pasta do ambiente',
+      });
+      expect(await perguntar('Bash', { command: 'ls' })).toEqual({
+        decisao: 'deny',
+        motivo: 'o turno do bot revisor só lê arquivos da pasta do ambiente',
+      });
+      expect(cartoes).toBe(0);
+    } finally {
+      rmSync(raiz, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('configuração do motor', () => {
@@ -250,6 +300,16 @@ describe('chamada do motor', () => {
     const esquema = { type: 'object', properties: { resposta: { type: 'boolean' } } };
     const { args } = prepararChamada({ ...pedido, saida: { esquema } }, { ambiente: {}, ganchoGerenciado: true });
     expect(args).toEqual(expect.arrayContaining(['--tools=', '--strict-mcp-config', `--json-schema=${JSON.stringify(esquema)}`, '--setting-sources=user']));
+    expect(args.filter((arg) => arg !== '-p' && !/^--[a-z-]+(=|$)/.test(arg))).toEqual([]);
+  });
+
+  it('o turno de bot revisor com leitura libera só Read, Glob e Grep, sem servidor MCP e preso ao esquema', () => {
+    const esquema = { type: 'object', properties: { resposta: { type: 'string' } } };
+    const { args } = prepararChamada({ ...pedido, saida: { esquema, permitirLeitura: true } }, { ambiente: {}, ganchoGerenciado: true });
+    expect(args).toEqual(
+      expect.arrayContaining(['--tools=Read,Glob,Grep', '--strict-mcp-config', `--json-schema=${JSON.stringify(esquema)}`, '--setting-sources=user']),
+    );
+    expect(args).not.toContain('--tools=');
     expect(args.filter((arg) => arg !== '-p' && !/^--[a-z-]+(=|$)/.test(arg))).toEqual([]);
   });
 

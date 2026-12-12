@@ -3,10 +3,12 @@
 use std::time::Duration;
 
 use awikabot_cliente::aprovacoes::{Item, Situacao, intercalar, rotulo_do_desfecho, situacao_do_bot};
-use awikabot_cliente::contrato::{Aprovacao, AprovacaoEstado, Bot, DecisaoAprovacaoDecisao, Mensagem, MensagemEstado, MensagemPapel};
+use awikabot_cliente::contrato::{
+    Aprovacao, AprovacaoEstado, Bot, ColunaDaTarefa, DecisaoAprovacaoDecisao, Mensagem, MensagemEstado, MensagemPapel,
+};
 use awikabot_cliente::cor_do_bot::cor_do_bot;
 use awikabot_cliente::fluxo::Conexao;
-use awikabot_cliente::quadro::frase_da_tarefa_do_bot;
+use awikabot_cliente::quadro::frase_da_tarefa_do_bot_em;
 use awikabot_cliente::recarga::Carga;
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, Context, ElementId, Entity, FocusHandle, SharedString, Window, div, prelude::*, px,
@@ -608,7 +610,9 @@ impl Janela {
         // O bot está rodando uma tarefa: a conversa dele diz qual, e se ela espera a pessoa, e leva
         // até lá. O cartão do pedido, com os botões, só existe na tarefa aberta.
         let da_tarefa = bot.tarefa_ativa.as_deref().map(|tarefa_id| {
-            let titulo = sessao.quadro.tarefa(tarefa_id).map(|tarefa| tarefa.titulo.as_str());
+            let tarefa = sessao.quadro.tarefa(tarefa_id);
+            let titulo = tarefa.map(|tarefa| tarefa.titulo.as_str());
+            let revisando = tarefa.is_some_and(|tarefa| tarefa.coluna == ColunaDaTarefa::Revisao);
             let espera = sessao.aprovacoes.tarefa_tem_pendente(tarefa_id);
             div()
                 .w_full()
@@ -622,7 +626,7 @@ impl Janela {
                 .border_1()
                 .border_color(if espera { tema::estado_de_aviso() } else { tema::divisoria() })
                 .debug_selector(|| "tarefa-do-bot".into())
-                .child(div().flex_1().min_w_0().whitespace_normal().child(frase_da_tarefa_do_bot(titulo, espera)))
+                .child(div().flex_1().min_w_0().whitespace_normal().child(frase_da_tarefa_do_bot_em(titulo, espera, revisando)))
                 .child(
                     botao("abrir-tarefa-do-bot", "Abrir a tarefa", espera)
                         .flex_none()

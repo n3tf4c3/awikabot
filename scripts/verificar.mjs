@@ -638,7 +638,10 @@ try {
         const segundoPedido = String(daRuim[2]?.texto);
         await new Promise((ok) => { setTimeout(ok, 500); });
         const ruimMeioSegundoDepois = await lerTarefa(ruim?.id);
-        const aprovadaPelaPessoa = await pedir(`/v1/tarefas/${ruim?.id}/mover`, { token, corpo: { para: 'concluida' } });
+        const antiga = await pedir(`/v1/tarefas/${ruim?.id}/mover`, { token, corpo: { para: 'concluida', tentativa: 1 } });
+        registrar('F8', 'a primeira entrega não aprova a segunda', antiga.status === 409 && antiga.corpo?.erro === 'entrega_desatualizada',
+          `tentativa 1, atual ${ruimParada?.tentativas}, status ${antiga.status}`);
+        const aprovadaPelaPessoa = await pedir(`/v1/tarefas/${ruim?.id}/mover`, { token, corpo: { para: 'concluida', tentativa: ruimParada?.tentativas } });
         const passagemDaPessoa = (await passagensDe(ruim?.id)).at(-1);
         const pendenciasComARevisaoAprovada = await lerPendencias();
         // Meio segundo depois de parar na pessoa, e já aprovada: o aviso saiu uma vez só.
@@ -749,6 +752,75 @@ try {
             && quantas(comAVaga, 'rodando') === 4 && quantas(comAVaga, 'falhou') === 1 && todasParadas && livres,
           `com cinco na fila: ${quantas(comCinco, 'rodando')} rodando e ${quantas(comCinco, 'pronta')} em Pronta; parada uma, a quinta ${quintaComecou ? 'começou' : 'não começou'}: `
           + `${quantas(comAVaga, 'rodando')} rodando e ${quantas(comAVaga, 'falhou')} em Falhou; no fim, todas paradas: ${todasParadas}, bots livres: ${livres}`);
+
+        // Bot revisor na esteira: usa o bot escolhido no template e, no Claude Code, lê só o ambiente sob gancho, sem cartões.
+        const tplBotRevisor = await pedir('/v1/templates', {
+          token,
+          corpo: { nome: 'Com bot revisor', instrucoes: 'Entregue completo.', revisao: 'bot', revisorBotId: frentes[1].botId, revisorTemplateId: 'tplrevisor000001' },
+        });
+        const apagarRevisorEmUso = await pedir('/v1/templates/tplrevisor000001', { token, metodo: 'DELETE' });
+        const pedidosAntesBot = fluxo.eventos.filter((e) => e.tipo === 'aprovacao_pedida').length;
+        const revisadaLeitura = (await criarTarefa(ambienteId, {
+          botId,
+          templateId: tplBotRevisor.corpo?.id,
+          titulo: 'Entrega com leitura',
+          descricao: '!revisor-ler dentro.txt',
+        })).corpo;
+        await moverParaPronta(revisadaLeitura?.id);
+        const leituraConcluiu = await tarefaChegouA(revisadaLeitura?.id, 'concluida');
+        const leituraNoFim = await lerTarefa(revisadaLeitura?.id);
+        const passagensLeitura = await passagensDe(revisadaLeitura?.id);
+        const revisadaGravacao = (await criarTarefa(ambienteId, {
+          botId,
+          templateId: tplBotRevisor.corpo?.id,
+          titulo: 'Entrega com gravação negada',
+          descricao: '!revisor-gravar dentro.txt',
+        })).corpo;
+        await moverParaPronta(revisadaGravacao?.id);
+        const gravacaoConcluiu = await tarefaChegouA(revisadaGravacao?.id, 'concluida');
+        const passagensGravacao = await passagensDe(revisadaGravacao?.id);
+        const revisadaInvalida = (await criarTarefa(ambienteId, {
+          botId,
+          templateId: tplBotRevisor.corpo?.id,
+          titulo: 'Bot revisor fora do esquema',
+          descricao: '!juiz invalida',
+        })).corpo;
+        await moverParaPronta(revisadaInvalida?.id);
+        const botSemDecisao = await parouNaPessoa(revisadaInvalida?.id, 'revisao_sem_decisao');
+        const passagensBotInvalida = await passagensDe(revisadaInvalida?.id);
+        await pedir(`/v1/tarefas/${revisadaInvalida?.id}/arquivar`, { token, metodo: 'POST' });
+        const pedidosDepoisBot = fluxo.eventos.filter((e) => e.tipo === 'aprovacao_pedida').length;
+        registrar('F8', 'revisão por bot: lê o ambiente, nega escrita sem cartão, soma gasto e sobe resposta inválida à pessoa',
+          tplBotRevisor.status === 201 && apagarRevisorEmUso.status === 409 && apagarRevisorEmUso.corpo?.erro === 'template_em_uso'
+            && leituraConcluiu && turnosPagos(leituraNoFim?.gasto) === 2
+            && passagensLeitura.at(-1)?.nota === 'ferramenta permitida: dentro.txt'
+            && gravacaoConcluiu && passagensGravacao.at(-1)?.nota === 'ferramenta negada: o turno do bot revisor só lê arquivos da pasta do ambiente'
+            && botSemDecisao && passagensBotInvalida.at(-1)?.nota === 'O bot revisor respondeu fora do que a pergunta admite.'
+            && pedidosDepoisBot === pedidosAntesBot,
+          `template: status ${tplBotRevisor.status}; apagar template do revisor: status ${apagarRevisorEmUso.status} (${apagarRevisorEmUso.corpo?.erro}); `
+          + `leitura: "${passagensLeitura.at(-1)?.nota}" (${turnosPagos(leituraNoFim?.gasto)} turnos); gravação: "${passagensGravacao.at(-1)?.nota}"; `
+          + `inválida: "${passagensBotInvalida.at(-1)?.nota}"; cartões: ${pedidosDepoisBot - pedidosAntesBot}`);
+
+        // Paginação de tarefas arquivadas: arquiva mais duas tarefas de Backlog (sem mudar a contagem de ativas) e pagina por cursor.
+        const arqA = (await criarTarefa(ambienteId, { botId, titulo: 'Arquivada A' })).corpo;
+        const arqB = (await criarTarefa(ambienteId, { botId, titulo: 'Arquivada B' })).corpo;
+        await pedir(`/v1/tarefas/${arqA?.id}/arquivar`, { token, metodo: 'POST' });
+        await pedir(`/v1/tarefas/${arqB?.id}/arquivar`, { token, metodo: 'POST' });
+        const pag1 = await pedir(`/v1/ambientes/${ambienteId}/tarefas/arquivadas?limite=2`, { token });
+        const ultimaPag1 = pag1.corpo?.tarefas?.at(-1);
+        const pag2 = ultimaPag1
+          ? await pedir(`/v1/ambientes/${ambienteId}/tarefas/arquivadas?limite=2&antes=${ultimaPag1.arquivadaEm}-${ultimaPag1.id}`, { token })
+          : { status: 0, corpo: null };
+        const cursorRuim = await pedir(`/v1/ambientes/${ambienteId}/tarefas/arquivadas?antes=invalido`, { token });
+        const idsPaginados = [...(pag1.corpo?.tarefas ?? []), ...(pag2.corpo?.tarefas ?? [])].map((t) => t.id);
+        registrar('F8', 'paginação de tarefas arquivadas por cursor',
+          pag1.status === 200 && pag1.corpo?.tarefas?.length === 2 && pag1.corpo?.temMais === true
+            && pag2.status === 200 && pag2.corpo?.tarefas?.length === 1 && pag2.corpo?.temMais === false
+            && new Set(idsPaginados).size === 3 && idsPaginados.includes(revisadaInvalida?.id) && idsPaginados.includes(arqA?.id) && idsPaginados.includes(arqB?.id)
+            && [...(pag1.corpo?.tarefas ?? []), ...(pag2.corpo?.tarefas ?? [])].every((t) => t.arquivadaEm !== null)
+            && cursorRuim.status === 400,
+          `página 1: ${pag1.corpo?.tarefas?.length} (temMais=${pag1.corpo?.temMais}); página 2: ${pag2.corpo?.tarefas?.length} (temMais=${pag2.corpo?.temMais}); `
+          + `cursor inválido: status ${cursorRuim.status}`);
 
         // F10: as rotinas. A agenda tem relógio próprio, e o horário mais curto é de hora em hora: o
         // runbook não espera um horário chegar. Confere a rotina pelas rotas, o "rodar agora" até a
@@ -1004,7 +1076,11 @@ try {
         };
         const quadroOriginal = await quadro(token);
         const quadroCopiado = tokenNovo ? await quadro(tokenNovo, baseRestaurada) : { ambientes: 0, tarefas: [] };
-        const quadroIgual = quadroOriginal.ambientes === 5 && quadroOriginal.tarefas.length === 17 && JSON.stringify(quadroCopiado) === JSON.stringify(quadroOriginal);
+        const templatesOriginais = (await pedir('/v1/templates', { token })).corpo?.templates ?? [];
+        const templatesCopiados = tokenNovo ? (await pedir('/v1/templates', { token: tokenNovo, base: baseRestaurada })).corpo?.templates ?? [] : [];
+        const quadroIgual = quadroOriginal.ambientes === 5 && quadroOriginal.tarefas.length === 19
+          && JSON.stringify(quadroCopiado) === JSON.stringify(quadroOriginal)
+          && JSON.stringify(templatesCopiados) === JSON.stringify(templatesOriginais);
         // As rotinas vêm junto, todas desligadas; a do servidor original continua ligada.
         const rotinasOriginais = (await pedir('/v1/rotinas', { token })).corpo?.rotinas ?? [];
         const rotinasCopiadas = tokenNovo ? (await pedir('/v1/rotinas', { token: tokenNovo, base: baseRestaurada })).corpo?.rotinas ?? [] : [];
@@ -1048,6 +1124,6 @@ if (local) {
 const falhas = resultados.filter((resultado) => !resultado.passou);
 console.log(`\n${resultados.length - falhas.length} de ${resultados.length} verificações passaram em ${((Date.now() - inicio) / 1000).toFixed(1)}s, com o motor ${motorReal ? `real (${MOTOR})` : 'simulado'}.`);
 console.log(motorReal
-  ? 'Não verificado por este comando: o app no aparelho; o aviso push; da esteira (F8), a prioridade, o pedido de aprovação e a parada de uma tarefa, a revisão da entrega pelo juiz, o gasto de uma tarefa, o limite de turnos e a partida com tarefa na fila; do que espera a pessoa (F9), tudo menos a rota com e sem token; as rotinas (F10); a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
-  : 'Não verificado por este comando: o app no aparelho; o motor real, e com ele o juiz de verdade na revisão das tarefas e o custo e os tokens que um motor de verdade informa; o aviso push entregue pela Expo a um aparelho; a lista do que espera a pessoa na tela dos apps, coberta pelos testes do desktop e, no celular, só na lógica; um horário de rotina chegando, que tem relógio próprio e é coberto pelos testes do servidor com um relógio de mentira; o reinício do contêiner pelo Docker e a vigia derrubando um servidor travado.');
+  ? 'Não verificado por este comando: o app no aparelho; o aviso push; da esteira (F8), a prioridade, o pedido de aprovação e a parada de uma tarefa, a revisão da entrega pelo juiz e pelo bot revisor, o gasto de uma tarefa, o limite de turnos e a partida com tarefa na fila; do que espera a pessoa (F9), tudo menos a rota com e sem token; as rotinas (F10); a queda (F5), o backup e a vigia da saúde, que têm ensaio próprio no host.'
+  : 'Não verificado por este comando: o app no aparelho; o motor real, e com ele o juiz e o bot revisor de verdade na revisão das tarefas e o custo e os tokens que um motor de verdade informa; o aviso push entregue pela Expo a um aparelho; a lista do que espera a pessoa na tela dos apps, coberta pelos testes do desktop e, no celular, só na lógica; um horário de rotina chegando, que tem relógio próprio e é coberto pelos testes do servidor com um relógio de mentira; o reinício do contêiner pelo Docker e a vigia derrubando um servidor travado.');
 process.exit(falhas.length === 0 ? 0 : 1);

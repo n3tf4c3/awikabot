@@ -10,7 +10,7 @@ import {
 import { emTransacao, type Banco } from './banco';
 import { novoId } from './ids';
 import { usoConferido, type UsoDoMotor } from './motor';
-import { NOTAS_SEM_DECISAO, REPROVACOES_ATE_A_PESSOA, type Veredito } from './revisao';
+import { NOTAS_SEM_DECISAO, NOTAS_SEM_DECISAO_BOT, REPROVACOES_ATE_A_PESSOA, type Veredito } from './revisao';
 
 /**
  * As tarefas da esteira: cada uma é de um ambiente, tem um bot que a executa e, se a pessoa quiser,
@@ -155,6 +155,7 @@ export type RecusaDeTarefa =
   | 'tarefa_em_revisao'
   | 'tarefa_ja_rodou'
   | 'tarefa_arquivada'
+  | 'entrega_desatualizada'
   | 'movimento_invalido';
 
 /** `mudou` é falso quando o pedido já estava atendido: não há o que gravar nem o que avisar. */
@@ -174,6 +175,60 @@ export function listarTarefas(banco: Banco, ambienteId: string, opcoes: { arquiv
     .prepare(`SELECT ${COLUNAS} FROM tarefas WHERE ambiente_id = ? ${filtro} ORDER BY criada_em, id`)
     .all(ambienteId) as unknown as LinhaTarefa[];
   return linhas.map(deLinha);
+}
+
+/** Cursor da paginação de tarefas arquivadas: o `arquivadaEm` e o `id` da última tarefa vista. */
+export interface CursorDeArquivadas {
+  arquivadaEm: number;
+  id: string;
+}
+
+const CURSOR_ARQUIVADAS = /^(0|[1-9]\d*)-([a-z0-9]{16})$/;
+
+/**
+ * Lê o parâmetro `antes` da página de arquivadas (`<arquivadaEm>-<id>`). Ausente vira `null`;
+ * formato ou inteiro fora da faixa vira `'invalido'`.
+ */
+export function lerCursorDeArquivadas(valor: string | undefined): CursorDeArquivadas | null | 'invalido' {
+  if (valor === undefined) return null;
+  const partes = CURSOR_ARQUIVADAS.exec(valor);
+  if (!partes) return 'invalido';
+  const arquivadaEm = Number(partes[1]);
+  if (!Number.isSafeInteger(arquivadaEm)) return 'invalido';
+  return { arquivadaEm, id: partes[2]! };
+}
+
+/**
+ * Página das tarefas arquivadas de um ambiente, da última arquivada para a mais antiga
+ * (`arquivada_em DESC, id DESC`). Usa o índice parcial `tarefas_arquivadas_por_ambiente`.
+ */
+export function listarTarefasArquivadas(
+  banco: Banco,
+  ambienteId: string,
+  antes: CursorDeArquivadas | null,
+  limite: number,
+): { tarefas: TarefaInterna[]; temMais: boolean } {
+  const linhas = (
+    antes === null
+      ? banco
+          .prepare(
+            `SELECT ${COLUNAS} FROM tarefas
+             WHERE ambiente_id = ? AND arquivada_em IS NOT NULL
+             ORDER BY arquivada_em DESC, id DESC LIMIT ?`,
+          )
+          .all(ambienteId, limite + 1)
+      : banco
+          .prepare(
+            `SELECT ${COLUNAS} FROM tarefas
+             WHERE ambiente_id = ? AND arquivada_em IS NOT NULL AND (arquivada_em, id) < (?, ?)
+             ORDER BY arquivada_em DESC, id DESC LIMIT ?`,
+          )
+          .all(ambienteId, antes.arquivadaEm, antes.id, limite + 1)
+  ) as unknown as LinhaTarefa[];
+  return {
+    tarefas: linhas.slice(0, limite).map(deLinha),
+    temMais: linhas.length > limite,
+  };
 }
 
 const existe = (banco: Banco, tabela: 'ambientes' | 'bots' | 'templates', id: string): boolean =>
@@ -331,7 +386,7 @@ const MOVIMENTOS_DA_PESSOA: Record<ColunaDaTarefa, readonly MovimentoDaTarefa['p
  * de reprovações: o que o juiz disse antes não pesa na revisão seguinte. O que a última reprovação
  * apontou fica, para a tentativa seguinte ler, menos na tarefa que a pessoa aprova.
  */
-export function moverTarefa(banco: Banco, id: string, para: MovimentoDaTarefa['para'], agora = Date.now()): ResultadoDeTarefa {
+export function moverTarefa(banco: Banco, id: string, para: MovimentoDaTarefa['para'], agora = Date.now(), tentativa?: number): ResultadoDeTarefa {
   return emTransacao(banco, () => {
     const atual = obterTarefa(banco, id);
     if (!atual) return recusa('nao_encontrado');
@@ -343,6 +398,8 @@ export function moverTarefa(banco: Banco, id: string, para: MovimentoDaTarefa['p
     if (!MOVIMENTOS_DA_PESSOA[atual.coluna].includes(para)) return recusa('movimento_invalido');
 
     const aprovada = para === 'concluida';
+    // A coluna pode ter voltado à revisão humana enquanto a pessoa lia a entrega anterior.
+    if (aprovada && atual.tentativas !== (tentativa ?? 1)) return recusa('entrega_desatualizada');
     banco
       .prepare(
         'UPDATE tarefas SET coluna = ?, pronta_em = ?, desfecho = ?, reprovacoes = 0, nota_da_revisao = ?, atualizada_em = ? WHERE id = ?',
@@ -461,13 +518,13 @@ export function fimDaTentativa(
 }
 
 /**
- * O template da tarefa pede a revisão do juiz. É lido no fim do turno: vale o que o template diz
- * quando a entrega fica pronta. Tarefa sem template não pede revisão.
+ * O template da tarefa pede revisão (pelo juiz ou por um bot revisor). É lido no fim do turno:
+ * vale o que o template diz quando a entrega fica pronta. Tarefa sem template não pede revisão.
  */
 export function tarefaPedeRevisao(banco: Banco, tarefaId: string): boolean {
   return (
     banco
-      .prepare("SELECT 1 FROM tarefas JOIN templates ON templates.id = tarefas.template_id WHERE tarefas.id = ? AND templates.revisao = 'juiz'")
+      .prepare("SELECT 1 FROM tarefas JOIN templates ON templates.id = tarefas.template_id WHERE tarefas.id = ? AND templates.revisao IN ('juiz', 'bot')")
       .get(tarefaId) !== undefined
   );
 }
@@ -623,16 +680,29 @@ export function aplicarRevisao(
 }
 
 /**
- * Na partida do servidor: a tarefa que esperava o juiz numa queda fica sem decisão e passa a esperar
- * a pessoa. O turno do juiz se perdeu com o processo, e nenhuma revisão recomeça sozinha: ela
- * gastaria uso da conta do motor sem ninguém ter pedido.
+ * Na partida do servidor: a tarefa que esperava revisão numa queda fica sem decisão e passa a
+ * esperar a pessoa. O turno da revisão se perdeu com o processo, e nenhuma revisão recomeça
+ * sozinha: ela gastaria uso da conta do motor sem ninguém ter pedido.
  */
 export function marcarRevisoesInterrompidas(banco: Banco, agora = Date.now()): number {
   return emTransacao(banco, () => {
     const esperando = tarefasEsperandoOJuiz(banco);
-    for (const { id } of esperando) {
-      banco.prepare('UPDATE tarefas SET desfecho = ?, atualizada_em = ? WHERE id = ?').run(DESFECHOS.revisaoSemDecisao, agora, id);
-      registrarPassagem(banco, { tarefaId: id, de: 'revisao', para: 'revisao', causa: CAUSAS.partida, nota: NOTAS_SEM_DECISAO.partida }, agora);
+    for (const tarefa of esperando) {
+      const porBot =
+        tarefa.templateId !== null &&
+        banco.prepare("SELECT 1 FROM templates WHERE id = ? AND revisao = 'bot'").get(tarefa.templateId) !== undefined;
+      banco.prepare('UPDATE tarefas SET desfecho = ?, atualizada_em = ? WHERE id = ?').run(DESFECHOS.revisaoSemDecisao, agora, tarefa.id);
+      registrarPassagem(
+        banco,
+        {
+          tarefaId: tarefa.id,
+          de: 'revisao',
+          para: 'revisao',
+          causa: CAUSAS.partida,
+          nota: porBot ? NOTAS_SEM_DECISAO_BOT.partida : NOTAS_SEM_DECISAO.partida,
+        },
+        agora,
+      );
     }
     return esperando.length;
   });
@@ -695,13 +765,15 @@ export function esquecerSessoesDasTarefasDoMotor(banco: Banco, motor: string): n
 /**
  * Há tarefa viva com este template: não arquivada e fora de Concluída. Enquanto houver, o template
  * não se apaga, porque a tentativa seguinte dela rodaria sem o papel que a pessoa escolheu, e a que
- * está em Revisão seria julgada sem ele. Nas
- * concluídas e nas arquivadas, apagar o template só tira a referência. A rotina que o usa também o
- * segura: o disparo seguinte criaria a tarefa sem o papel.
+ * está em Revisão seria julgada sem ele. Nas concluídas e nas arquivadas, apagar o template só tira
+ * a referência. A rotina que o usa e outro template que o escolheu como template do revisor também
+ * o seguram.
  */
 export function templateEmUso(banco: Banco, templateId: string): boolean {
   return (
     banco.prepare("SELECT 1 FROM tarefas WHERE template_id = ? AND arquivada_em IS NULL AND coluna <> 'concluida' LIMIT 1").get(templateId) !==
-      undefined || banco.prepare('SELECT 1 FROM rotinas WHERE template_id = ? LIMIT 1').get(templateId) !== undefined
+      undefined ||
+    banco.prepare('SELECT 1 FROM rotinas WHERE template_id = ? LIMIT 1').get(templateId) !== undefined ||
+    banco.prepare('SELECT 1 FROM templates WHERE revisor_template_id = ? LIMIT 1').get(templateId) !== undefined
   );
 }

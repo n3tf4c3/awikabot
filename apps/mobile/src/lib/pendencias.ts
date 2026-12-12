@@ -193,7 +193,12 @@ export function linhasDePendencias(
   return linhas;
 }
 
-/** A lista pode estar faltando algo: uma das buscas falhou, ou o servidor cortou a lista. */
-export function listaIncompleta(estado: EstadoPendencias, cargaDeAprovacoes: 'carregando' | 'pronta' | 'falhou'): boolean {
-  return estado.carga === 'falhou' || cargaDeAprovacoes === 'falhou' || estado.temMais;
+/** Só falhas têm nova tentativa. Uma resposta truncada, mesmo bem-sucedida, não confirma uma lista vazia. */
+export function situacaoDaLista(estado: EstadoPendencias, cargaDeAprovacoes: 'carregando' | 'pronta' | 'falhou') {
+  return {
+    carregando: estado.carga === 'carregando' || cargaDeAprovacoes === 'carregando',
+    falhou: estado.carga === 'falhou' || cargaDeAprovacoes === 'falhou',
+    truncada: estado.temMais,
+    semRota: estado.carga === 'sem_rota',
+  };
 }

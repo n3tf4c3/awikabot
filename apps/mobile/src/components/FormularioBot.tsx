@@ -92,6 +92,7 @@ export function FormularioBot({ inicial, motorFixo = false, aoSalvar }: Props) {
           aoMudar={mudar('nome')}
           erro={erros.nome}
           limite={LIMITES.nomeBot}
+          apararNaContagem
           editable={!salvando}
         />
         <Campo
