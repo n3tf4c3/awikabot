@@ -16,11 +16,22 @@ O resto do desktop tem doc próprio:
 
 ## Comandos
 
-Do app de desktop, de dentro de `apps/desktop`, depois de `pnpm server:build`:
+Na raiz, use os comandos abaixo. O `scripts/cargo-desktop.mjs` chama o Cargo em `apps/desktop`, onde ficam a versão do Rust e a configuração do Windows. O comando `cargo` com apenas `--manifest-path` a partir da raiz deixa de carregar `.cargo/config.toml` do desktop. Isso gera variantes de dependências sem `+crt-static`.
 
 | Comando | O que faz |
 |---|---|
-| `cargo run -p awikabot-desktop` | abre o app |
+| `pnpm desktop:build` | compila o app em debug |
+| `pnpm desktop:run` | abre o app |
+| `pnpm desktop:check` | confere todos os alvos do workspace |
+| `pnpm desktop:fmt` e `pnpm desktop:clippy` | conferem a formatação e tratam avisos de lint como erros |
+| `pnpm desktop:test` | executa `pnpm server:build` e os testes do workspace com o motor simulado |
+
+Cada checkout usa seu próprio `apps/desktop/target`, mesmo se o ambiente apontar para outra pasta. No Windows, os atalhos retiram do processo filho `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` e `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS` para manter as opções do projeto. O ambiente da sessão permanece intacto.
+
+Os scripts de pacote, QA e release abaixo partem de `apps/desktop`.
+
+| Comando | O que faz |
+|---|---|
 | `powershell -ExecutionPolicy Bypass -File distribuicao/windows/empacotar.ps1` | compila o executável de distribuição do Windows, confere, junta as licenças e monta o instalador; com `-Assinar <impressão digital>`, assina |
 | `bash distribuicao/macos/empacotar.sh [pasta]` | num Mac ou na máquina macOS da CI: compila o app universal, monta o `awikabot.app` e o `.dmg` e confere; assinatura ad hoc, sem notarização |
 | `powershell -ExecutionPolicy Bypass -File distribuicao/windows/qa-sandbox.ps1` | confere o instalador no Windows Sandbox: instala, abre, atualiza, desinstala; com `-Anterior <pasta>`, parte também da versão publicada e atualiza para o pacote |
@@ -31,10 +42,27 @@ Do app de desktop, de dentro de `apps/desktop`, depois de `pnpm server:build`:
 | `powershell -ExecutionPolicy Bypass -File distribuicao/windows/testes/testar-publicacao.ps1` | testa os dois scripts acima com um `gh` de mentira, um defeito por vez |
 | `powershell -ExecutionPolicy Bypass -File distribuicao/windows/ver-atualizacao.ps1 -Anterior <pasta> -Clicar` | depois de publicar: num Windows Sandbox com rede, instala a versão anterior, abre o app, clica em "Baixar" e em "Instalar e reabrir" e diz, pelo que muda no disco e no registro, se ele se atualizou para a última versão pública. Sem `-Clicar`, os cliques são de uma pessoa. Com `-AteAConsulta`, para quando o app registra a consulta |
 | `powershell -ExecutionPolicy Bypass -File distribuicao/windows/testes/testar-ver-atualizacao.ps1` | testa, sem abrir o Sandbox, o julgamento do histórico da atualização, as recusas da pasta de `-Anterior`, a guarda dos dois roteiros de dentro do Sandbox e a leitura da lista de releases em páginas |
-| `cargo test --workspace` | testes do cliente e da janela; sobem o servidor de verdade com o motor simulado |
-| `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` | formatação e lint |
 
 O roteiro de release do desktop, etapa por etapa, está em `docs/release-desktop.md`.
+
+## Cache do Cargo no Windows
+
+O `pnpm desktop:test` mostra um resumo após os testes bem-sucedidos no Windows. A partir de 12 GB de tamanho aparente de `target/debug`, aparece um aviso. A soma inclui nomes diferentes para o mesmo arquivo. O espaço físico pode ser menor.
+
+| Comando na raiz | Efeito |
+|---|---|
+| `pnpm desktop:cache` | lista candidatos, motivo e tamanho. Use após uma mudança de versão |
+| `pnpm desktop:cache -Resumo` | mostra apenas os totais |
+| `pnpm desktop:cache -Limpar -WhatIf` | simula a remoção |
+| `pnpm desktop:cache -Limpar` | com o Cargo parado, reavalia e remove apenas os candidatos |
+
+O prazo padrão é de sete dias desde a última gravação. Por exemplo, `-Dias 14` exige duas semanas. A idade sozinha nunca autoriza a remoção. O script examina apenas arquivos diretamente em `target/debug/deps` e exige uma variante correspondente com `+crt-static`, do mesmo alvo, perfil, compilador e conjunto de recursos.
+
+- Para testes e bibliotecas locais, exige uma versão anterior à do workspace e outra compilação da versão atual. A versão vem do `.d` do cliente, associado ao teste pelas marcas do Cargo em `.fingerprint`.
+- Para dependências externas, considera somente variantes sem opções de compilação e com equivalente na configuração do projeto.
+- Ficam preservados o executável de debug, os símbolos atuais, `incremental`, arquivos com links, dados de distribuição e evidências. Marcas ausentes ou incompatíveis podem deixar sobras. Uma mudança no formato interno do Cargo exige rever a identificação.
+
+O diagnóstico usa `scripts/limpar-cache-desktop.ps1`. A suíte `node --test scripts/desktop.test.mjs` exercita a limpeza em cópias descartáveis no Windows. Para preservar o incremental, evite `cargo clean` como rotina.
 
 ## Base
 

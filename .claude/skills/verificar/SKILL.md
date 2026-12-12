@@ -135,20 +135,20 @@ C="docker compose -f deploy/compose.yaml"
 
 ## App de desktop
 
-De dentro de `apps/desktop`, depois de `pnpm server:build`:
+Na raiz do projeto, o comando já inclui o build do servidor.
 
 ```sh
-cargo test --workspace
+pnpm desktop:test
 ```
 
 Os testes sobem o servidor de verdade com o motor simulado. O de contrato confere o cliente; os de `janela.rs` dirigem a janela pelo teclado, sem tela. Eles não veem o desenho: quebra de linha, encaixe e cor só aparecem com o app aberto. No Windows:
 
 ```sh
-cargo build -p awikabot-desktop
-powershell -ExecutionPolicy Bypass -File ../../scripts/desktop-prova-visual.ps1
+pnpm desktop:build
+powershell -ExecutionPolicy Bypass -File scripts/desktop-prova-visual.ps1
 ```
 
-Para o instalador, quando ele ou o que ele instala mudou:
+Para o instalador, quando ele ou o que ele instala mudou, execute em `apps/desktop`.
 
 ```sh
 powershell -ExecutionPolicy Bypass -File distribuicao/windows/empacotar.ps1

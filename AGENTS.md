@@ -31,7 +31,7 @@ spike/          provas descartáveis; não é código do produto
 - **Banco**: `node:sqlite`, síncrono, num arquivo em `AWIKA_DADOS`. Migrações em `apps/server/src/banco.ts`, numeradas pela posição na lista; nunca editar uma já publicada. Banco de esquema mais novo que o servidor, ou a que falta tabela ou índice, não sobe (`docs/servidor.md`).
 - **Motor simulado** (`AWIKA_MOTOR=simulado`): só para teste e para o `pnpm verificar`. Em produção ele derruba a partida.
 - **Desktop em Rust**: `apps/desktop` tem o próprio `Cargo.toml`, `Cargo.lock` e `rust-toolchain.toml`; o pnpm não enxerga essa pasta. A GPUI vem do repositório do Zed, fixada num commit (`docs/desktop.md`).
-- **Cargo em worktree**: teste de contrato do desktop que falha com "falta o pacote do servidor" se conserta com `cargo clean -p awikabot-cliente -p awikabot-desktop`. O motivo está em `docs/desktop.md`.
+- **Cargo em worktree**. Use os comandos `pnpm desktop:*` da raiz. Para chamar o Cargo diretamente, entre em `apps/desktop` e use o `target` do próprio checkout. Só `--manifest-path` perde a configuração local. Consulte `docs/desktop.md` antes de limpar o cache.
 - **Comandos do servidor**: `node dist/server.mjs servir | parear | dispositivos | revogar <id> | revogar-todos | desligar-rotinas | backup <arquivo> | conferir-banco <arquivo> | saude | julgar [--motor=<id>] [--modelo=<m>] [--esforco=<e>] | configuracao-do-motor | configuracao-do-codex <configuracao|requisitos>`. O que cada um faz está em `docs/servidor.md`. O `julgar` gasta uso da conta do motor.
 
 ## Comandos (da raiz)
@@ -46,13 +46,7 @@ spike/          provas descartáveis; não é código do produto
 | `pnpm verificar` | sobe o build de produção do servidor e percorre os fluxos do mapa |
 | `pnpm --filter @awikabot/core contrato` | gera de novo o contrato em Rust do app de desktop |
 
-Do app de desktop, de dentro de `apps/desktop`, depois de `pnpm server:build`:
-
-| Comando | O que faz |
-|---|---|
-| `cargo run -p awikabot-desktop` | abre o app |
-| `cargo test --workspace` | testes do cliente e da janela; sobem o servidor de verdade com o motor simulado |
-| `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` | formatação e lint |
+Do desktop, também na raiz, use `pnpm desktop:build`, `pnpm desktop:run`, `pnpm desktop:check`, `pnpm desktop:fmt` e `pnpm desktop:clippy`. O `pnpm desktop:test` inclui o build do servidor. No Windows, `pnpm desktop:cache` só mostra candidatos. A remoção exige `-Limpar` e preserva o incremental.
 
 Os scripts de pacote, de QA no Sandbox e de release do desktop estão em `docs/desktop.md`, e o roteiro de release, etapa por etapa, em `docs/release-desktop.md`.
 

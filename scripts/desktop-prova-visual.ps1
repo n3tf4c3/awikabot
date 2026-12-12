@@ -15,7 +15,7 @@
 # pareamento até o "Tentar de novo" depois de o servidor voltar.
 #
 #   pnpm server:build
-#   cargo build -p awikabot-desktop      (em apps/desktop)
+#   pnpm desktop:build
 #   powershell -ExecutionPolicy Bypass -File scripts/desktop-prova-visual.ps1
 #
 # As teclas e os cliques vão por mensagem direto para a janela do app, nunca para a janela que
