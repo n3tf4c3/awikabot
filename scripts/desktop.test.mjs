@@ -52,17 +52,21 @@ test('o comando usa a pasta do desktop e isola o target do checkout', async (t) 
   assert.throws(() => comando('clean'));
 });
 
-function cenario(t) {
-  const { raiz, debug, deps, gravar, copiar } = preparar(t);
+function comandoDeLimpeza(raiz, copiar) {
   const script = copiar('limpar-cache-desktop.ps1');
-  gravar(join(debug, '..', 'CACHEDIR.TAG'), 'Signature: 8a477f597d28d172789f06886806bc55\n');
-  gravar(join(debug, '.cargo-build-lock'), '');
-  const executar = (...args) => {
+  return (...args) => {
     const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...args],
       { cwd: raiz, encoding: 'utf8', timeout: 30000 });
     assert.ifError(r.error);
     return { status: r.status, texto: r.stdout + r.stderr };
   };
+}
+
+function cenario(t) {
+  const { raiz, debug, deps, gravar, copiar } = preparar(t);
+  const executar = comandoDeLimpeza(raiz, copiar);
+  gravar(join(debug, '..', 'CACHEDIR.TAG'), 'Signature: 8a477f597d28d172789f06886806bc55\n');
+  gravar(join(debug, '.cargo-build-lock'), '');
   const crt = ['-C', 'target-feature=+crt-static'];
   function criar(id, pacote, tipo, nome, ext, { flags = crt, perfil = 1, cliente, recente = false } = {}) {
     const hash = id.repeat(16);
@@ -94,6 +98,69 @@ function cenario(t) {
 }
 
 const windows = { skip: process.platform !== 'win32' };
+const objeto = (base, id = 'a') => base + '.' + id.repeat(25) + '.1in4l24.rcgu.o';
+
+test('objetos do app exigem um executável e símbolos mais novos e ficam restritos a deps', windows, (t) => {
+  const { executar, antigos, protegidos, debug, deps, gravar } = cenario(t);
+  const nome = objeto('awikabot');
+  const alvo = gravar(join(deps, nome), 'objeto', true);
+  const dezDiasAtras = new Date(Date.now() - 10 * 86400000);
+  utimesSync(alvo, dezDiasAtras, dezDiasAtras);
+  for (const ext of ['exe', 'pdb']) linkSync(join(debug, 'awikabot.' + ext), join(deps, 'awikabot.' + ext));
+  protegidos.push(
+    gravar(join(deps, 'awikabot.d'), join(deps, 'awikabot.exe') + ': src/main.rs\n'),
+    gravar(join(deps, 'awikabot.outro.rcgu.o'), 'outro', true),
+    gravar(join(deps, nome + '.bak'), 'copia', true),
+    gravar(join(deps, 'awikabot.o'), 'outro', true),
+    ...['build', 'incremental', 'deps/subpasta'].map((p) => gravar(join(debug, p, nome), 'protegido', true)),
+  );
+  const prazoMaior = executar('-Dias', '14');
+  assert.equal(prazoMaior.status, 0, prazoMaior.texto);
+  assert.ok(!prazoMaior.texto.includes(nome));
+  for (const args of [[], ['-Resumo'], ['-Limpar', '-WhatIf'], ['-Limpar']]) {
+    const r = executar(...args);
+    assert.equal(r.status, 0, r.texto);
+    assert.ok(r.texto.includes((antigos.length + 1) + ' arquivos candidatos'), r.texto);
+    assert.equal(r.texto.includes(nome), !args.includes('-Resumo'));
+    if (!args.includes('-Resumo')) assert.match(r.texto, /rcgu\.o anterior ao executavel/);
+    assert.equal(existsSync(alvo), !args.includes('-Limpar') || args.includes('-WhatIf'));
+    assert.ok(protegidos.every(existsSync));
+  }
+  assert.match(executar('-Limpar').texto, /0 arquivos candidatos/);
+});
+
+test('preserva objetos de grupos recentes, com links, alvos desconhecidos ou sem prova de sobra', windows, (t) => {
+  const { executar, protegidos, raiz, deps, gravar } = cenario(t);
+  function grupo(id, nome = 'fluxo') {
+    const base = nome + '-' + id.repeat(16);
+    const arquivo = gravar(join(deps, objeto(base)), 'objeto', true);
+    protegidos.push(arquivo);
+    const d = gravar(join(deps, base + '.d'), base + '.exe: fonte.rs\n');
+    const exe = gravar(join(deps, base + '.exe'));
+    const pdb = gravar(join(deps, base + '.pdb'));
+    return { base, arquivo, d, exe, pdb };
+  }
+  const recente = grupo('1');
+  protegidos.push(gravar(join(deps, objeto(recente.base, 'b'))));
+  const link = grupo('2');
+  linkSync(link.arquivo, join(raiz, 'vizinho'));
+  protegidos.push(gravar(join(deps, objeto(link.base, 'b')), 'outro', true));
+  grupo('3', 'terceiro');
+  rmSync(grupo('4').d);
+  rmSync(grupo('5').pdb);
+  utimesSync(grupo('6').exe, 1, 1);
+  gravar(grupo('7').d, 'outro.exe: fonte.rs\n');
+  const usado = grupo('8');
+  gravar(usado.d, usado.base + '.exe: ' + objeto(usado.base) + '\n');
+  const semSaida = grupo('9');
+  rmSync(semSaida.exe);
+  rmSync(semSaida.pdb);
+  const r = executar('-Limpar');
+  assert.equal(r.status, 0, r.texto);
+  assert.doesNotMatch(r.texto, /rcgu\.o/);
+  assert.ok(protegidos.every(existsSync));
+});
+
 test('diagnóstico, simulação e limpeza preservam a versão atual, perfis diferentes, recentes e desconhecidos', windows, (t) => {
   const { executar, antigos, protegidos } = cenario(t);
   for (const opcoes of [[], ['-Limpar', '-WhatIf'], ['-Limpar']]) {
@@ -141,6 +208,51 @@ test('sem a marca de cache, sem o par atual ou com resumo, a limpeza é recusada
   assert.match(recusa.texto, /assinatura de cache/);
 });
 
+test('falha real do linker deixa objetos que só entram depois do prazo e com o diagnóstico do Cargo', windows, async (t) => {
+  const { raiz, desktop, deps, debug, gravar, copiar } = preparar(t);
+  const executar = comandoDeLimpeza(raiz, copiar);
+  const { comando } = await import(pathToFileURL(copiar('cargo-desktop.mjs')));
+  const { env } = comando('test');
+  copyFileSync(new URL('../apps/desktop/rust-toolchain.toml', import.meta.url), join(desktop, 'rust-toolchain.toml'));
+  gravar(join(desktop, 'Cargo.toml'), '[workspace]\n[workspace.package]\nversion = "0.1.14"\n' +
+    '[package]\nname = "awikabot-desktop"\nversion.workspace = true\nedition = "2024"\n' +
+    '[[bin]]\nname = "awikabot"\npath = "src/main.rs"\n');
+  gravar(join(desktop, 'src/main.rs'), 'fn main() {}');
+  const falha = spawnSync('cargo', ['test', '--offline', '--no-run'], {
+    cwd: desktop, encoding: 'utf8', timeout: 60000,
+    env: { ...env, CARGO_INCREMENTAL: '1', CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: 'linker-inexistente.exe' },
+  });
+  assert.ifError(falha.error);
+  assert.notEqual(falha.status, 0);
+  assert.match(falha.stderr, /linker-inexistente\.exe.*not found/);
+  const objetos = readdirSync(deps).filter((n) => n.endsWith('.rcgu.o')).map((n) => join(deps, n));
+  assert.ok(objetos.length);
+  const limpar = () => {
+    const r = executar('-Limpar');
+    assert.equal(r.status, 0, r.texto);
+    return r.texto;
+  };
+  assert.match(limpar(), /0 arquivos candidatos/);
+  // O rustc pode ligar os objetos ao incremental. Simula sobras que já perderam esse vínculo.
+  for (const arquivo of objetos) {
+    const conteudo = readFileSync(arquivo);
+    rmSync(arquivo);
+    gravar(arquivo, conteudo, true);
+  }
+  const marcas = join(debug, '.fingerprint');
+  const registro = readdirSync(marcas, { recursive: true }).find((n) => n.endsWith('output-test-bin-awikabot'));
+  assert.ok(registro);
+  const diagnostico = join(marcas, registro);
+  const original = readFileSync(diagnostico);
+  gravar(diagnostico, JSON.stringify({ level: 'error', message: 'outro erro' }));
+  assert.match(limpar(), /0 arquivos candidatos/);
+  assert.ok(objetos.every(existsSync));
+  gravar(diagnostico, original);
+  assert.match(limpar(), /rcgu\.o de falha de link/);
+  assert.ok(objetos.every((arquivo) => !existsSync(arquivo)));
+  assert.ok(existsSync(diagnostico));
+});
+
 test('o comando compila duas versões em uma cópia descartável e a limpeza mantém a atual', windows, (t) => {
   const { raiz, desktop, deps, debug, gravar, copiar } = preparar(t);
   const cargo = copiar('cargo-desktop.mjs');
@@ -168,10 +280,17 @@ test('o comando compila duas versões em uma cópia descartável e a limpeza man
   gravar(manifesto, readFileSync(manifesto, 'utf8').replace('0.1.13', '0.1.14'));
   const atual = compilar().find((n) => n !== anterior);
   assert.ok(atual);
+  const sobra = gravar(join(deps, objeto(atual.slice(0, -4))), 'objeto', true);
   const cache = join(debug, 'incremental');
   const antes = readdirSync(cache, { recursive: true }).sort();
   const log = rodar('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', limpeza, '-Limpar']);
   assert.ok(!existsSync(join(deps, anterior)), log);
+  assert.ok(!existsSync(sobra), log);
   assert.ok(existsSync(join(deps, atual)));
+  const saida = rodar(process.execPath, [cargo, 'test', '--no-run', '--message-format=json']);
+  const artefatos = saida.split(/\r?\n/).filter((linha) => linha.startsWith('{')).map((linha) => JSON.parse(linha))
+    .filter((evento) => evento.reason === 'compiler-artifact');
+  assert.ok(artefatos.some((a) => a.target.name === 'contrato'));
+  assert.ok(artefatos.every((a) => a.fresh), saida);
   assert.deepEqual(readdirSync(cache, { recursive: true }).sort(), antes);
 });
