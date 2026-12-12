@@ -63,9 +63,11 @@ jobs:
             apps/desktop/target
           key: desktop-${{ runner.os }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/rust-toolchain.toml') }}
       # A versão do Rust é a do rust-toolchain.toml; o rustup a instala na primeira chamada.
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: node ../../scripts/cargo-desktop.mjs fmt
+      - run: node ../../scripts/cargo-desktop.mjs clippy
+      - run: node ../../scripts/cargo-desktop.mjs test
+      - run: node --test ../../scripts/desktop.test.mjs
+        if: runner.os == 'Windows'
       - run: cargo build --release --locked -p awikabot-desktop
         if: runner.os != 'Windows'
       # No Windows, o build de release é o de distribuição: compila sem rastro da máquina, confere

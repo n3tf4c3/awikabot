@@ -10,6 +10,13 @@
   "scripts": {
     "server": "pnpm --filter ./apps/server dev",
     "server:build": "pnpm --filter ./apps/server build",
+    "desktop:run": "node scripts/cargo-desktop.mjs run",
+    "desktop:build": "node scripts/cargo-desktop.mjs build",
+    "desktop:check": "node scripts/cargo-desktop.mjs check",
+    "desktop:fmt": "node scripts/cargo-desktop.mjs fmt",
+    "desktop:clippy": "node scripts/cargo-desktop.mjs clippy",
+    "desktop:test": "pnpm server:build && node scripts/cargo-desktop.mjs test",
+    "desktop:cache": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/limpar-cache-desktop.ps1",
     "mobile": "pnpm --filter ./apps/mobile start",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",

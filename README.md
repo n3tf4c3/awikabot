@@ -129,13 +129,14 @@ Requisitos: Node 24 (`.nvmrc`), pnpm na versão de `packageManager` (`corepack e
 | `pnpm server:build` | empacota o servidor em `apps/server/dist/server.mjs` |
 | `pnpm verificar` | sobe o build do servidor com um motor simulado e percorre os fluxos do mapa |
 
-Do desktop, de dentro de `apps/desktop`, depois de `pnpm server:build`:
+Para o desktop, também na raiz, os atalhos chamam o Cargo dentro de `apps/desktop` para carregar a configuração do projeto.
 
 | Comando | O que faz |
 |---|---|
-| `cargo run -p awikabot-desktop` | abre o app |
-| `cargo test --workspace` | testes do cliente e da janela, contra o servidor de verdade com o motor simulado |
-| `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` | formatação e lint |
+| `pnpm desktop:build` e `pnpm desktop:run` | compila em debug ou abre o app |
+| `pnpm desktop:test` | empacota o servidor e testa o cliente e a janela com o motor simulado |
+| `pnpm desktop:check`, `pnpm desktop:fmt` e `pnpm desktop:clippy` | confere compilação, formatação e lint |
+| `pnpm desktop:cache` | no Windows, lista os [candidatos à limpeza](docs/desktop.md#cache-do-cargo-no-windows) sem excluir arquivos |
 
 Antes de contribuir, leia o [`AGENTS.md`](AGENTS.md): ele lista as convenções e as invariantes de segurança que o código mantém, o que conferir a cada mudança e, no índice, o doc com as regras da área em que você vai mexer. A `main` só recebe PR com a CI aprovada. Ative o gancho de pre-push, que procura segredos com o [Gitleaks](https://github.com/gitleaks/gitleaks/releases) antes de publicar:
 
