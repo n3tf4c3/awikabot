@@ -345,7 +345,7 @@ impl Janela {
                 .child(texto_pequeno("Quanto o modelo pensa antes de responder. Padrão deixa o motor decidir.", tema::texto_apagado()))
                 .children(formulario.erros.esforco.clone().map(|erro| texto_pequeno(erro, tema::estado_de_erro())))
         });
-        // "Automática" e um fantasminha de cada cor. Os nomes de teste são `cor-automatica` e
+        // "Automática" e um mascote de cada cor. Os nomes de teste são `cor-automatica` e
         // `cor-{nome no contrato}`.
         let automatica = botao("cor-automatica", "Automática", formulario.cor.is_none())
             .debug_selector(|| "cor-automatica".into())
@@ -366,7 +366,7 @@ impl Janela {
                 .border_color(if marcada { tema::destaque() } else { tema::borda_de_controle() })
                 .bg(if marcada { tema::selecionado() } else { tema::elevado() })
                 .hover(|estilo| estilo.bg(tema::sob_o_mouse()))
-                .child(desenho::fantasminha(tema::cor_de_bot(posicao(cor)), 18., Olhar::Parado))
+                .child(desenho::avatar(tema::cor_de_bot(posicao(cor)), 18., Olhar::Parado))
                 .tooltip(dica(nome_da_cor(cor)))
                 .debug_selector(move || seletor)
                 .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_cor(Some(cor), cx)))

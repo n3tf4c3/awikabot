@@ -115,7 +115,7 @@ pub(super) fn cor_de(bot: &Bot) -> gpui::Rgba {
     tema::cor_de_bot(cor_do_bot(bot))
 }
 
-/// Para onde o fantasminha olha na lista: para a pessoa, quando espera por ela; para a frente,
+/// Para onde o bot olha na lista: para a pessoa, quando espera por ela; para a frente,
 /// quando responde.
 fn olhar_na_lista(situacao: Option<Situacao>) -> Olhar {
     match situacao {
@@ -130,12 +130,12 @@ fn indicador(estado: Situacao, cor: gpui::Rgba) -> gpui::Div {
         Situacao::AguardandoAprovacao => tema::estado_de_aviso(),
         Situacao::Respondendo => cor,
     };
-    div().flex_none().size(px(7.)).rounded_full().bg(tinta)
+    div().flex_none().size(px(8.)).rounded_full().bg(tinta)
 }
 
-/// O fantasminha de um bot, que flutua enquanto ele responde.
-fn fantasminha_do_bot(id: impl Into<ElementId>, bot: &Bot, situacao: Option<Situacao>, largura: f32) -> AnyElement {
-    let figura = desenho::fantasminha(cor_de(bot), largura, olhar_na_lista(situacao));
+/// O avatar flutua enquanto o bot responde.
+fn avatar_do_bot(id: impl Into<ElementId>, bot: &Bot, situacao: Option<Situacao>, largura: f32) -> AnyElement {
+    let figura = desenho::avatar(cor_de(bot), largura, olhar_na_lista(situacao));
     let figura =
         if situacao == Some(Situacao::Respondendo) { desenho::flutuando(id, figura).into_any_element() } else { figura.into_any_element() };
     com_emblema(bot, figura, 12.)
@@ -178,8 +178,8 @@ fn cor_do_desfecho(estado: AprovacaoEstado) -> gpui::Rgba {
 }
 
 impl Janela {
-    /// A barra dos bots. Aberta, cada linha tem o fantasminha, o nome e o que o bot está fazendo;
-    /// recolhida, só os fantasminhas, com o nome na dica. Os botões e as linhas têm os mesmos nomes
+    /// A barra dos bots. Aberta, cada linha tem o bot, o nome e o que o bot está fazendo;
+    /// recolhida, só os bots, com o nome na dica. Os botões e as linhas têm os mesmos nomes
     /// de teste nas duas, e o clique numa linha faz o mesmo.
     pub(super) fn desenhar_lateral(&self, sessao: &SessaoAberta, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let recolhida = self.barra_recolhida;
@@ -251,15 +251,15 @@ impl Janela {
                 .mx_2()
                 .my(px(if compacta { 1. } else { 2. }))
                 .h(px(if compacta { 44. } else { 48. }))
-                .px_2()
+                .px_1p5()
                 .rounded_lg()
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap_2p5()
                 .cursor_pointer()
                 .when(escolhido, |linha| linha.bg(fundo).border_1().border_color(cor.opacity(0.36)))
                 .when(!escolhido, |linha| linha.hover(|estilo| estilo.bg(tema::sob_o_mouse())))
-                .child(fantasminha_do_bot(("flutua", indice), bot, situacao, 30.))
+                .child(avatar_do_bot(("flutua", indice), bot, situacao, if compacta { 36. } else { 41. }))
                 .child(
                     div()
                         .flex_1()
@@ -269,6 +269,7 @@ impl Janela {
                         .child(
                             div()
                                 .truncate()
+                                .text_size(px(14.))
                                 .text_color(tema::texto_forte())
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(bot.nome.clone()),
@@ -290,18 +291,20 @@ impl Janela {
             .flex_col()
             .child(
                 div()
-                    .px_3()
-                    .py(px(if compacta { 8. } else { 12. }))
+                    .px_2p5()
+                    .py(px(if compacta { 4. } else { 6. }))
                     .flex()
                     .items_center()
                     .justify_between()
                     .border_b_1()
                     .border_color(tema::divisoria())
-                    .child(div().flex().items_center().gap_2().child(desenho::orquestrador(25.)).child(
-                        div().text_size(px(16.)).text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child("Bots"),
+                    .child(div().flex().items_center().gap_1p5().child(desenho::orquestrador(if compacta { 38. } else { 46. })).child(
+                        div().text_size(px(17.)).text_color(tema::texto_forte()).font_weight(gpui::FontWeight::BOLD).child("awikabot"),
                     ))
                     .child(
-                        botao("novo-bot", "+  Novo bot", false)
+                        botao("novo-bot", "Novo bot", true)
+                            .px_2()
+                            .rounded_lg()
                             .debug_selector(|| "novo-bot".into())
                             .on_click(cx.listener(|janela, _, _, cx| janela.abrir_formulario(None, cx))),
                     ),
@@ -366,6 +369,8 @@ impl Janela {
                             .when(!compacta, |acoes| acoes.flex_col())
                             .child(
                                 botao("motores", "Motores", false)
+                                    .gap_2()
+                                    .child(desenho::icone(Icone::Motores, tema::texto_secundario(), 15.))
                                     .when(compacta, |botao| botao.flex_1())
                                     .debug_selector(|| "motores".into())
                                     .when(sessao.motores.is_some(), |botao| botao.bg(tema::selecionado()).text_color(tema::texto_forte()))
@@ -385,7 +390,7 @@ impl Janela {
             )
     }
 
-    /// A barra recolhida: o orquestrador, o "Novo bot" e um fantasminha por bot, com uma marca no
+    /// A barra recolhida: o orquestrador, o "Novo bot" e um bot por bot, com uma marca no
     /// que espera pela pessoa. O aviso de versão nova não cabe aqui: aparece quando a barra abre.
     fn desenhar_trilho(&self, sessao: &SessaoAberta, cx: &mut Context<Self>) -> gpui::Div {
         let (estado, cor) = Self::estado_da_conexao(sessao);
@@ -424,7 +429,7 @@ impl Janela {
                 .cursor_pointer()
                 .when(escolhido, |linha| linha.bg(tema::superficie_do_bot(cor_de(bot))).border_1().border_color(cor_de(bot).opacity(0.36)))
                 .when(!escolhido, |linha| linha.hover(|estilo| estilo.bg(tema::sob_o_mouse())))
-                .child(fantasminha_do_bot(("flutua", indice), bot, situacao, 28.))
+                .child(avatar_do_bot(("flutua", indice), bot, situacao, 35.))
                 .children(marca)
                 .tooltip(dica(nome))
                 .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_na_lista(&credencial, id.clone(), cx)))
@@ -444,7 +449,7 @@ impl Janela {
                     .gap_2()
                     .border_b_1()
                     .border_color(tema::divisoria())
-                    .child(desenho::orquestrador(22.))
+                    .child(desenho::orquestrador(39.))
                     .child(
                         botao_de_icone("novo-bot", Icone::Mais, "Novo bot")
                             .bg(tema::elevado())
@@ -512,7 +517,7 @@ impl Janela {
         let quem = if da_pessoa {
             texto_pequeno(de_quem_pede, tema::legenda(tema::fundo_da_pergunta())).font_weight(gpui::FontWeight::SEMIBOLD)
         } else {
-            div().flex().items_center().gap_1p5().child(desenho::fantasminha(cor_do_bot, 20., Olhar::Parado)).child(
+            div().flex().items_center().gap_1p5().child(desenho::avatar(cor_do_bot, 28., Olhar::Parado)).child(
                 div()
                     .min_w_0()
                     .truncate()
@@ -521,7 +526,7 @@ impl Janela {
                     .child(nome_do_bot.to_owned()),
             )
         };
-        // Enquanto a resposta chega, o orquestrador vai comendo o caminho com o bot atrás dele.
+        // Enquanto a resposta chega, o guia e o bot percorrem a trilha de luz.
         let estado = rotulo_do_estado(mensagem).map(|(texto, cor)| {
             if mensagem.estado == MensagemEstado::EmAndamento
                 && pedidos.iter().any(|pedido| pedido.estado == AprovacaoEstado::Pendente && pedido.mensagem_id == mensagem.id)
@@ -532,7 +537,7 @@ impl Janela {
             let linha = div().flex().items_center().gap_2();
             let linha = if mensagem.estado == MensagemEstado::EmAndamento {
                 let id = SharedString::from(format!("carregando-{}", mensagem.id));
-                linha.child(desenho::trem(id, cor_do_bot, tema::ALTURA_DA_LINHA))
+                linha.child(desenho::trem(id, cor_do_bot, 38.))
             } else {
                 linha
             };
@@ -706,7 +711,7 @@ impl Janela {
                         .items_center()
                         .justify_center()
                         .text_color(tema::texto_secundario())
-                        .child(desenho::orquestrador(64.))
+                        .child(desenho::orquestrador(139.))
                         .child(
                             div()
                                 .text_size(px(18.))
@@ -714,13 +719,13 @@ impl Janela {
                                 .text_color(tema::texto_forte())
                                 .child("Seu primeiro bot"),
                         )
-                        .child("Clique em “Novo bot” para começar."),
+                        .child("Use “Novo bot” para escolher uma especialidade."),
                 )
                 .children(aviso);
         };
 
         let cor_do_bot = cor_de(bot);
-        // No alto da conversa, o fantasminha conta o que houve por último: espera, responde, falhou
+        // No alto da conversa, o avatar conta o que houve por último: espera, responde, falhou
         // ou foi parado.
         let situacao = situacao_do_bot(bot, &sessao.aprovacoes);
         let olhar = match (situacao, sessao.conversa.mensagens.last().map(|ultima| ultima.estado)) {
@@ -730,7 +735,8 @@ impl Janela {
             (None, Some(MensagemEstado::EmAndamento)) => Olhar::Frente,
             _ => Olhar::Parado,
         };
-        let figura = desenho::retrato(cor_do_bot, 80., olhar);
+        let compacta = window.viewport_size().height < px(540.);
+        let figura = desenho::retrato(cor_do_bot, if compacta { 63. } else { 82. }, olhar);
         let figura = if olhar == Olhar::Frente {
             desenho::flutuando("flutua-no-alto", figura).into_any_element()
         } else {
@@ -899,11 +905,21 @@ impl Janela {
                             m.papel == MensagemPapel::Bot && m.estado == MensagemEstado::Completa && m.texto.trim() == "[expo:status]"
                         });
                         botao("abrir-cofre", if pediu { "Consultar Expo" } else { "Cofre" }, pediu)
+                            .gap_2()
+                            .flex_none()
+                            .when(!pediu && window.viewport_size().width >= px(800.), |b| {
+                                b.child(desenho::icone(Icone::Cofre, tema::texto_secundario(), 15.))
+                            })
                             .debug_selector(|| "abrir-cofre".into())
                             .on_click(cx.listener(|janela, _, _, cx| janela.abrir_expo(cx)))
                     })
                     .child(
                         botao("editar-bot", "Editar", false)
+                            .gap_2()
+                            .flex_none()
+                            .when(window.viewport_size().width >= px(800.), |b| {
+                                b.child(desenho::icone(Icone::Editar, tema::texto_secundario(), 15.))
+                            })
                             .debug_selector(|| "editar-bot".into())
                             .on_click(cx.listener(|janela, _, _, cx| janela.editar_selecionado(cx))),
                     ),
@@ -937,19 +953,19 @@ impl Janela {
                                         .justify_center()
                                         .gap_3()
                                         .debug_selector(|| "inicio-da-conversa".into())
-                                        .child(desenho::retrato(cor_do_bot, 144., Olhar::Parado))
+                                        .child(desenho::retrato(cor_do_bot, if compacta { 115. } else { 188. }, Olhar::Parado))
                                         .child(
                                             div()
                                                 .text_size(px(18.))
                                                 .line_height(px(24.))
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_color(tema::texto_forte())
-                                                .child("Comece a conversa"),
+                                                .child("O que vamos fazer hoje?"),
                                         )
                                         .child(
                                             div()
                                                 .text_color(tema::texto_secundario())
-                                                .child("Enter envia  ·  Shift + Enter pula uma linha"),
+                                                .child("Enter para enviar   ·   Shift + Enter para nova linha"),
                                         ),
                                 )
                             })

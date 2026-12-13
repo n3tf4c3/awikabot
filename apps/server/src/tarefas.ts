@@ -9,7 +9,7 @@ import {
 } from '@awikabot/core';
 import { emTransacao, type Banco } from './banco';
 import { novoId } from './ids';
-import { usoConferido, type UsoDoMotor } from './motor';
+import { usoConferido, type ResultadoMotor, type UsoDoMotor } from './motor';
 import { NOTAS_SEM_DECISAO, NOTAS_SEM_DECISAO_BOT, REPROVACOES_ATE_A_PESSOA, type Veredito } from './revisao';
 
 /**
@@ -29,6 +29,9 @@ import { NOTAS_SEM_DECISAO, NOTAS_SEM_DECISAO_BOT, REPROVACOES_ATE_A_PESSOA, typ
 export const DESFECHOS = {
   completa: 'completa',
   falhou: 'falhou',
+  loginClaude: 'login_claude',
+  chaveClaude: 'chave_claude',
+  formatoSkill: 'formato_skill',
   parada: 'parada',
   aprovacaoExpirada: 'aprovacao_expirada',
   interrompida: 'interrompida',
@@ -537,12 +540,12 @@ export interface FimDaTentativa {
  */
 export function fimDaTentativa(
   estado: 'completa' | 'parada' | 'falhou',
-  contexto: { servidorSaindo: boolean; aprovacaoVencida: boolean; pedeRevisao: boolean },
+  contexto: { servidorSaindo: boolean; aprovacaoVencida: boolean; pedeRevisao: boolean; falha?: ResultadoMotor['falha'] },
 ): FimDaTentativa {
   if (contexto.servidorSaindo) {
     return { coluna: 'falhou', desfecho: DESFECHOS.interrompida, causa: CAUSAS.servidorEncerrando, guardaSessao: estado !== 'falhou' };
   }
-  if (estado === 'falhou') return { coluna: 'falhou', desfecho: DESFECHOS.falhou, causa: CAUSAS.turnoFalhou, guardaSessao: false };
+  if (estado === 'falhou') return { coluna: 'falhou', desfecho: contexto.falha ?? DESFECHOS.falhou, causa: CAUSAS.turnoFalhou, guardaSessao: false };
   if (estado === 'parada') return { coluna: 'falhou', desfecho: DESFECHOS.parada, causa: CAUSAS.turnoParado, guardaSessao: true };
   if (contexto.aprovacaoVencida) {
     return { coluna: 'falhou', desfecho: DESFECHOS.aprovacaoExpirada, causa: CAUSAS.aprovacaoExpirada, guardaSessao: true };

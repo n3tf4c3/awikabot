@@ -32,16 +32,16 @@ struct Paleta {
     estado_ok: u32,
     estado_de_aviso: u32,
     estado_de_erro: u32,
-    /// O corpo do fantasminha de cada bot, na ordem de `awikabot_cliente::cor_do_bot`: menta,
+    /// A cor do capacete de cada bot, na ordem de `awikabot_cliente::cor_do_bot`: menta,
     /// coral, âmbar, lavanda, céu e rosa.
     bots: [u32; CORES_DE_BOT],
 }
 
 const CORES_DE_BOT: usize = awikabot_cliente::cor_do_bot::CORES;
 
-/// Os olhos do fantasminha e do orquestrador: iguais nos dois temas, como num desenho.
+/// Olhos e visor dos mascotes mantêm as cores nos dois temas.
 const OLHO: u32 = 0xFFFFFF;
-const PUPILA: u32 = 0x15171C;
+const PUPILA: u32 = 0x0C1931;
 
 const ESCURA: Paleta = Paleta {
     fundo: 0x1E1E1E,
@@ -65,18 +65,18 @@ const ESCURA: Paleta = Paleta {
 };
 
 const CLARA: Paleta = Paleta {
-    fundo: 0xFAFAFA,
-    painel: 0xF3F3F3,
+    fundo: 0xFBFCFF,
+    painel: 0xF1F4F9,
     elevado: 0xFFFFFF,
-    sob_o_mouse: 0xEBEBEB,
-    selecionado: 0xDFDFDF,
-    divisoria: 0xE2E2E2,
-    borda_de_controle: 0xC8C8C8,
-    texto: 0x2B2B2B,
-    texto_forte: 0x111111,
-    texto_secundario: 0x5F5F5F,
-    texto_apagado: 0x767676,
-    destaque: 0x1F6FD0,
+    sob_o_mouse: 0xE8EDF5,
+    selecionado: 0xDEE6F3,
+    divisoria: 0xDDE4EF,
+    borda_de_controle: 0xC7D1E0,
+    texto: 0x27334B,
+    texto_forte: 0x142139,
+    texto_secundario: 0x52637A,
+    texto_apagado: 0x65728A,
+    destaque: 0x295FD3,
     texto_no_destaque: 0xFFFFFF,
     selecao_de_texto: 0xC7DBF3,
     estado_ok: 0x2F7D32,
@@ -202,7 +202,18 @@ pub fn estado_de_erro() -> Rgba {
     rgb(paleta().estado_de_erro)
 }
 
-/// O corpo do fantasminha do bot. `indice` vem de `awikabot_cliente::cor_do_bot`.
+/// O azul do guia e a faísca na ponta da antena são os mesmos nos dois temas.
+pub fn casco_do_guia() -> Rgba {
+    rgb(0x3665EF)
+}
+pub fn luz_do_guia() -> Rgba {
+    rgb(0x56E4FF)
+}
+pub fn faisca() -> Rgba {
+    rgb(0xFFB936)
+}
+
+/// O corpo do bot. `indice` vem de `awikabot_cliente::cor_do_bot`.
 pub fn cor_de_bot(indice: usize) -> Rgba {
     rgb(paleta().bots[indice % CORES_DE_BOT])
 }
@@ -224,6 +235,14 @@ impl Paleta {
 /// A mesma tinta identifica o bot na lateral e no início do cabeçalho.
 pub fn superficie_do_bot(cor: Rgba) -> Rgba {
     paleta().superficie_do_bot(cor)
+}
+
+pub fn cartao_do_bot(cor: Rgba) -> Rgba {
+    tinta_do_cartao(atual(), cor)
+}
+
+fn tinta_do_cartao(tema: Tema, cor: Rgba) -> Rgba {
+    rgb(paleta_de(tema).elevado).blend(cor.opacity(if tema == Tema::Escuro { 0.18 } else { 0.1 }))
 }
 
 pub fn fundo_da_pergunta() -> Rgba {
@@ -303,15 +322,17 @@ mod testes {
     }
 
     #[test]
-    fn os_textos_contrastam_com_a_tinta_da_conversa_e_da_lateral() {
-        for paleta in [&ESCURA, &CLARA] {
+    fn os_textos_contrastam_com_a_tinta_da_conversa_da_lateral_e_do_kanban() {
+        for tema in [Tema::Escuro, Tema::Claro] {
+            let paleta = paleta_de(tema);
             let forte = rgb(paleta.texto_forte);
             let pergunta = paleta.fundo_da_pergunta();
             for cor in paleta.bots {
                 let faixa = paleta.superficie_do_bot(rgb(cor));
                 let rgb24 = |cor: Rgba| u32::from(cor) >> 8;
                 assert!(contraste(cor, rgb24(faixa)) >= 3.);
-                for fundo in [pergunta, faixa] {
+                let cartao = tinta_do_cartao(tema, rgb(cor));
+                for fundo in [pergunta, faixa, cartao, cartao.blend(rgb(cor).opacity(0.09))] {
                     for texto in [forte, paleta.legenda(fundo)] {
                         assert!(contraste(rgb24(texto), rgb24(fundo)) >= 4.5);
                     }
@@ -321,7 +342,7 @@ mod testes {
     }
 
     #[test]
-    fn os_fantasminhas_se_destacam_de_onde_aparecem_e_os_olhos_do_corpo() {
+    fn os_bots_se_destacam_de_onde_aparecem_e_os_olhos_do_corpo() {
         for (nome, paleta) in [("escuro", &ESCURA), ("claro", &CLARA)] {
             let fundos = [
                 ("fundo", paleta.fundo),
@@ -335,7 +356,7 @@ mod testes {
                     let medido = contraste(corpo, fundo);
                     assert!(medido >= 3.0, "tema {nome}: cor de bot {indice} sobre {do_fundo} tem contraste {medido:.2}");
                 }
-                // A pupila se vê sobre o branco do olho; o olho se vê sobre o corpo.
+                // A pupila se vê em contraste com o olho; o branco também distingue os reflexos sobre a carcaça.
                 assert!(contraste(OLHO, corpo) >= 1.4, "tema {nome}: olho sobre a cor de bot {indice}");
             }
             assert!(contraste(PUPILA, OLHO) >= 4.5, "tema {nome}: pupila sobre o olho");

@@ -195,7 +195,7 @@ impl Janela {
             .child(campo_do_formulario("Nome da profissão",&p.titulo,None,None))
             .child(rotulo_do_campo("Delegar a próxima etapa para"))
             .child(self.lista_do_formulario("proxima",opcoes,Some(&p.proxima),Self::escolher_delegacao,cx))
-            .child(campo_do_formulario("SKILL.md",&p.skill,Some("A skill orienta o bot. As permissões vêm da profissão selecionada."),None))
+            .child(campo_do_formulario("SKILL.md",&p.skill,Some("Formato opcional por linha, como @saida tarefa TOTAL-{inteiro} ou @saida canal SIM|NAO. Também vale para conversa. As permissões vêm da profissão."),None))
             .child(div().flex().child(botao("importar-skill","Importar .md",false).debug_selector(||"importar-skill".into())
                 .on_click(cx.listener(|j,_,_,cx|j.importar_skill(cx)))))
             .child(campo_do_formulario("MEMORY.md",&p.memoria,Some("Usada na conversa deste bot. No canal você pode compartilhar uma linha com o revisor. Não inclua segredos."),None))

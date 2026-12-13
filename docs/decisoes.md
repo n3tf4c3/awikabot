@@ -171,3 +171,7 @@ Quando o próximo responsável já está definido, o servidor resolve a sequênc
 O Kanban geral agrupa as tarefas por ambiente e identificador completo do pedido. A ordem vem da posição da etapa. Isso mantém separados dois envios com o mesmo texto e funciona também para os que já saíram da lista recente do canal. O código abreviado serve para reconhecer o pedido na tela. As ações continuam vinculadas ao identificador da tarefa.
 
 Para encurtar os repasses, o servidor omite o título repetido e o aviso do Agendador no texto do turno. Pede ao especialista uma resposta concisa no formato da skill. Preserva a entrega inteira, inclusive se o modelo escrever além do solicitado. Um resumo automático consumiria outro turno e poderia descartar dados necessários à revisão.
+
+### Formato de entrega em 13/12/2026
+
+Em uma prova, a mesma conta recebeu o prefixo do canal em uma tarefa avulsa. Cada skill pode agora declarar uma saída por uso. O servidor verifica inteiros e escolhas exatas em código, sem executar uma expressão regular fornecida pela pessoa nem gastar outro turno. Uma divergência exige decisão humana antes de repetir a tarefa. Isso evita reenviar atividades que já tiveram efeitos externos. O texto continua livre por padrão. O supervisor permanece opcional.

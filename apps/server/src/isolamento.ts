@@ -84,6 +84,7 @@ const Evento = z.union([
   z.strictObject({ consulta: z.number().int().positive(), corpo: z.string() }),
   z.strictObject({ fim: z.strictObject({
     estado: z.enum(['completa', 'parada', 'falhou']), texto: z.string(), sessao: z.string().nullable(),
+    falha: z.enum(['login_claude', 'chave_claude']).optional(),
     estruturada: z.unknown().optional(),
     uso: z.object({ custoUsd: uso, tokensEntrada: uso, tokensSaida: uso }).optional(),
   }) }),

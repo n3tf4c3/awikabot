@@ -751,6 +751,25 @@ impl Quadro {
         self.acoes(tarefa).first().copied()
     }
 
+    /// O arraste usa as mesmas ações dos botões. A decisão de uma revisão
+    /// fica restrita à tarefa aberta, mesmo se o destino for o Backlog.
+    pub fn movimentos_do_cartao(&self, tarefa: &Tarefa) -> Vec<(ColunaDaTarefa, Acao)> {
+        if self.em_curso(&tarefa.id) || self.acao_do_cartao(tarefa).is_none() {
+            return vec![];
+        }
+        self.acoes(tarefa)
+            .into_iter()
+            .filter_map(|acao| {
+                let destino = match acao.movimento()? {
+                    MovimentoDaTarefaPara::Backlog => ColunaDaTarefa::Backlog,
+                    MovimentoDaTarefaPara::Pronta => ColunaDaTarefa::Pronta,
+                    MovimentoDaTarefaPara::Concluida => return None,
+                };
+                Some((destino, acao))
+            })
+            .collect()
+    }
+
     /// O que a linha do ambiente diz na lateral.
     pub fn resumo_do_ambiente(&self, ambiente_id: &str, aprovacoes: &Aprovacoes) -> ResumoDoAmbiente {
         let mut resumo = ResumoDoAmbiente::default();
@@ -875,6 +894,9 @@ pub fn rotulo_do_desfecho_da_tarefa(desfecho: &str) -> &str {
     match desfecho {
         "completa" => "completa",
         "falhou" => "falhou",
+        "login_claude" => "renovar login do Claude",
+        "chave_claude" => "verificar chave do Claude",
+        "formato_skill" => "fora do formato da skill",
         "parada" => "parada",
         "aprovacao_expirada" => "aprovação vencida",
         "interrompida" => "interrompida",
@@ -2163,6 +2185,28 @@ mod testes {
     }
 
     #[test]
+    fn arraste_so_oferece_movimentos_permitidos_fora_da_revisao() {
+        use ColunaDaTarefa::*;
+        let mut quadro = Quadro::default();
+        for (coluna, esperado) in [
+            (Backlog, vec![(Pronta, Acao::PorNaFila)]),
+            (Pronta, vec![(Backlog, Acao::TirarDaFila)]),
+            (Falhou, vec![(Pronta, Acao::MandarDeNovo), (Backlog, Acao::VoltarAoBacklog)]),
+            (Revisao, vec![]),
+            (Concluida, vec![]),
+            (Rodando, vec![]),
+        ] {
+            let mut t = tarefa(1, coluna);
+            assert_eq!(quadro.movimentos_do_cartao(&t), esperado);
+            assert!(quadro.comecar(&t.id));
+            assert!(quadro.movimentos_do_cartao(&t).is_empty());
+            quadro.terminar(&t.id);
+            t.arquivada_em = Some(1);
+            assert!(quadro.movimentos_do_cartao(&t).is_empty());
+        }
+    }
+
+    #[test]
     fn cada_acao_tem_o_rotulo_do_botao_e_o_movimento_que_o_servidor_aceita() {
         use Acao::{AprovarEntrega, Arquivar, Editar, MandarDeNovo, Parar, PorNaFila, RodarDeNovo, TirarDaFila, VoltarAoBacklog};
         let esperado = [
@@ -2373,6 +2417,9 @@ mod testes {
         let esperado = [
             ("completa", "completa"),
             ("falhou", "falhou"),
+            ("login_claude", "renovar login do Claude"),
+            ("chave_claude", "verificar chave do Claude"),
+            ("formato_skill", "fora do formato da skill"),
             ("parada", "parada"),
             ("aprovacao_expirada", "aprovação vencida"),
             ("interrompida", "interrompida"),

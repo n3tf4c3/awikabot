@@ -191,11 +191,63 @@ describe('o gasto que o Claude Code informa no fim do turno', () => {
     const motor = criarMotorClaudeCode({
       binario: process.execPath,
       prefixo: [CLAUDE],
-      ambiente: { ...process.env, ...(aMais ? { CLAUDE_DE_MENTIRA_RESULTADO: JSON.stringify(aMais) } : {}) } as Record<string, string>,
+      ambiente: { ...process.env, ANTHROPIC_API_KEY: '', ...(aMais ? { CLAUDE_DE_MENTIRA_RESULTADO: JSON.stringify(aMais) } : {}) } as Record<string, string>,
       ganchoGerenciado: false,
     });
     return motor({ motor: 'claude-code', pasta: raiz, texto: 'oi', instrucoes: '', modelo: null, esforco: null, sessao: null, gancho: null, aoTexto: () => {} }).fim;
   };
+
+  it('troca o erro de renovação da assinatura por orientação segura, inclusive ao vivo', async () => {
+    const trechos: string[] = [];
+    const motor = criarMotorClaudeCode({
+      binario: process.execPath, prefixo: [CLAUDE], ganchoGerenciado: false,
+      ambiente: {
+        ...process.env, ANTHROPIC_API_KEY: '',
+        CLAUDE_DE_MENTIRA_RESULTADO: JSON.stringify({
+          is_error: true, result: 'OAuth token has been revoked. conta-ficticia', total_cost_usd: 0.01,
+        }),
+      } as Record<string, string>,
+    });
+    const fim = await motor({
+      motor: 'claude-code', pasta: raiz, texto: 'oi', instrucoes: '', modelo: null, esforco: null,
+      sessao: 'anterior', gancho: null, aoTexto: (t) => trechos.push(t),
+    }).fim;
+    expect(fim.texto).toContain('claude auth login');
+    expect(fim.texto).not.toContain('conta-ficticia');
+    expect(trechos.join('')).toBe(fim.texto);
+    expect(fim).toMatchObject({ estado: 'falhou', falha: 'login_claude', sessao: 'anterior', uso: { custoUsd: 0.01 } });
+  });
+
+  it.each([
+    [false, 'login_claude', 'claude auth login'],
+    [true, 'chave_claude', 'chave de API'],
+  ] as const)('trata falha apenas em stderr conforme o acesso efetivo, chave=%s', async (chave, falha, orientacao) => {
+    const trechos: string[] = [];
+    const motor = criarMotorClaudeCode({
+      binario: process.execPath, prefixo: ['-e', 'console.error("Unauthorized: dado-privado"); process.exitCode = 1', '--'],
+      ambiente: {}, ganchoGerenciado: false,
+    });
+    const fim = await motor({
+      motor: 'claude-code', pasta: raiz, texto: 'oi', instrucoes: '', modelo: null, esforco: null, sessao: null, gancho: null,
+      ...(chave && { ajusteDeAmbiente: { definir: { ANTHROPIC_API_KEY: 'ficticia' }, tirar: [] } }),
+      aoTexto: (t) => trechos.push(t),
+    }).fim;
+    expect(fim).toMatchObject({ estado: 'falhou', falha });
+    expect(fim.texto).toContain(orientacao);
+    expect(trechos.join('')).toBe(fim.texto);
+    expect(fim.texto).not.toContain('dado-privado');
+    if (chave) expect(fim.texto).not.toContain('auth login');
+  });
+
+  it('preserva uma conversa sobre OAuth e distingue limite de uso de login expirado', async () => {
+    const expirou = await rodar({ is_error: true, errors: ['OAuth token expired'] });
+    expect(expirou).toMatchObject({ estado: 'falhou', falha: 'login_claude' });
+    const result = 'OAuth token expired';
+    expect(await rodar({ result })).toMatchObject({ estado: 'completa', texto: result });
+    const limite = await rodar({ is_error: true, result: 'rate limit on OAuth account' });
+    expect(limite.estado).toBe('falhou');
+    expect(limite).not.toHaveProperty('falha');
+  });
 
   it('o driver entrega o gasto com o resultado do turno, e não inventa um quando o motor não o informa', async () => {
     const comGasto = await rodar({ total_cost_usd: 0.0125, usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 20, output_tokens: 4 } });

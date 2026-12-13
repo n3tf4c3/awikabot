@@ -259,6 +259,7 @@ struct SessaoAberta {
     lugar: Lugar,
     /// Os ambientes, as tarefas, os templates e a esteira, pela foto e pelo fluxo de eventos.
     quadro: Quadro,
+    larguras_do_kanban: HashMap<awikabot_cliente::contrato::ColunaDaTarefa, gpui::Pixels>,
     /// A busca da foto do quadro. Se falha, tenta de novo sozinha, e a lateral avisa enquanto isso.
     carga_do_quadro: Carga,
     recarga_do_quadro: Recarga,
@@ -337,7 +338,7 @@ pub struct Janela {
     atualizacao: Option<Entity<PainelDeAtualizacao>>,
     /// Onde os rascunhos ficam entre uma abertura e outra. Sem ela, vivem só na memória.
     guarda: Option<GuardaDeRascunhos>,
-    /// A barra dos bots recolhida: só os fantasminhas, numa coluna estreita.
+    /// A barra dos bots recolhida: só os mascotes, numa coluna estreita.
     barra_recolhida: bool,
     /// A pessoa já recolheu ou abriu a barra nesta abertura: só então a largura muda aos poucos.
     /// A barra que abre com o app aparece já na largura dela.
@@ -355,6 +356,9 @@ fn mensagem_do_erro(erro: &ErroApi) -> SharedString {
             "muitas_tentativas" => "Muitas tentativas erradas. O servidor bloqueou o pareamento por alguns minutos.",
             "perfil_em_uso" => {
                 "O bot tem um turno, um pedido ou uma rotina ativa. Conclua o trabalho ou desligue a rotina antes de mudar o perfil."
+            }
+            "formato_skill_invalido" => {
+                "Revise o SKILL.md. Use uma linha @saida por uso (tarefa, canal ou conversa), como @saida canal SIM|NAO ou @saida tarefa TOTAL-{inteiro}."
             }
             "perfil_desatualizado" => "Outro aparelho alterou o perfil. Reabra a edição para ver a versão atual.",
             "turno_em_andamento" => "O bot ainda está respondendo.",
@@ -536,6 +540,7 @@ impl Janela {
             parando: false,
             lugar: Lugar::Conversa,
             quadro: Quadro::default(),
+            larguras_do_kanban: HashMap::new(),
             carga_do_quadro: Carga::default(),
             recarga_do_quadro: Recarga::default(),
             _espera_do_quadro: None,
@@ -1463,10 +1468,16 @@ impl Janela {
     /// "Motores" ou o formulário de bot; sem eles, o formulário do quadro; e, no quadro, a tarefa
     /// arquivada aberta, a lista de arquivadas e a tarefa aberta, nessa ordem. Na conversa,
     /// dispensa a escolha do ambiente sem enviar nem apagar o rascunho.
-    fn cancelar(&mut self, _: &Cancelar, _: &mut Window, cx: &mut Context<Self>) {
+    fn cancelar(&mut self, _: &Cancelar, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.stop_active_drag(window) {
+            cx.notify();
+            return;
+        }
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         if sessao.expo.is_some() {
             self.fechar_expo(cx);
+        } else if sessao.pendencias.as_mut().is_some_and(|p| p.detalhe.take().is_some()) {
+            cx.notify();
         } else if sessao.pendencias.is_some() {
             self.fechar_pendencias(cx);
         } else if sessao.motores.is_some() {

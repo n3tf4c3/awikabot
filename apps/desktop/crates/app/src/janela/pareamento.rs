@@ -180,12 +180,12 @@ impl Janela {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(div().text_size(px(22.)).text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child(NOME_DO_APP))
                 .child(
-                    div()
-                        .text_color(tema::texto_secundario())
-                        .child("Para parear, gere um código no servidor com o comando parear e informe abaixo."),
+                    div().flex().items_center().gap_3().child(crate::desenho::orquestrador(58.)).child(
+                        div().text_size(px(26.)).text_color(tema::texto_forte()).font_weight(gpui::FontWeight::BOLD).child(NOME_DO_APP),
+                    ),
                 )
+                .child(div().text_color(tema::texto_secundario()).child("No servidor, execute o comando parear e insira o código abaixo."))
                 .children(despareamento)
                 .child(div().flex().flex_col().gap_1().child(rotulo_do_campo("Endereço do servidor")).child(tela.servidor.clone()))
                 .child(div().flex().flex_col().gap_1().child(rotulo_do_campo("Código de pareamento")).child(tela.codigo.clone()))

@@ -274,6 +274,12 @@ describe('turnos em contêiner', () => {
     expect(() => criarPlano(opcoes(), { ...codex, ajusteDeAmbiente: { definir: { CODEX_HOME: dados }, tirar: [] } })).toThrow();
   });
 
+  it('transporta apenas motivos de acesso conhecidos do executor', () => {
+    const fim = { estado: 'falhou', texto: 'Aviso', sessao: null, falha: 'login_claude' };
+    expect(lerEvento(JSON.stringify({ fim }))).toEqual({ fim });
+    expect(() => lerEvento(JSON.stringify({ fim: { ...fim, falha: 'qualquer' } }))).toThrow();
+  });
+
   it('descarta evento inválido, decisão forjada e resultado sem estado', () => {
     for (const s of ['{}', 'ilegível', '{"decisao":"allow"}', '{"fim":{"texto":"abc"}}', '{"texto":"abc","fim":{}}']) {
       expect(() => lerEvento(s)).toThrow();

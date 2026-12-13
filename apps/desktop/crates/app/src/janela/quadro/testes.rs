@@ -4971,3 +4971,106 @@ fn servidor_anterior_as_arquivadas_paginadas_e_ao_bot_revisor(cx: &mut TestAppCo
     assert!(na_tela(&mut cx, "salvar-template") && na_tela(&mut cx, "aviso-do-quadro"));
     assert_eq!(chegaram(&falso, "POST /v1/templates "), 1);
 }
+
+fn iniciar_arraste(cx: &mut VisualTestContext, origem: &'static str, alvo: gpui::Point<gpui::Pixels>) {
+    use gpui::{Modifiers, MouseButton::Left, point, px};
+    let area = cx.debug_bounds(origem).expect(origem);
+    let de = area.origin + point(area.size.width / 2., px(10.));
+    cx.simulate_mouse_move(de, None, Modifiers::default());
+    cx.simulate_mouse_down(de, Left, Modifiers::default());
+    cx.simulate_mouse_move(de + point(px(8.), px(2.)), Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(alvo, Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn arrastar(cx: &mut VisualTestContext, origem: &'static str, alvo: gpui::Point<gpui::Pixels>) {
+    iniciar_arraste(cx, origem, alvo);
+    cx.simulate_mouse_up(alvo, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn arrastar_no_ambiente_e_no_geral_respeita_as_colunas_e_o_servidor(cx: &mut TestAppContext) {
+    use gpui::{point, px};
+    let (_servidor, guardada, bot, ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let credencial = guardada.credencial();
+    let t = criar_tarefa_pela_api(&mut cx, &janela, &credencial, (&ambiente, &bot), "!comando ls");
+    cx.run_until_parked();
+    let falhou = cx.debug_bounds("coluna-falhou").unwrap().center();
+    arrastar(&mut cx, "tarefa-backlog-0", falhou);
+    assert_eq!(tarefa_no_servidor(&credencial, &t).coluna, ColunaDaTarefa::Backlog);
+    let pronta = cx.debug_bounds("coluna-pronta").unwrap().center();
+    arrastar(&mut cx, "tarefa-backlog-0", pronta);
+    esperar(&mut cx, &janela, "primeira iniciou pelo arraste", |j| selo_no_app(j, &t.id) == Some(Selo::EsperaAprovacao));
+    let outra = criar_tarefa_pela_api(&mut cx, &janela, &credencial, (&ambiente, &bot), "Aguardar");
+    clicar(&mut cx, "kanban-geral");
+    cx.run_until_parked();
+    let pronta = cx.debug_bounds("destino-geral-pronta").unwrap().center();
+    iniciar_arraste(&mut cx, "geral-0-0", pronta);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(pronta, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(na_tela(&mut cx, "geral-0-0"));
+    assert_eq!(tarefa_no_servidor(&credencial, &outra).coluna, ColunaDaTarefa::Backlog);
+    arrastar(&mut cx, "geral-0-0", pronta);
+    esperar(&mut cx, &janela, "na fila pelo Kanban geral", |j| {
+        aberta(j).is_some_and(|s| !s.quadro.em_curso(&outra.id)) && coluna_no_app(j, &outra.id) == Some(ColunaDaTarefa::Pronta)
+    });
+    assert_eq!(tarefa_no_servidor(&credencial, &outra).coluna, ColunaDaTarefa::Pronta);
+    let backlog = cx.debug_bounds("destino-geral-backlog").unwrap().center();
+    arrastar(&mut cx, "geral-1-0", backlog);
+    esperar(&mut cx, &janela, "devolvida ao Backlog", |j| coluna_no_app(j, &outra.id) == Some(ColunaDaTarefa::Backlog));
+    assert_eq!(tarefa_no_servidor(&credencial, &outra).coluna, ColunaDaTarefa::Backlog);
+    let antes = cx.debug_bounds("destino-geral-backlog").unwrap();
+    arrastar(&mut cx, "largura-backlog", antes.top_right() + point(px(80.), px(10.)));
+    let depois = cx.debug_bounds("destino-geral-backlog").unwrap();
+    assert!(depois.size.width > antes.size.width + px(45.), "{antes:?} -> {depois:?}");
+    let position = cx.debug_bounds("largura-backlog").unwrap().center();
+    let button = gpui::MouseButton::Left;
+    let modifiers = gpui::Modifiers::default();
+    cx.simulate_mouse_move(position, None, modifiers);
+    cx.simulate_event(gpui::MouseDownEvent { position, button, modifiers, click_count: 2, first_mouse: false });
+    cx.simulate_event(gpui::MouseUpEvent { position, button, modifiers, click_count: 2 });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("destino-geral-backlog").unwrap().size.width, antes.size.width);
+    assert_eq!(tarefa_no_servidor(&credencial, &t).coluna, ColunaDaTarefa::Rodando);
+
+    clicar(&mut cx, "detalhes-0-0");
+    assert!(na_tela(&mut cx, "painel-kanban"));
+    clicar(&mut cx, "recolher-detalhe");
+    assert!(!na_tela(&mut cx, "painel-kanban"));
+    clicar(&mut cx, "detalhes-0-0");
+    cx.simulate_keystrokes("escape");
+    assert!(!na_tela(&mut cx, "painel-kanban") && na_tela(&mut cx, "colunas-gerais"));
+    clicar(&mut cx, "detalhes-0-0");
+    clicar(&mut cx, "mover-painel-0");
+    esperar(&mut cx, &janela, "na fila pelo painel", |j| {
+        aberta(j).is_some_and(|s| !s.quadro.em_curso(&outra.id)) && coluna_no_app(j, &outra.id) == Some(ColunaDaTarefa::Pronta)
+    });
+    assert_eq!(tarefa_no_servidor(&credencial, &outra).coluna, ColunaDaTarefa::Pronta);
+    assert!(na_tela(&mut cx, "painel-kanban"));
+    clicar(&mut cx, "ir-a-tarefa");
+    esperar(&mut cx, &janela, "abriu a tarefa selecionada", |j| id_da_tarefa_na_tela(j) == Some(outra.id.as_str()));
+}
+
+#[gpui::test]
+fn editar_em_outro_aparelho_durante_o_arraste_impede_enfileirar_o_novo_pedido(cx: &mut TestAppContext) {
+    use awikabot_cliente::contrato::TarefaEdicao;
+    let (_servidor, guardada, bot, ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let credencial = guardada.credencial();
+    let tarefa = criar_tarefa_pela_api(&mut cx, &janela, &credencial, (&ambiente, &bot), "Rascunho");
+    cx.run_until_parked();
+    let fila = cx.debug_bounds("coluna-pronta").unwrap().center();
+    iniciar_arraste(&mut cx, "tarefa-backlog-0", fila);
+    // O destino continua permitido, mas a pessoa começou a arrastar outra versão.
+    let edicao = TarefaEdicao { titulo: Some("Outro pedido".into()), descricao: None, prioridade: None, bot_id: None, template_id: None };
+    Api::new().editar_tarefa(&credencial, &tarefa.id, &edicao).unwrap();
+    esperar(&mut cx, &janela, "pedido atualizado durante o arraste", |j| {
+        aberta(j).and_then(|s| s.quadro.tarefa(&tarefa.id)).is_some_and(|t| t.titulo == "Outro pedido")
+    });
+    cx.simulate_mouse_up(fila, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.run_until_parked();
+    janela.read_with(&cx, |j, _| assert!(!aberta(j).unwrap().quadro.em_curso(&tarefa.id)));
+    assert_eq!(tarefa_no_servidor(&credencial, &tarefa).coluna, ColunaDaTarefa::Backlog);
+}

@@ -5,8 +5,10 @@ import { ajustarAmbiente, custoInformado, tokensInformados, usoConferido, type M
 /** Reduz a saída do motor a uma classe conhecida de falha, que é o que cabe num log. */
 export function classificarFalha(saida: string): string {
   if (/no conversation found/i.test(saida)) return 'sessão do motor não encontrada';
-  if (/\/login|not logged in|authentication|unauthorized|invalid api key|oauth/i.test(saida)) return 'motor sem login válido';
   if (/usage limit|rate limit|overloaded|quota/i.test(saida)) return 'limite de uso do motor';
+  if (/\/login\b|not logged in|authentication[_ ](?:error|failed|required)|unauthorized|invalid api key|invalid_grant|(?:oauth|token).{0,100}(?:expired|revoked|invalid)|(?:expired|revoked|invalid).{0,50}(?:oauth|token)/i.test(saida)) {
+    return 'motor sem login válido';
+  }
   return saida.trim() === '' ? 'sem saída de erro' : 'não classificado';
 }
 
@@ -143,6 +145,7 @@ export function criarMotorClaudeCode(opcoes: {
     let uso: UsoDoMotor | null = null;
     let resto = '';
     let stderr = '';
+    let errosDoResultado = '';
 
     const tratarLinha = (linha: string): void => {
       if (!linha.trim()) return;
@@ -169,6 +172,7 @@ export function criarMotorClaudeCode(opcoes: {
         }
       } else if (evento.type === 'result') {
         resultadoComErro = evento.is_error === true;
+        if (Array.isArray(evento.errors)) errosDoResultado = evento.errors.filter((e) => typeof e === 'string').join('\n').slice(-2000);
         if (typeof evento.result === 'string') textoDoResultado = evento.result;
         // Com `--json-schema`, a resposta presa ao esquema vem aqui, fora do texto.
         if ('structured_output' in evento) estruturada = evento.structured_output;
@@ -213,13 +217,31 @@ export function criarMotorClaudeCode(opcoes: {
           return;
         }
         const falhou = codigo !== 0 || resultadoComErro !== false;
-        // Sem trechos, o texto do resultado é a resposta (ou o motivo da falha, como a falta de login).
-        if (texto === '' && textoDoResultado !== null) {
+        // A CLI também devolve diagnósticos em result. Nunca publique o erro bruto como resposta.
+        if (falhou) {
+          const motivo = classificarFalha([stderr, errosDoResultado, textoDoResultado].join('\n'));
+          console.error(`motor: saiu com código ${codigo}; motivo: ${motivo}`);
+          if (motivo === 'motor sem login válido') {
+            const chave = Boolean(ambiente.ANTHROPIC_API_KEY);
+            const aviso = chave
+              ? 'O Claude Code recusou a chave de API. Confira a chave em Motores e tente novamente. Não envie a chave no chat.'
+              : 'O login do Claude Code não é válido. Pode ter expirado ou sido revogado. No servidor, execute claude auth login no mesmo perfil da assinatura. Depois, tente novamente. Não envie códigos no chat.';
+            const trecho = separacaoDeBloco(texto) + aviso;
+            pedido.aoTexto(trecho);
+            ok({ estado: 'falhou', falha: chave ? 'chave_claude' : 'login_claude', texto: texto + trecho,
+              sessao: pedido.sessao, ...(uso ? { uso } : {}) });
+            return;
+          }
+          if (!texto) {
+            texto = motivo === 'limite de uso do motor'
+              ? 'O Claude Code atingiu o limite de uso. Tente novamente mais tarde.'
+              : 'O Claude Code não concluiu o pedido. Confira o motor no servidor.';
+            pedido.aoTexto(texto);
+          }
+        } else if (!texto && textoDoResultado !== null) {
           texto = textoDoResultado;
-          pedido.aoTexto(textoDoResultado);
+          pedido.aoTexto(texto);
         }
-        // O texto da saída de erro não vai para o log: pode trazer trecho de conversa ou a conta.
-        if (falhou) console.error(`motor: saiu com código ${codigo}; motivo: ${classificarFalha(stderr + (textoDoResultado ?? ''))}`);
         ok({ estado: falhou ? 'falhou' : 'completa', texto, sessao, ...(pedido.saida ? { estruturada } : {}), ...(uso ? { uso } : {}) });
       });
     });
