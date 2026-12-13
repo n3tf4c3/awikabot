@@ -88,6 +88,25 @@ describe('leitura', () => {
   });
 });
 
+describe('permissões da profissão', () => {
+  it('um Markdown não altera as ferramentas e o papel só pode restringir a política geral', () => {
+    const avaliar = (papel: string, ferramenta: string) =>
+      avaliarFerramenta(ferramenta, { file_path: 'nota.md', command: 'echo ok', content: 'x' }, process.cwd(), papel).acao;
+    for (const papel of ['revisao', 'analise', 'personalizada', 'pesquisa']) {
+      expect(avaliar(papel, 'Read')).toBe('permitir');
+      expect(avaliar(papel, 'Write')).toBe('negar');
+      expect(avaliar(papel, 'Bash')).toBe('negar');
+    }
+    expect(avaliar('agenda', 'Read')).toBe('negar');
+    expect(avaliar('redacao', 'Write')).toBe('perguntar');
+    expect(avaliar('redacao', 'Bash')).toBe('negar');
+    expect(avaliar('pesquisa', 'WebSearch')).toBe('perguntar');
+    expect(avaliar('programacao', 'Bash')).toBe('perguntar');
+    expect(avaliar('programacao', 'FerramentaNova')).toBe('negar');
+    expect(avaliarFerramenta('Write', { file_path: '../privado.md' }, process.cwd(), 'programacao').acao).toBe('negar');
+  });
+});
+
 describe('o que muda alguma coisa', () => {
   it.each([
     ['Bash', { command: 'rm -rf x' }, 'rm -rf x'],

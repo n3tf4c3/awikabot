@@ -153,7 +153,16 @@ pub(super) fn criar_bot_pela_api(sessao: &Sessao, nome: &str) -> Bot {
     Api::new()
         .criar_bot(
             &sessao.credencial(),
-            &BotEntrada { nome: nome.into(), instrucoes: None, modelo: None, motor: None, esforco: None, cor: None, acesso: None },
+            &BotEntrada {
+                perfil: None,
+                nome: nome.into(),
+                instrucoes: None,
+                modelo: None,
+                motor: None,
+                esforco: None,
+                cor: None,
+                acesso: None,
+            },
         )
         .expect("criar bot pela API")
 }
@@ -174,6 +183,72 @@ pub(super) fn abrir_com_bot(
     let (janela, mut cx) = abrir(&cofre_com(&guardada), cx);
     esperar(&mut cx, &janela, "sessão conectada, com o bot selecionado", pronta_com_bot);
     (servidor, guardada, bot, janela, cx)
+}
+
+#[gpui::test]
+fn cofre_expo_ao_expirar_nao_devolve_o_foco_ao_chat(cx: &mut TestAppContext) {
+    let (_servidor, guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Teste");
+    cx.simulate_input("anotação");
+    clicar(&mut cx, "abrir-cofre");
+    cx.simulate_input("12345678-aaaa-cccc-bbbb-123456789abc");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("antes-do-prazo");
+    cx.executor().advance_clock(awikabot_cliente::expo::PRAZO + Duration::from_secs(1));
+    assert!(na_tela(&mut cx, "expo-expirado"));
+    assert!(!na_tela(&mut cx, "expo-guardar"));
+    assert!(!na_tela(&mut cx, "enviar"));
+    cx.simulate_input("colagem-atrasada");
+    clicar(&mut cx, "fechar-cofre");
+    janela.read_with(&cx, |j, cx| {
+        assert_eq!(aberta(j).unwrap().compositor.read(cx).texto(), "anotação");
+        assert!(!j.cofre.ler().unwrap().unwrap().contains("antes-do-prazo"));
+    });
+    assert!(Api::new().listar_mensagens(&guardada.credencial(), &bot.id).unwrap().mensagens.is_empty());
+}
+
+#[gpui::test]
+fn cofre_expo_so_envia_o_estado_e_preserva_o_rascunho(cx: &mut TestAppContext) {
+    use awikabot_cliente::expo::Estado;
+    cx.executor().allow_parking();
+    let servidor = ServidorDeTeste::subir();
+    let guardada = parear_pela_api(&servidor, "Computador de teste");
+    let bot = criar_bot_pela_api(&guardada, "Engenharia");
+    let cofre = cofre_com(&guardada);
+    let (janela, mut cx) = abrir(&cofre, cx);
+    esperar(&mut cx, &janela, "bot disponível", pronta_com_bot);
+    cx.simulate_input("rascunho reservado");
+    clicar(&mut cx, "abrir-cofre");
+    assert!(!na_tela(&mut cx, "enviar"));
+    cx.simulate_input("12345678-aaaa-cccc-bbbb-123456789abc");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("marcador-ficticio");
+    clicar(&mut cx, "expo-guardar");
+    assert!(na_tela(&mut cx, "expo-uma"));
+    assert!(cofre.valor().unwrap().contains("marcador-ficticio"));
+    clicar(&mut cx, "expo-uma");
+    esperar(&mut cx, &janela, "primeira consulta", |j| aberta(j).is_some_and(|s| s.historico_expo.len() == 3));
+    assert!(na_tela(&mut cx, "expo-enviar"));
+    clicar(&mut cx, "fechar-cofre");
+    assert!(Api::new().listar_mensagens(&guardada.credencial(), &bot.id).unwrap().mensagens.is_empty());
+    clicar(&mut cx, "abrir-cofre");
+    clicar(&mut cx, "expo-sempre");
+    esperar(&mut cx, &janela, "consulta autorizada", |j| aberta(j).is_some_and(|s| s.historico_expo.len() == 5));
+    clicar(&mut cx, "expo-enviar");
+    esperar(&mut cx, &janela, "turno do bot", resposta_completa);
+    let mensagens = Api::new().listar_mensagens(&guardada.credencial(), &bot.id).unwrap().mensagens;
+    assert_eq!(mensagens.len(), 2);
+    assert_eq!(mensagens[0].texto, Estado::Concluida.mensagem());
+    assert!(mensagens.iter().all(|m| !m.texto.contains("marcador-ficticio")));
+    janela.read_with(&cx, |j, cx| assert_eq!(aberta(j).unwrap().compositor.read(cx).texto(), "rascunho reservado"));
+    clicar(&mut cx, "abrir-cofre");
+    clicar(&mut cx, "expo-repetir");
+    clicar(&mut cx, "expo-revogar");
+    assert!(na_tela(&mut cx, "expo-guardar"));
+    assert!(!na_tela(&mut cx, "expo-enviar"));
+    assert!(!cofre.valor().unwrap().contains("marcador-ficticio"));
+    assert_eq!(sessao::carregar(cofre.as_ref()), Some(guardada));
+    cx.simulate_keystrokes("escape");
+    assert!(na_tela(&mut cx, "enviar"));
 }
 
 #[gpui::test]
@@ -436,7 +511,15 @@ fn lista_de_bots_atrasada_nao_desfaz_o_bot_novo_nem_a_edicao_que_o_fluxo_trouxe(
 
     // Enquanto ela não chega, outro aparelho cria um bot e renomeia o primeiro, e o fluxo traz as duas mudanças.
     let novo = criar_bot_pela_api(&guardada, "Vigia");
-    let edicao = BotEdicao { nome: Some("Scout editado".into()), instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None };
+    let edicao = BotEdicao {
+        perfil: None,
+        nome: Some("Scout editado".into()),
+        instrucoes: None,
+        modelo: None,
+        esforco: None,
+        cor: None,
+        acesso: None,
+    };
     Api::new().editar_bot(&credencial, &scout.id, &edicao).expect("editar pela API");
     esperar(&mut cx, &janela, "o bot novo e a edição pelo fluxo", |janela| {
         aberta(janela).is_some_and(|sessao| {
@@ -547,6 +630,26 @@ fn o_aviso_de_versao_nova_aparece_no_pareamento_e_na_conversa(cx: &mut TestAppCo
 }
 
 // --- Formulário de bot --------------------------------------------------------
+
+#[gpui::test]
+fn editor_de_profissao_salva_skill_memoria_e_destino(cx: &mut TestAppContext) {
+    let (_servidor, guardada, bot, janela, mut cx) = abrir_com_bot(cx, "Ana");
+    clicar(&mut cx, "editar-bot");
+    esperar(&mut cx, &janela, "a biblioteca", |j| aberta(j).is_some_and(|s| s.formulario.as_ref().is_some_and(|f| f.profissoes_prontas())));
+    clicar(&mut cx, "profissao-redacao");
+    clicar(&mut cx, "proxima-revisao");
+    assert!(na_tela(&mut cx, "importar-skill"));
+    cx.simulate_keystrokes("tab tab tab");
+    cx.simulate_input("Preferir datas por extenso.");
+    clicar(&mut cx, "salvar-bot");
+    esperar(&mut cx, &janela, "a especialidade no bot", |j| {
+        aberta(j).is_some_and(|s| s.formulario.is_none() && s.bots[0].especialidade.is_some())
+    });
+    let perfil = Api::new().perfil(&guardada.credencial(), &bot.id).unwrap();
+    assert_eq!((perfil.titulo.as_str(), perfil.proxima.as_str()), ("Redator", "revisao"));
+    assert!(!perfil.skill.is_empty());
+    assert_eq!(perfil.memoria, "Preferir datas por extenso.");
+}
 
 #[gpui::test]
 fn cria_um_bot_pelo_formulario_com_nome_modelo_e_instrucoes(cx: &mut TestAppContext) {

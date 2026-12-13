@@ -11,7 +11,8 @@ import { criarBot, obterBot } from './bots';
 import { listarMensagens, listarMensagensDaTarefa } from './conversa';
 import { Barramento } from './eventos';
 import { Ganchos } from './gancho';
-import type { Motor, ResultadoMotor } from './motor';
+import { despacharPorMotor, type Motor, type PedidoMotor, type ResultadoMotor } from './motor';
+import { gravarPerfil } from './profissoes';
 import { criarMotorSimulado } from './motor-simulado';
 import { criarTarefa, moverTarefa, obterTarefa } from './tarefas';
 import { GestorDeTurnos } from './turnos';
@@ -63,6 +64,27 @@ function criarMotorDirigido() {
 }
 
 const mensagensDe = (banco: Banco, botId: string) => listarMensagens(banco, botId, null, 10).mensagens;
+
+it('a sessão nova recebe skill e memória pelo texto privado uma vez, fora do histórico do app', async () => {
+  const banco = novoBanco();
+  const { id, motor: motorId } = criarBot(banco, { nome: 'Autor', instrucoes: '', modelo: null });
+  gravarPerfil(banco, id, { funcao: 'redacao', memoria: 'Preferência fictícia', skill: 'Só redija', titulo: 'Autor', proxima: '', versao: 0 });
+  const entradas: PedidoMotor[] = [];
+  const motor = despacharPorMotor({ [motorId]: (pedido) => {
+    entradas.push(pedido);
+    return { parar: () => {}, fim: Promise.resolve({ estado: 'completa', texto: 'Pronto', sessao: 'retomada' }) };
+  } });
+  const turnos = new GestorDeTurnos({ banco, barramento: new Barramento(), motor, limite: 1, pastaDosBots: pasta });
+  for (const texto of ['Primeira', 'Segunda']) {
+    expect(turnos.iniciar(obterBot(banco, id)!, texto).ok).toBe(true);
+    await esperar(() => !turnos.ativo(id));
+  }
+  expect(entradas[0]!.texto).toContain('Preferência fictícia');
+  expect(entradas[0]!.texto).toContain('Só redija');
+  expect(entradas[0]!.instrucoes).toBe('');
+  expect(entradas[1]).toMatchObject({ texto: 'Segunda', sessao: 'retomada' });
+  expect(JSON.stringify(mensagensDe(banco, id))).not.toMatch(/Preferência fictícia|Só redija/);
+});
 
 describe('texto de uma resposta em andamento', () => {
   it('um trecho seguido de silêncio vai para o banco no intervalo, sem esperar o trecho seguinte', async () => {
@@ -376,7 +398,7 @@ describe('vaga reservada para um turno que não é de bot', () => {
     expect(turnos.reservarVaga(() => {}, { botId: revisor.id })).toBeNull();
     expect(turnos.reservarVaga(() => {}, { ambienteId: ambiente })).toBeNull();
     // Parar o bot aciona o `parar` da reserva; `pararTarefa` continua só para a tentativa rodando.
-    expect(turnos.pararTarefa(tarefa.id)).toBe(false);
+    expect(turnos.pararTarefa(tarefa.id, 1)).toBe('sem_turno_ativo');
     expect(turnos.parar(revisor.id)).toBe(true);
     expect(parado).toBe(1);
     expect(eventos).toEqual([

@@ -20,6 +20,7 @@ use gpui::{App, Context, FocusHandle, Focusable, SharedString, div, prelude::*, 
 use super::{Janela, Leitura, SessaoAberta, Tela, botao, e_o_cartao, posicao_na_conversa, texto_pequeno};
 use crate::tema;
 
+mod canal;
 mod formularios;
 mod rotinas;
 mod tarefa;
@@ -27,6 +28,7 @@ mod templates;
 #[cfg(test)]
 mod testes;
 
+use canal::TelaDoCanal;
 pub(super) use formularios::FormularioDoQuadro;
 pub(super) use rotinas::TelaDeRotinas;
 pub(super) use templates::TelaDeTemplates;
@@ -54,11 +56,13 @@ pub(super) struct QuadroAberto {
     templates: Option<TelaDeTemplates>,
     /// A tela de rotinas, no mesmo lugar da de templates: abrir uma fecha a outra.
     rotinas: Option<TelaDeRotinas>,
+    /// O canal de trabalho deste ambiente. Assim como templates e rotinas, cobre as colunas.
+    canal: Option<TelaDoCanal>,
 }
 
 impl QuadroAberto {
     fn novo(ambiente_id: String) -> Self {
-        Self { ambiente_id, tarefa: None, arquivadas: None, templates: None, rotinas: None }
+        Self { ambiente_id, tarefa: None, arquivadas: None, templates: None, rotinas: None, canal: None }
     }
 
     /// A tarefa cujo painel está na tela: a arquivada aberta pela lista ou, sem a lista por cima, a
@@ -237,11 +241,12 @@ impl SessaoAberta {
         true
     }
 
-    /// Tira da frente a tela de templates e a de rotinas, as do cabeçalho do quadro. Devolve `true`
+    /// Tira da frente as telas do cabeçalho do quadro. Devolve `true`
     /// se uma delas estava aberta.
     pub(super) fn sair_das_telas_do_cabecalho(&mut self) -> bool {
         let templates = self.sair_da_tela_de_templates();
-        self.sair_da_tela_de_rotinas() || templates
+        let rotinas = self.sair_da_tela_de_rotinas();
+        self.sair_da_tela_do_canal() || templates || rotinas
     }
 
     /// A tela de rotinas, quando aberta no quadro.
@@ -257,12 +262,14 @@ impl SessaoAberta {
     /// bot, o do quadro ou a tela de templates ou de rotinas. O que está por baixo não está na tela, e ninguém
     /// decide o que não vê.
     pub(super) fn com_algo_por_cima(&self) -> bool {
-        self.pendencias.is_some()
+        self.expo.is_some()
+            || self.pendencias.is_some()
             || self.formulario.is_some()
             || self.motores.is_some()
             || self.formulario_do_quadro.is_some()
             || self.tela_de_templates().is_some()
             || self.tela_de_rotinas().is_some()
+            || self.tela_do_canal().is_some()
     }
 
     /// A tarefa está aberta e à vista: é a que foi aberta pelo cartão, sem a lista de arquivadas
@@ -285,7 +292,8 @@ impl SessaoAberta {
         let da_tela = self
             .tela_de_templates()
             .and_then(|templates| templates.campos().first().copied())
-            .or_else(|| self.tela_de_rotinas().and_then(|rotinas| rotinas.campos().first().copied()));
+            .or_else(|| self.tela_de_rotinas().and_then(|rotinas| rotinas.campos().first().copied()))
+            .or_else(|| self.tela_do_canal().and_then(TelaDoCanal::campo));
         let do_formulario = self.formulario_do_quadro.as_ref().and_then(|formulario| formulario.campos().first().copied());
         if let Some(campo) = da_tela.or(do_formulario) {
             return campo.focus_handle(cx);
@@ -297,7 +305,7 @@ impl SessaoAberta {
     }
 }
 
-fn cor_do_selo(selo: &Selo) -> gpui::Rgba {
+pub(super) fn cor_do_selo(selo: &Selo) -> gpui::Rgba {
     match selo {
         Selo::EsperaAprovacao => tema::estado_de_aviso(),
         Selo::Rodando | Selo::AguardaParecer => tema::texto_secundario(),
@@ -468,6 +476,14 @@ impl Janela {
 
     // --- Os botões do cartão e da faixa ---------------------------------------------------
 
+    /// Entre desenhar o botão e receber o clique, o fluxo pode ter trazido outra tentativa.
+    fn acionar_botao_da_tarefa(&mut self, tarefa_id: &str, tentativa: u64, acao: Acao, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &self.tela else { return };
+        if sessao.quadro.tarefa(tarefa_id).is_some_and(|t| t.tentativas == tentativa) {
+            self.agir_na_tarefa(tarefa_id, acao, cx);
+        }
+    }
+
     /// O que um botão de tarefa faz. O do cartão manda a primeira ação da coluna; as outras são
     /// dos botões da tarefa aberta. Um pedido por tarefa de cada vez: com um a caminho, ou com a
     /// tarefa já fora da coluna do botão, nada sai.
@@ -497,7 +513,13 @@ impl Janela {
             Acao::Parar => {
                 // O servidor já aceitou parar: falta a tarefa sair de Rodando.
                 if !sessao.quadro.parando(tarefa_id) {
-                    self.pedir_na_tarefa(tarefa_id, |api, credencial, id| api.parar_tarefa(credencial, id), Self::ao_parar_tarefa, cx);
+                    let tentativa = tarefa.tentativas;
+                    self.pedir_na_tarefa(
+                        tarefa_id,
+                        move |api, credencial, id| api.parar_tarefa(credencial, id, tentativa),
+                        Self::ao_parar_tarefa,
+                        cx,
+                    );
                 }
             }
             Acao::Arquivar => {
@@ -590,7 +612,12 @@ impl Janela {
             }
             // A tarefa terminou sozinha antes de o pedido chegar: não há o que avisar.
             Err(ErroApi::Servidor { codigo, .. }) if codigo == "sem_turno_ativo" => cx.notify(),
-            Err(erro) => self.recusa_no_quadro(&pedido.credencial, Some(&pedido.ambiente_id), &erro, cx),
+            Err(erro) => {
+                if matches!(&erro, ErroApi::Servidor { codigo, .. } if codigo == "tentativa_desatualizada") {
+                    self.carregar_quadro(&pedido.credencial, cx);
+                }
+                self.recusa_no_quadro(&pedido.credencial, Some(&pedido.ambiente_id), &erro, cx);
+            }
         }
     }
 
@@ -773,6 +800,7 @@ impl Janela {
         let centro = match (&aberto.templates, &aberto.arquivadas, aberto.tarefa_na_tela()) {
             (Some(templates), _, _) => Self::desenhar_templates(sessao, templates, cx).into_any_element(),
             (None, ..) if let Some(rotinas) = &aberto.rotinas => Self::desenhar_rotinas(sessao, rotinas, cx).into_any_element(),
+            (None, ..) if let Some(canal) = &aberto.canal => Self::desenhar_canal(sessao, canal, cx).into_any_element(),
             (None, _, Some(tarefa)) => self.desenhar_tarefa_aberta(sessao, tarefa, descendo, cx).into_any_element(),
             (None, Some(arquivadas), None) => Self::desenhar_arquivadas(sessao, arquivadas, cx).into_any_element(),
             (None, None, None) => {
@@ -814,6 +842,8 @@ impl Janela {
                 div()
                     .p_3()
                     .flex()
+                    .flex_wrap()
+                    .flex_none()
                     .items_center()
                     .gap_2()
                     .border_b_1()
@@ -826,6 +856,13 @@ impl Janela {
                             .text_color(tema::texto_forte())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(nome),
+                    )
+                    .child(
+                        botao("canal", "# Canal", aberto.canal.is_some())
+                            .flex_none()
+                            .px_2()
+                            .debug_selector(|| "canal".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.abrir_canal(cx))),
                     )
                     .child(
                         botao("rotinas", "Rotinas", false)
@@ -932,6 +969,7 @@ impl Janela {
         let parando = acao == Acao::Parar && sessao.quadro.parando(&tarefa.id);
         let espera = parando || sessao.quadro.em_curso(&tarefa.id);
         let (do_botao, tarefa_id) = (format!("acao-{coluna}-{indice}"), tarefa.id.clone());
+        let tentativa = tarefa.tentativas;
         // A coluna é estreita: o botão ocupa a largura do cartão, e o texto que não cabe é cortado.
         let botao = div()
             .id(("acao", indice))
@@ -958,7 +996,7 @@ impl Janela {
         } else {
             botao.cursor_pointer().hover(|estilo| estilo.bg(tema::sob_o_mouse())).on_click(cx.listener(move |janela, _, _, cx| {
                 cx.stop_propagation();
-                janela.agir_na_tarefa(&tarefa_id, acao, cx);
+                janela.acionar_botao_da_tarefa(&tarefa_id, tentativa, acao, cx);
             }))
         })
     }
@@ -973,8 +1011,8 @@ impl Janela {
         indice: usize,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let nome_do_bot = sessao.bots.iter().find(|bot| bot.id == tarefa.bot_id).map(|bot| bot.nome.as_str());
-        let cartao = sessao.quadro.cartao(tarefa, nome_do_bot, &sessao.aprovacoes);
+        let nome_do_bot = sessao.bots.iter().find(|bot| bot.id == tarefa.bot_id).map(super::desenho::nome_com_emblema);
+        let cartao = sessao.quadro.cartao(tarefa, nome_do_bot.as_deref(), &sessao.aprovacoes);
         let (do_cartao, do_selo) = (format!("tarefa-{coluna}-{indice}"), format!("selo-{coluna}-{indice}"));
         let acao = Self::desenhar_acao_do_cartao(sessao, tarefa, coluna, indice, cx);
         let cor_da_prioridade = if cartao.prioridade_alta { tema::estado_de_aviso() } else { tema::texto_secundario() };

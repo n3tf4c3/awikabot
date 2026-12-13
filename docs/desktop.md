@@ -28,6 +28,8 @@ Na raiz, use os comandos abaixo. O `scripts/cargo-desktop.mjs` chama o Cargo em 
 
 Cada checkout usa seu próprio `apps/desktop/target`, mesmo se o ambiente apontar para outra pasta. No Windows, os atalhos retiram do processo filho `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` e `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS` para manter as opções do projeto. O ambiente da sessão permanece intacto.
 
+No ensaio da janela em uma VM Windows sem a árvore de compilação, o executável de desenvolvimento tentou carregar os shaders do caminho original da GPUI e falhou na abertura. Para essa prova local, em `apps/desktop`, `cargo build --locked -p awikabot-desktop --config "profile.dev.package.gpui_windows.debug-assertions=false"` incorporou os shaders e manteve o app no perfil de desenvolvimento. Use um `AWIKA_COFRE_DE_PROVA` próprio na VM. O executável serve só para o ensaio isolado. A distribuição continua seguindo o roteiro de pacote.
+
 Os scripts de pacote, QA e release abaixo partem de `apps/desktop`.
 
 | Comando | O que faz |
@@ -77,6 +79,10 @@ O diagnóstico usa `scripts/limpar-cache-desktop.ps1`. A suíte `node --test scr
 
 ## Cliente e sessão
 
+O `CofreDoSistema` serializa leituras, gravações e exclusões nativas dentro do processo. A trava dura uma chamada e termina antes de qualquer consulta externa. No Windows, com dois itens de teste distintos em paralelo, a autorização do Expo falhou em duas de 24 rodadas antes do ajuste. Depois do ajuste, os dois testes passaram juntos em 100 rodadas. O teste usa dados fictícios e apaga os próprios itens ao encerrar. A trava não coordena outros programas.
+
+O [cofre de integrações](cofre-integracoes.md) fica no cabeçalho da conversa. A janela `janela/expo.rs` ocupa a tela toda e expira sem devolver o foco ao chat. Em `cliente/src/expo.rs`, só o conector lê o token do Expo do item nativo da sessão. O cartão guarda os metadados e uma marca privada da versão da credencial. A consulta consome a reserva antes da rede e confere de novo o vínculo ao terminar. Apenas a pessoa envia o estado filtrado pela rota normal de conversa.
+
 - **Cliente do desktop sem interface**: endereço do servidor, pedidos, fluxo de eventos e as regras da conversa, dos pedidos de aprovação e do formulário de bot ficam em `apps/desktop/crates/cliente`, sem GPUI, com teste. `tests/contrato.rs` roda esse cliente contra o servidor de verdade; rota ou evento novo que o desktop consome ganha um caso ali.
 - **Sessão do desktop no cofre do sistema**: o token do computador fica no Gerenciador de Credenciais do Windows ou nas Chaves do macOS (`cofre_do_sistema.rs`), nunca num arquivo. A sessão só vale depois de guardada; se o cofre recusar, o token é revogado no servidor. Ao sair, o cofre é esvaziado antes de qualquer outra coisa. O "Desparear" guarda à parte o desfecho do cofre e o da revogação no servidor (`despareamento.rs`, no cliente): se o cofre não se esvaziou ou o servidor não confirmou, a tela de pareamento diz que o acesso deste computador pode continuar valendo e oferece "Tentar de novo", que repete só o que falhou. A credencial para revogar de novo fica só na memória. O que volta do cofre passa de novo pela regra do endereço.
 - **Mesma regra do 401 no desktop**: todo pedido volta com a credencial que o fez; o resultado só vale se ela ainda for a da sessão atual, e só a recusa do token pelo servidor desfaz o pareamento. Resposta de proxy e servidor fora do ar mantêm a sessão.
@@ -106,3 +112,13 @@ O servidor de teste do Rust guarda a pasta desde a criação, inclusive se o Nod
 - **No desktop, a decisão é no cartão**: o cartão mostra o pedido inteiro, e só os botões dele aprovam ou negam. O aviso do sistema não leva o conteúdo do pedido nem botões: só diz qual bot espera, e o clique abre a conversa do bot, ou a tarefa, quando o pedido é de tarefa. Há um segundo aviso, o da tarefa cuja revisão parou na pessoa ("<bot> espera a sua revisão"), com as mesmas regras de quando sai e de quando é recolhido; o clique nos dois segue o caminho do clique na lista "Precisa de você" (ver [`desktop-quadro.md`](desktop-quadro.md)). Os dois botões de cada cartão pendente entram no percurso do Tab, depois dos campos, na ordem da tela, com o foco à vista; Enter e Espaço acionam só o botão em que o teclado está, e o id do pedido vai preso ao botão. Quando esse botão some, o teclado volta ao campo de mensagem, ou à janela, onde não há campo (a tarefa aberta): nunca passa sozinho ao botão de outro cartão. O cartão de um pedido de tarefa só tem botões na tarefa aberta, intercalado na conversa dela; na conversa do bot ele não é desenhado (ver [`desktop-quadro.md`](desktop-quadro.md)). Ele só sai com a janela fora da frente, e é recolhido quando o pedido se resolve ou a pessoa volta ao app. "Na frente" é a janela ativa e à mostra (`esta_na_frente`, em `janela.rs`): no Windows, o clique no botão da barra de tarefas ativa a janela minimizada antes de restaurá-la, e recolher o aviso nesse meio tempo faz o Windows perder a restauração (ver `limitacoes.md`).
 
 A busca dos pedidos pendentes, com as mesmas esperas do celular, está em [`aprovacoes.md`](aprovacoes.md).
+
+## Profissão do bot
+
+Na conversa de um especialista, o desktop sugere **Delegar** quando o primeiro verbo indica outra função. Escrever “Revise esta nota” para o Redator, por exemplo, oferece o Revisor. A regra local em `profissao.rs` reconhece pedidos diretos de revisão, redação, pesquisa, análise e programação, com ou sem “por favor”. Se não reconhecer o verbo ou se a especialidade já for a do bot, o envio segue como de costume. Agendamentos continuam no fluxo de rotinas.
+
+Enter e o botão abrem a [escolha da equipe](desktop-quadro.md#especialistas-no-canal-e-kanban-geral). **Enviar a este bot** confirma uma exceção e mantém os limites de ferramentas da profissão. Esc, editar o rascunho ou trocar de bot desfaz a escolha. Um clique atrasado em **Delegar** não dispara a conversa.
+
+Em **Novo bot** ou **Editar**, escolha a profissão. Cada base traz um símbolo no avatar, um título editável, a lista de ferramentas e um texto inicial. **Importar .md** lê um arquivo UTF-8 no computador e preenche a skill. O servidor só recebe o texto ao salvar. A base personalizada começa com permissão de leitura. **Sem profissão** mantém o comportamento anterior para bots sem perfil.
+
+O campo **MEMORY.md** é editado pela pessoa. Use uma preferência ou decisão por linha. As escolhas em **Delegar a próxima etapa para** indicam uma função. O canal resolve quem exerce a função na equipe. O formulário mantém Salvar e Cancelar à vista durante a rolagem. O perfil completo só é lido ao editar ou selecionar uma linha no canal. A resposta de outra abertura do editor é descartada. O servidor precisa ser atualizado antes do desktop.

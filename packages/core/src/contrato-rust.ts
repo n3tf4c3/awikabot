@@ -20,6 +20,9 @@ const RESPOSTAS: Record<string, ZodType> = {
   ModoDeAcesso: core.EsquemaModoDeAcesso,
   AcessoDoMotor: core.EsquemaAcessoDoMotor,
   ListaAcessos: core.EsquemaListaAcessos,
+  Profissao: core.EsquemaProfissao,
+  Biblioteca: core.EsquemaBiblioteca,
+  Especialidade: core.EsquemaEspecialidade,
   Bot: core.EsquemaBot,
   ListaBots: core.EsquemaListaBots,
   Template: core.EsquemaTemplate,
@@ -31,8 +34,14 @@ const RESPOSTAS: Record<string, ZodType> = {
   ListaAprovacoes: core.EsquemaListaAprovacoes,
   Ambiente: core.EsquemaAmbiente,
   ListaAmbientes: core.EsquemaListaAmbientes,
+  FluxoDoCanal: core.EsquemaFluxoDoCanal,
+  EtapaDoCanal: core.EsquemaEtapaDoCanal,
+  PedidoDoCanal: core.EsquemaPedidoDoCanal,
+  Canal: core.EsquemaCanal,
+  SugestaoDoCanal: core.EsquemaSugestaoDoCanal,
   ColunaDaTarefa: core.EsquemaColunaDaTarefa,
   GastoDaTarefa: core.EsquemaGastoDaTarefa,
+  OrigemDoCanal: core.EsquemaOrigemDoCanal,
   Tarefa: core.EsquemaTarefa,
   ListaTarefas: core.EsquemaListaTarefas,
   ListaTarefasArquivadas: core.EsquemaListaTarefasArquivadas,
@@ -52,6 +61,9 @@ const RESPOSTAS: Record<string, ZodType> = {
 const PEDIDOS: Record<string, ZodType> = {
   PedidoPareamento: core.EsquemaPedidoPareamento,
   CorDeBot: core.EsquemaCorDeBot,
+  PerfilProfissional: core.EsquemaPerfilProfissional,
+  Delegacao: core.EsquemaDelegacao,
+  TrechoMemoria: core.EsquemaTrechoMemoria,
   BotEntrada: core.EsquemaBotEntrada,
   BotEdicao: core.EsquemaBotEdicao,
   RevisaoDeTemplate: core.EsquemaRevisaoDeTemplate,
@@ -59,9 +71,16 @@ const PEDIDOS: Record<string, ZodType> = {
   TemplateEdicao: core.EsquemaTemplateEdicao,
   AmbienteEntrada: core.EsquemaAmbienteEntrada,
   AmbienteEdicao: core.EsquemaAmbienteEdicao,
+  ConfiguracaoDoCanal: core.EsquemaConfiguracaoDoCanal,
+  EnvioAoCanal: core.EsquemaEnvioAoCanal,
+  RepasseDoCanal: core.EsquemaRepasseDoCanal,
+  NovoFluxoDoCanal: core.EsquemaNovoFluxoDoCanal,
+  ParadaDoCanal: core.EsquemaParadaDoCanal,
+  ConsultaAoLider: core.EsquemaConsultaAoLider,
   TarefaEntrada: core.EsquemaTarefaEntrada,
   TarefaEdicao: core.EsquemaTarefaEdicao,
   MovimentoDaTarefa: core.EsquemaMovimentoDaTarefa,
+  ParadaDaTarefa: core.EsquemaParadaDaTarefa,
   FrequenciaDeRotina: core.EsquemaFrequenciaDeRotina,
   RotinaEntrada: core.EsquemaRotinaEntrada,
   RotinaEdicao: core.EsquemaRotinaEdicao,
@@ -78,7 +97,7 @@ const PEDIDOS: Record<string, ZodType> = {
  * campo, e nunca o valor: um log, um `assert` ou um `dbg!` de quem guarda o tipo não leva o segredo
  * para um arquivo nem para o terminal. Tipo novo com segredo entra aqui.
  */
-const SEM_VALOR_NA_DEPURACAO: ReadonlySet<string> = new Set(['ChaveDoMotor']);
+const SEM_VALOR_NA_DEPURACAO: ReadonlySet<string> = new Set(['ChaveDoMotor', 'PerfilProfissional']);
 
 const emSnake = (nome: string): string => nome.replace(/[A-Z]/g, (letra) => `_${letra.toLowerCase()}`);
 const emCamel = (nome: string): string => nome.replace(/_([a-z0-9])/g, (_tudo, letra: string) => letra.toUpperCase());

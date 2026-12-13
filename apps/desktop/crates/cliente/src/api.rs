@@ -11,10 +11,13 @@ use crate::contrato::{
     AcessoDoMotor, Ambiente, AmbienteEdicao, AmbienteEntrada, Aprovacao, Bot, BotEdicao, BotEntrada, Catalogo, ChaveDoMotor,
     DecisaoAprovacao, Erro, EscolhaDeAcesso, Esteira, ExecucaoDeRotina, ListaAcessos, ListaAmbientes, ListaAprovacoes, ListaBots,
     ListaExecucoes, ListaMensagens, ListaPassagens, ListaPendencias, ListaRotinas, ListaTarefas, ListaTarefasArquivadas, ListaTemplates,
-    ModoDeAcesso, MovimentoDaTarefa, MovimentoDaTarefaPara, PedidoPareamento, PedidoTurno, RespostaPareamento, RespostaTurno, Rotina,
-    RotinaEdicao, RotinaEntrada, Saude, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao, TemplateEntrada,
+    ModoDeAcesso, MovimentoDaTarefa, MovimentoDaTarefaPara, ParadaDaTarefa, PedidoPareamento, PedidoTurno, RespostaPareamento,
+    RespostaTurno, Rotina, RotinaEdicao, RotinaEntrada, Saude, Tarefa, TarefaEdicao, TarefaEntrada, Template, TemplateEdicao,
+    TemplateEntrada,
 };
 use crate::formulario_bot::motor_valido;
+
+mod canal;
 
 /// Quanto o pedido que guarda a chave de um motor pode levar. Para o Codex, o servidor roda o
 /// `codex login` antes de responder, e dá a ele até 30 segundos.
@@ -391,7 +394,8 @@ impl Api {
 
     /// `PATCH /v1/tarefas/:id`: só os campos presentes mudam, e `template_id` `Some(None)` vai como
     /// `null`, que tira o template. Rodando, 409 `tarefa_rodando`; trocar o bot depois da primeira
-    /// tentativa, 409 `tarefa_ja_rodou`.
+    /// tentativa, 409 `tarefa_ja_rodou`. Mudar o pedido em revisão humana ou depois de concluído,
+    /// 409 `pedido_da_entrega_bloqueado`.
     pub fn editar_tarefa(&self, credencial: &Credencial, tarefa_id: &str, edicao: &TarefaEdicao) -> Result<Tarefa, ErroApi> {
         self.alterar(credencial, &caminho_com_id("/v1/tarefas/", tarefa_id, "")?, edicao)
     }
@@ -418,10 +422,11 @@ impl Api {
     }
 
     /// `POST /v1/tarefas/:id/parar`: responde 204 sem corpo; sem tentativa em curso, 409
-    /// `sem_turno_ativo`. A tarefa parada chega pelo fluxo, em `tarefa_salva`.
-    pub fn parar_tarefa(&self, credencial: &Credencial, tarefa_id: &str) -> Result<(), ErroApi> {
+    /// `sem_turno_ativo`. Se outra tentativa já começou, 409 `tentativa_desatualizada`.
+    pub fn parar_tarefa(&self, credencial: &Credencial, tarefa_id: &str, tentativa: u64) -> Result<(), ErroApi> {
         let url = format!("{}{}", credencial.servidor, caminho_com_id("/v1/tarefas/", tarefa_id, "/parar")?);
-        ler_sem_corpo(self.agente.post(url).header("accept", "application/json").header("authorization", portador(credencial)).send_empty())
+        let pedido = self.agente.post(url).header("accept", "application/json").header("authorization", portador(credencial));
+        ler_sem_corpo(pedido.send_json(ParadaDaTarefa { tentativa }))
     }
 
     /// `GET /v1/tarefas/:id/passagens`: o histórico de colunas, em ordem crescente de `seq`.
@@ -641,7 +646,7 @@ mod testes {
             ("editar_tarefa", api.editar_tarefa(&credencial, ruim, &edicao).err()),
             ("mover_tarefa", api.mover_tarefa(&credencial, ruim, MovimentoDaTarefaPara::Pronta).err()),
             ("arquivar_tarefa", api.arquivar_tarefa(&credencial, ruim).err()),
-            ("parar_tarefa", api.parar_tarefa(&credencial, ruim).err()),
+            ("parar_tarefa", api.parar_tarefa(&credencial, ruim, 1).err()),
             ("listar_passagens", api.listar_passagens(&credencial, ruim).err()),
             ("listar_mensagens_da_tarefa", api.listar_mensagens_da_tarefa(&credencial, ruim).err()),
             ("listar_mensagens_anteriores_da_tarefa", api.listar_mensagens_anteriores_da_tarefa(&credencial, ruim, 3).err()),

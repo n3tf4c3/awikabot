@@ -368,7 +368,7 @@ impl Janela {
                         .flex_col()
                         .gap_3()
                         .child(div().text_color(tema::texto_secundario()).child(
-                            "O acesso de cada motor vale para os bots dele sem acesso próprio. A chave de API fica guardada no servidor: depois de guardada, ela não volta ao app.",
+                            "O acesso vale para os bots sem escolha própria. A chave fica no servidor e não volta ao app. Na versão nova do servidor, guardar uma chave bloqueia o terminal de todos os bots, mesmo se usarem assinatura.",
                         ))
                         .child(conteudo),
                 ),

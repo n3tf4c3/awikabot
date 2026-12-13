@@ -26,8 +26,9 @@ describe('contrato em Rust', () => {
     expect(gerado).toContain('#[derive(Clone, PartialEq, Serialize, Deserialize)]\n#[serde(rename_all = "camelCase")]\npub struct ChaveDoMotor {');
     expect(gerado).toContain('impl std::fmt::Debug for ChaveDoMotor {');
     expect(gerado).toContain('f.debug_struct("ChaveDoMotor").field("chave", &format_args!("<oculto>")).finish()');
-    // Só ele: os outros tipos seguem com o `Debug` derivado, que os testes do desktop usam.
-    expect(gerado.match(/impl std::fmt::Debug for /g)).toHaveLength(1);
+    expect(gerado).toContain('impl std::fmt::Debug for PerfilProfissional {');
+    expect(gerado).toContain('.field("memoria", &format_args!("<oculto>"))');
+    expect(gerado.match(/impl std::fmt::Debug for /g)).toHaveLength(2);
     expect(gerado).toContain('#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]\n#[serde(rename_all = "camelCase")]\npub struct EscolhaDeAcesso {');
   });
 

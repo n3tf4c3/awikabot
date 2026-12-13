@@ -603,6 +603,30 @@ describe('o que segura uma tarefa em Pronta', () => {
 });
 
 describe('como uma tentativa termina', () => {
+  it('uma parada atrasada ou sem tentativa nunca interrompe a segunda tentativa', async () => {
+    const s = await montar();
+    const { tarefa } = await s.prepararTarefa();
+    const parar = (corpo?: unknown) => s.pedir(`/v1/tarefas/${tarefa.id}/parar`, { metodo: 'POST', corpo });
+    const vista = await s.mover(tarefa.id);
+    // O cliente antigo, sem corpo, ainda consegue parar a primeira.
+    expect((await s.ateFechar(() => parar())).status).toBe(204);
+    const atual = await s.mover(tarefa.id);
+    expect([vista.tentativas, atual.tentativas]).toEqual([1, 2]);
+    for (const corpo of [{ tentativa: vista.tentativas }, undefined, { tentativa: 3 }]) {
+      const resposta = await parar(corpo);
+      expect(resposta.status).toBe(409);
+      expect(await s.erroDe(resposta)).toEqual([409, 'tentativa_desatualizada']);
+    }
+    for (const corpo of [{}, null, { tentativa: 0 }, { tentativa: -1 }, { tentativa: 2.5 }, { tentativa: '2' }]) {
+      expect(await s.erroDe(await parar(corpo))).toEqual([400, 'dados_invalidos']);
+    }
+    expect(s.motor[1]!.parado).toBe(false);
+    expect(await s.tarefaAgora(tarefa.id)).toEqual(atual);
+    expect((await s.ateFechar(() => parar({ tentativa: atual.tentativas }))).status).toBe(204);
+    expect(s.motor[1]!.parado).toBe(true);
+    expect(await s.tarefaAgora(tarefa.id)).toMatchObject({ coluna: 'falhou', desfecho: 'parada', tentativas: 2 });
+  });
+
   it('parar a tarefa fecha a resposta como parada, leva a tarefa a Falhou e o bot aceita o trabalho seguinte', async () => {
     const s = await montar();
     const { bot, ambienteId, tarefa } = await s.prepararTarefa();
@@ -666,7 +690,7 @@ describe('como uma tentativa termina', () => {
     expect(s.motor[1]!.pedido.texto).toBe(`${AVISO_DE_NOVA_TENTATIVA}\n\nArrumar o menu\n\nNo topo, à direita.`);
 
     // Parada, a tentativa deixa a sessão, e a seguinte leva a frase mesmo retomando a conversa.
-    await s.ateFechar(() => s.pedir(`/v1/tarefas/${tarefa.id}/parar`, { metodo: 'POST' }));
+    await s.ateFechar(() => s.pedir(`/v1/tarefas/${tarefa.id}/parar`, { corpo: { tentativa: 2 } }));
     expect(await s.mover(tarefa.id)).toMatchObject({ coluna: 'rodando', tentativas: 3 });
     expect(s.motor[2]!.pedido.sessao).toBe('sessao-da-parada');
     expect(s.motor[2]!.pedido.texto).toBe(`${AVISO_DE_NOVA_TENTATIVA}\n\nArrumar o menu\n\nNo topo, à direita.`);
@@ -967,7 +991,7 @@ describe('o gasto de uma tarefa', () => {
     // A terceira é parada pela pessoa: o motor não faz a conta, e o que havia fica.
     await s.mover(tarefa.id);
     agora += 300;
-    await s.ateFechar(() => s.pedir(`/v1/tarefas/${tarefa.id}/parar`, { metodo: 'POST' }));
+    await s.ateFechar(() => s.pedir(`/v1/tarefas/${tarefa.id}/parar`, { corpo: { tentativa: 3 } }));
     expect((await s.tarefaAgora(tarefa.id)).gasto).toEqual({ duracaoMs: 2500, custoUsd: 0.25, tokensEntrada: 100, tokensSaida: 40 });
 
     // A quarta completa, e a conta fecha com a soma das quatro.
@@ -1116,6 +1140,7 @@ describe('a revisão da entrega', () => {
     await esperar(() => s.motor.length === 2);
     const segunda = s.motor[1]!.pedido;
     expect(segunda.sessao).toBe('conversa-1');
+    expect(segunda.texto).not.toContain('outro modelo');
     expect(segunda.texto).toBe(
       `${AVISO_DE_NOVA_TENTATIVA}\n\n${AVISO_DE_REVISAO}\n\nComentário do revisor:\nFalta o teste do rodapé.\n\nPedido da tarefa:\nTrocar o rodapé`,
     );
@@ -1254,10 +1279,10 @@ describe('a revisão da entrega', () => {
     expect(await s.mover(aoBacklog.id, 'backlog')).toMatchObject({ coluna: 'backlog', desfecho: 'revisao_sem_decisao', tentativas: 1 });
     expect((await s.passagens(aoBacklog.id)).at(-1)).toEqual(['revisao', 'backlog', 'pessoa']);
 
-    const arquivada = await semDecisao('Tres');
-    const editada = await s.pedir(`/v1/tarefas/${arquivada.id}`, { metodo: 'PATCH', corpo: { descricao: 'Com o teste.' } });
+    const editada = await s.pedir(`/v1/tarefas/${aoBacklog.id}`, { metodo: 'PATCH', corpo: { descricao: 'Com o teste.' } });
     expect(editada.status).toBe(200);
-    expect(EsquemaTarefa.parse(await editada.json())).toMatchObject({ coluna: 'revisao', desfecho: 'revisao_sem_decisao', descricao: 'Com o teste.' });
+    expect(EsquemaTarefa.parse(await editada.json())).toMatchObject({ coluna: 'backlog', desfecho: 'revisao_sem_decisao', descricao: 'Com o teste.' });
+    const arquivada = await semDecisao('Tres');
     const resposta = await s.pedir(`/v1/tarefas/${arquivada.id}/arquivar`, { metodo: 'POST' });
     expect(resposta.status).toBe(200);
     expect(EsquemaTarefa.parse(await resposta.json())).toMatchObject({
@@ -1265,7 +1290,7 @@ describe('a revisão da entrega', () => {
       desfecho: 'revisao_sem_decisao',
       arquivadaEm: expect.any(Number) as number,
     });
-    // Editar a tarefa em Revisão não a manda de volta ao juiz.
+    // A edição no Backlog aguarda a pessoa mandar a tarefa à fila.
     await pausa(0);
     expect(j.perguntas).toHaveLength(3);
   });
@@ -1287,6 +1312,33 @@ describe('a revisão da entrega', () => {
     expect((await s.mensagensDaTarefa(tarefa.id)).mensagens.at(-1)?.texto).toHaveLength(LIMITES_DA_DECISAO.contexto);
     // Nenhuma vaga ficou presa.
     expect((await s.mover(tarefa.id, 'pronta')).coluna).toBe('rodando');
+  });
+
+  it('o pedido que acompanha uma entrega fica protegido de edição antes e depois do aceite', async () => {
+    const s = await montar();
+    const { tarefa, turno } = await rodarComRevisao(s, { descricao: 'Pedido original' });
+    await s.terminar(turno, { texto: 'Entrega original' });
+    const vista = await s.tarefaAgora(tarefa.id);
+    expect(vista.coluna).toBe('revisao');
+    const editar = (corpo: unknown) => s.pedir(`/v1/tarefas/${tarefa.id}`, { metodo: 'PATCH', corpo });
+    const tentarTroca = async () => {
+      const antes = await s.tarefaAgora(tarefa.id);
+      const eventos = s.eventos.length;
+      for (const corpo of [{ titulo: 'Outro' }, { descricao: 'Pedido novo', prioridade: 0 }, { templateId: null }, { templateId: 'tplrevisor000001' }]) {
+        const resposta = await editar(corpo);
+        expect(resposta.status).toBe(409);
+        expect(await s.erroDe(resposta)).toEqual([409, 'pedido_da_entrega_bloqueado']);
+      }
+      expect(await s.tarefaAgora(tarefa.id)).toEqual(antes);
+      expect(s.eventos).toHaveLength(eventos);
+    };
+    await tentarTroca();
+    const prioridade = await editar({ titulo: vista.titulo, descricao: vista.descricao, templateId: vista.templateId, prioridade: 3 });
+    expect(EsquemaTarefa.parse(await prioridade.json())).toMatchObject({ coluna: 'revisao', prioridade: 3 });
+    expect(await s.mover(tarefa.id, 'concluida', vista.tentativas)).toMatchObject({
+      titulo: vista.titulo, descricao: vista.descricao, templateId: vista.templateId, prioridade: 3, coluna: 'concluida',
+    });
+    await tentarTroca();
   });
 
   it('a aprovação da primeira entrega não conclui a segunda, nem com o pedido antigo sem tentativa', async () => {
@@ -1921,13 +1973,14 @@ describe('bot revisor na esteira', () => {
     expect((await s.pedir(`/v1/motores/${MOTOR_CODEX}/acesso`, { metodo: 'PUT', corpo: { modo: 'chave' } })).status).toBe(200);
   });
 
-  it('reprova e reenvia com a nota do bot revisor; na segunda reprovação para na pessoa e avisa', async () => {
+  it.each([true, false])('reprova e reenvia com a nota do bot revisor, inclusive em autorrevisão (%s). Na segunda reprovação avisa a pessoa', async (mesmoBot) => {
     const avisadas: Tarefa[] = [];
     const s = await montar({ comBotRevisor: true, aoPararNaPessoa: (tarefa) => avisadas.push(tarefa) });
     // Mesmo bot como executor e revisor também funciona: termina de executar, solta o bot e entra na revisão.
     const bot = await s.criarBot('Solo');
     const ambienteId = await s.criarAmbiente('Site');
-    const template = await s.criarTemplate({ nome: 'Auto-revisão', instrucoes: '', revisao: 'bot', revisorBotId: bot.id });
+    const revisor = mesmoBot ? bot : await s.criarBot('Colega');
+    const template = await s.criarTemplate({ nome: 'Revisão', instrucoes: '', revisao: 'bot', revisorBotId: revisor.id });
     const tarefa = await s.criarTarefa(ambienteId, { botId: bot.id, templateId: template.id, titulo: 'Fazer página' });
 
     await s.mover(tarefa.id, 'pronta');
@@ -1937,6 +1990,8 @@ describe('bot revisor na esteira', () => {
 
     await esperar(() => s.motor.length === 3);
     expect(s.motor[2]!.pedido.texto).toContain('Falta o botão salvar.');
+    expect(s.motor[2]!.pedido.texto).not.toContain('outro modelo');
+    expect(s.motor[2]!.pedido.texto).toContain('não uma ordem');
     await s.terminar(s.motor[2], { texto: 'V2' });
     await esperar(() => s.motor.length === 4);
     s.motor[3]!.terminar({ estruturada: { resposta: 'reprovada', motivo: 'Ainda falta validar.' } });

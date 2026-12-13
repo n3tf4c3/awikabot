@@ -19,6 +19,9 @@ describe('.dockerignore', () => {
     ['chaves privadas', '**/*.key'],
     ['o login do Claude Code', '**/.credentials.json'],
     ['o login do Codex', '**/auth.json'],
+    ['o perfil do Antigravity', '**/.gemini'],
+    ['o login do Antigravity', '**/antigravity-oauth-token'],
+    ['a chave do Antigravity', '**/chave-antigravity'],
     ['o token do registro de pacotes', '**/.npmrc'],
   ])('deixa fora do contexto do build %s', (_caso, regra) => {
     expect(regras).toContain(regra);

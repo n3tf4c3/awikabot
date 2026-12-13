@@ -82,6 +82,7 @@ mod testes {
             acesso: None,
             criado_em: 1,
             atualizado_em: 1,
+            especialidade: None,
             turno_ativo: false,
             tarefa_ativa: None,
         }

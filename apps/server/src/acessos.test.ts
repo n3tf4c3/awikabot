@@ -6,6 +6,8 @@ import { EsquemaListaAcessos, MOTOR_PADRAO } from '@awikabot/core';
 import { AcessosDosMotores } from './acessos';
 import { CATALOGO, MOTOR_ANTIGRAVITY, MOTOR_CODEX } from './catalogo';
 import { ajustarAmbiente } from './motor';
+import { criarAppDoGancho, Ganchos, type RespostaDoGancho } from './gancho';
+import type { GestorDeAprovacoes } from './aprovacoes';
 
 const raiz = mkdtempSync(path.join(os.tmpdir(), 'awikabot-acessos-'));
 afterAll(() => {
@@ -34,7 +36,7 @@ process.stdin.on('end', () => {
 
 let rodada = 0;
 /** Um servidor com a pasta do usuário dos motores, o Codex na pasta de sempre e a pasta dos acessos. */
-function montar(opcoes: { loginDaConta?: boolean; loginDoCodex?: 'falha' } = {}) {
+function montar(opcoes: { loginDaConta?: boolean; loginDoCodex?: 'falha'; semChaveInicial?: boolean; bloquearTerminal?: boolean; sessoesIsoladas?: boolean } = {}) {
   rodada += 1;
   const base = path.join(raiz, `rodada-${rodada}`);
   const casa = path.join(base, 'casa');
@@ -54,8 +56,11 @@ function montar(opcoes: { loginDaConta?: boolean; loginDoCodex?: 'falha' } = {})
     // Uma chave do Codex posta no ambiente do servidor não chega ao login por chave.
     OPENAI_API_KEY: 'chave-do-ambiente-do-servidor',
   };
+  if (opcoes.semChaveInicial) delete ambienteDoCodex.OPENAI_API_KEY;
   if (opcoes.loginDoCodex) ambienteDoCodex.FALSO_LOGIN = opcoes.loginDoCodex;
   const acessos = new AcessosDosMotores({
+    sessoesIsoladas: opcoes.sessoesIsoladas ?? false,
+    bloquearTerminal: opcoes.bloquearTerminal ?? false,
     pasta: path.join(base, 'acessos'),
     catalogo: CATALOGO,
     ambientes: { [MOTOR_PADRAO]: { HOME: casa }, [MOTOR_CODEX]: ambienteDoCodex, [MOTOR_ANTIGRAVITY]: { HOME: casa } },
@@ -65,6 +70,101 @@ function montar(opcoes: { loginDaConta?: boolean; loginDoCodex?: 'falha' } = {})
 }
 
 const CHAVE = 'sk-ant-chave-de-teste-0123456789';
+
+function provaDoGancho(acessos: AcessosDosMotores, aguardar?: () => Promise<void>) {
+  const ganchos = new Ganchos(acessos);
+  const cartoes: string[] = [];
+  const aprovacoes = {
+    async pedir({ ferramenta }: { ferramenta: string }) {
+      cartoes.push(ferramenta);
+      await aguardar?.();
+      return 'aprovar';
+    },
+  } as unknown as GestorDeAprovacoes;
+  const app = criarAppDoGancho({ ganchos, aprovacoes });
+  const registrar = (funcao?: string) => ganchos.registrar({ pasta: raiz, botId: 'teste', mensagemId: 'teste', ...(funcao && { funcao }) });
+  const perguntar = async (token: string, ferramenta = 'Bash') => {
+    const resposta = await app.request('/gancho', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-awika-turno': token },
+      body: JSON.stringify({ tool_name: ferramenta, tool_input: { file_path: 'nota.md', command: 'echo teste', content: 'ok' } }),
+    });
+    return (await resposta.json() as RespostaDoGancho).decisao;
+  };
+  return { ganchos, cartoes, registrar, perguntar };
+}
+
+describe('proteção do terminal compartilhado', () => {
+  it('recusa o terminal diante de um provisório de chave após queda, sem mexer no arquivo', async () => {
+    const { acessos, pasta } = montar({ semChaveInicial: true });
+    mkdirSync(pasta);
+    writeFileSync(path.join(pasta, 'modos.json.1.parcial'), '{}');
+    expect(acessos.terminalBloqueado()).toBe(false);
+    const arquivo = path.join(pasta, `chave-${MOTOR_PADRAO}.1.parcial`);
+    writeFileSync(arquivo, CHAVE);
+    const { registrar, perguntar, cartoes } = provaDoGancho(acessos);
+    expect(await perguntar(registrar())).toBe('deny');
+    expect(cartoes).toEqual([]);
+    expect(existsSync(arquivo)).toBe(true);
+  });
+
+  it('mantém o terminal fechado se a pasta de acessos está ilegível', () => {
+    const { acessos, pasta } = montar({ semChaveInicial: true });
+    writeFileSync(pasta, 'pasta inválida');
+    expect(acessos.terminalBloqueado()).toBe(true);
+  });
+
+  it.each([MOTOR_PADRAO, MOTOR_CODEX, MOTOR_ANTIGRAVITY])('uma chave de %s protege inclusive outros bots e turnos já abertos', async (motor) => {
+    const { acessos } = montar({ semChaveInicial: true });
+    const { ganchos, cartoes, registrar, perguntar } = provaDoGancho(acessos);
+    const antes = registrar();
+    const gravacao = acessos.guardarChave(motor, CHAVE);
+    expect(await perguntar(antes)).toBe('deny');
+    expect(await gravacao).toMatchObject({ chaveGuardada: true, modo: 'assinatura' });
+    const durante = registrar('programacao');
+    expect(await perguntar(durante)).toBe('deny');
+    expect(await perguntar(antes, 'FerramentaNova')).toBe('deny');
+    expect(await perguntar(durante, 'Read')).toBe('allow');
+    expect(await perguntar(durante, 'Write')).toBe('allow');
+    expect(cartoes).toEqual(['Write']);
+    acessos.apagarChave(motor);
+    expect(await perguntar(durante)).toBe('deny');
+    ganchos.remover(durante);
+    expect(await perguntar(antes)).toBe('allow');
+    expect(await acessos.guardarChave(motor, CHAVE)).toBe('terminal_em_uso');
+    ganchos.remover(antes);
+    expect(await acessos.guardarChave(motor, CHAVE)).toMatchObject({ chaveGuardada: true });
+  });
+
+  it('bloqueia por configuração ou chave de partida, inclusive para bots sem perfil', async () => {
+    for (const opcoes of [{}, { semChaveInicial: true, bloquearTerminal: true }]) {
+      const { acessos } = montar(opcoes);
+      const { cartoes, registrar, perguntar } = provaDoGancho(acessos);
+      expect(await perguntar(registrar())).toBe('deny');
+      expect(cartoes).toEqual([]);
+    }
+  });
+
+  it.each(['chave', 'fim'])('reconfere depois do cartão quando há %s enquanto a pessoa decide', async (mudanca) => {
+    const { acessos } = montar({ semChaveInicial: true });
+    const espera = Promise.withResolvers<void>();
+    const { ganchos, cartoes, registrar, perguntar } = provaDoGancho(acessos, () => espera.promise);
+    const token = registrar();
+    const resposta = perguntar(token);
+    await expect.poll(() => cartoes.length).toBe(1);
+    if (mudanca === 'fim') ganchos.remover(token);
+    else await acessos.guardarChave(MOTOR_PADRAO, CHAVE);
+    espera.resolve();
+    expect(await resposta).toBe('deny');
+  });
+
+  it('o ajuste remove variantes de caixa da variável e não altera o ambiente de entrada', () => {
+    const base = { Anthropic_Api_Key: 'marcador', ANTHROPIC_API_KEY: 'duplicado', PATH: 'teste' };
+    expect(ajustarAmbiente(base, { definir: {}, tirar: ['ANTHROPIC_API_KEY'] })).toEqual({ PATH: 'teste' });
+    expect(ajustarAmbiente(base, { definir: { ANTHROPIC_API_KEY: 'novo' }, tirar: [] })).toEqual({ PATH: 'teste', ANTHROPIC_API_KEY: 'novo' });
+    expect(base.Anthropic_Api_Key).toBe('marcador');
+  });
+});
 
 describe('acesso dos motores', () => {
   it('lista os motores de agente do catálogo, pela assinatura, sem chave e sem mexer no ambiente', () => {
@@ -110,10 +210,14 @@ describe('acesso dos motores', () => {
     await acessos.guardarChave(MOTOR_PADRAO, CHAVE);
     expect(acessos.escolher(MOTOR_PADRAO, 'chave')).toMatchObject({ acesso: { modo: 'chave' }, mudou: true });
     const ambienteDaPartida = { HOME: '/casa', ANTHROPIC_API_KEY: 'chave-do-ambiente-do-servidor' };
-    expect(ajustarAmbiente(ambienteDaPartida, acessos.ajusteDoTurno(MOTOR_PADRAO))).toEqual({ HOME: '/casa', ANTHROPIC_API_KEY: CHAVE });
+    const pelaChave = acessos.ajusteDoTurno(MOTOR_PADRAO);
+    if (pelaChave === 'sem_chave') throw new Error('chave guardada indisponível');
+    expect(ajustarAmbiente(ambienteDaPartida, pelaChave)).toEqual({ HOME: '/casa', ANTHROPIC_API_KEY: CHAVE });
 
     expect(acessos.escolher(MOTOR_PADRAO, 'assinatura')).toMatchObject({ acesso: { modo: 'assinatura', chaveGuardada: true }, mudou: true });
-    expect(ajustarAmbiente(ambienteDaPartida, acessos.ajusteDoTurno(MOTOR_PADRAO))).toEqual({ HOME: '/casa' });
+    const pelaConta = acessos.ajusteDoTurno(MOTOR_PADRAO);
+    if (pelaConta === 'sem_chave') throw new Error('assinatura exige chave');
+    expect(ajustarAmbiente(ambienteDaPartida, pelaConta)).toEqual({ HOME: '/casa' });
     // A escolha do mesmo modo de novo não muda nada.
     expect(acessos.escolher(MOTOR_PADRAO, 'assinatura')).toMatchObject({ mudou: false });
   });
@@ -124,6 +228,29 @@ describe('acesso dos motores', () => {
     acessos.escolher(MOTOR_ANTIGRAVITY, 'chave');
     expect(acessos.ajusteDoTurno(MOTOR_ANTIGRAVITY)).toEqual({ definir: { GEMINI_API_KEY: 'AIza-chave-do-gemini-de-teste' }, tirar: [] });
     expect(acessos.ajusteDoTurno(MOTOR_PADRAO)).toBeUndefined();
+  });
+
+  it.each([MOTOR_PADRAO, MOTOR_ANTIGRAVITY])('trocar de pasta em isolamento reinicia a sessão de %s', async (motor) => {
+    const { acessos } = montar({ sessoesIsoladas: true });
+    expect(montar().acessos.trocaAsConversas(motor)).toBe(false);
+    const resets: string[] = [];
+    const esquecer = (id: string) => resets.push(id);
+    await acessos.guardarChave(motor, CHAVE);
+    acessos.escolher(motor, 'chave', esquecer);
+    acessos.escolher(motor, 'chave', esquecer);
+    expect(resets).toEqual([motor]);
+    acessos.apagarChave(motor, esquecer);
+    expect(resets).toEqual([motor, motor]);
+  });
+
+  it('uma chave do Antigravity que sumiu não dá permissão para usar a conta Google', async () => {
+    const { acessos, pasta } = montar({ sessoesIsoladas: true });
+    await acessos.guardarChave(MOTOR_ANTIGRAVITY, 'chave-de-teste');
+    acessos.escolher(MOTOR_ANTIGRAVITY, 'chave');
+    rmSync(path.join(pasta, 'chave-antigravity'));
+    expect(acessos.acesso(MOTOR_ANTIGRAVITY)).toMatchObject({ modo: 'chave', chaveGuardada: false });
+    expect(acessos.ajusteDoTurno(MOTOR_ANTIGRAVITY, null)).toBe('sem_chave');
+    expect(acessos.ajusteDoTurno(MOTOR_ANTIGRAVITY, 'assinatura')).toEqual({ definir: {}, tirar: ['GEMINI_API_KEY'] });
   });
 
   it('apagar a chave em uso volta o motor para a assinatura', async () => {

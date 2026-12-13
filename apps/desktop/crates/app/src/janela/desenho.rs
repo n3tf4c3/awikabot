@@ -136,7 +136,37 @@ fn indicador(estado: Situacao, cor: gpui::Rgba) -> gpui::Div {
 /// O fantasminha de um bot, que flutua enquanto ele responde.
 fn fantasminha_do_bot(id: impl Into<ElementId>, bot: &Bot, situacao: Option<Situacao>, largura: f32) -> AnyElement {
     let figura = desenho::fantasminha(cor_de(bot), largura, olhar_na_lista(situacao));
-    if situacao == Some(Situacao::Respondendo) { desenho::flutuando(id, figura).into_any_element() } else { figura.into_any_element() }
+    let figura =
+        if situacao == Some(Situacao::Respondendo) { desenho::flutuando(id, figura).into_any_element() } else { figura.into_any_element() };
+    com_emblema(bot, figura, 12.)
+}
+
+fn com_emblema(bot: &Bot, figura: AnyElement, tamanho: f32) -> AnyElement {
+    let Some(p) = &bot.especialidade else { return figura };
+    div()
+        .relative()
+        .flex_none()
+        .child(figura)
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .right(px(-4.))
+                .rounded_full()
+                .bg(tema::elevado())
+                .size(px(tamanho + 5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(tamanho))
+                .text_color(tema::texto_forte())
+                .child(p.emblema.clone()),
+        )
+        .into_any_element()
+}
+
+pub(super) fn nome_com_emblema(bot: &Bot) -> String {
+    bot.especialidade.as_ref().map_or_else(|| bot.nome.clone(), |p| format!("{} {}", p.emblema, bot.nome))
 }
 
 fn cor_do_desfecho(estado: AprovacaoEstado) -> gpui::Rgba {
@@ -210,7 +240,10 @@ impl Janela {
             let situacao = situacao_do_bot(bot, &sessao.aprovacoes);
             let cor = cor_de(bot);
             let fundo = tema::superficie_do_bot(cor);
-            let rotulo = situacao.map_or_else(|| nome_do_motor(sessao.catalogo.as_ref(), &bot.motor), |s| s.rotulo().to_owned());
+            let rotulo = situacao.map_or_else(
+                || bot.especialidade.as_ref().map_or_else(|| nome_do_motor(sessao.catalogo.as_ref(), &bot.motor), |p| p.titulo.clone()),
+                |s| s.rotulo().to_owned(),
+            );
             let legenda = if escolhido { tema::legenda(fundo) } else { tema::legenda(tema::painel()) };
             div()
                 .id(("bot", indice))
@@ -284,7 +317,19 @@ impl Janela {
                     .children(bots),
             )
             // Entre os bots e os ambientes: a lista de bots cede o espaço, e o que está embaixo não sai do lugar.
-            .child(self.desenhar_entrada_de_pendencias(sessao, false, cx))
+            .when(compacta, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .child(self.entrada_kanban(sessao, true, cx))
+                        .child(self.desenhar_entrada_de_pendencias(sessao, false, cx).flex_1()),
+                )
+            })
+            .when(!compacta, |d| {
+                d.child(self.entrada_kanban(sessao, false, cx)).child(self.desenhar_entrada_de_pendencias(sessao, false, cx))
+            })
             // Ancorada embaixo: o topo da lateral e o rodapé ficam onde as provas visuais clicam.
             .child(self.desenhar_ambientes(sessao, compacta, cx))
             .child(
@@ -423,6 +468,7 @@ impl Janela {
                     .gap_1()
                     .children(bots),
             )
+            .child(self.entrada_kanban(sessao, true, cx))
             .child(div().w_full().py_1().flex().justify_center().child(self.desenhar_entrada_de_pendencias(sessao, true, cx)))
             .child(
                 div()
@@ -769,10 +815,15 @@ impl Janela {
                         .on_click(cx.listener(|janela, _, _, cx| janela.buscar_pedidos_agora(cx))),
                 )
         });
+        let sugestao = sessao.destino_sugerido(cx);
         let acao = if respondendo(bot, &sessao.conversa) {
             botao("parar", if sessao.parando { "Parando…" } else { "Parar" }, false)
                 .debug_selector(|| "parar".into())
                 .on_click(cx.listener(|janela, _, _, cx| janela.parar(cx)))
+        } else if let Some(destino) = sugestao {
+            botao("sugerir-delegacao", format!("Delegar · {}", destino.titulo), true)
+                .debug_selector(|| "sugerir-delegacao".into())
+                .on_click(cx.listener(move |janela, _, _, cx| janela.mostrar_equipes(destino, cx)))
         } else {
             botao("enviar", "Enviar", true)
                 .debug_selector(|| "enviar".into())
@@ -782,7 +833,10 @@ impl Janela {
         };
         let faixa = tema::superficie_do_bot(cor_do_bot);
         let gradiente = gpui::linear_gradient(90., gpui::linear_color_stop(faixa, 0.), gpui::linear_color_stop(tema::painel(), 1.));
-        let identificacao = motor_e_modelo(sessao.catalogo.as_ref(), bot);
+        let mut identificacao = motor_e_modelo(sessao.catalogo.as_ref(), bot);
+        if let Some(p) = &bot.especialidade {
+            identificacao = format!("{} · {identificacao}", p.titulo);
+        }
         let foco = sessao.compositor.focus_handle(cx).is_focused(window);
 
         // Sem largura mínima zero, um texto longo empurra a coluna para fora da janela em vez de quebrar.
@@ -803,7 +857,7 @@ impl Janela {
                     .bg(gradiente)
                     .border_b_1()
                     .border_color(cor_do_bot.opacity(0.18))
-                    .child(figura)
+                    .child(com_emblema(bot, figura, 20.))
                     .child(
                         div()
                             .flex_1()
@@ -840,6 +894,14 @@ impl Janela {
                                 )
                             }),
                     )
+                    .child({
+                        let pediu = sessao.conversa.mensagens.last().is_some_and(|m| {
+                            m.papel == MensagemPapel::Bot && m.estado == MensagemEstado::Completa && m.texto.trim() == "[expo:status]"
+                        });
+                        botao("abrir-cofre", if pediu { "Consultar Expo" } else { "Cofre" }, pediu)
+                            .debug_selector(|| "abrir-cofre".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.abrir_expo(cx)))
+                    })
                     .child(
                         botao("editar-bot", "Editar", false)
                             .debug_selector(|| "editar-bot".into())
@@ -902,6 +964,7 @@ impl Janela {
             .children(sem_pedidos)
             .children(aviso)
             .children(recusa)
+            .children(sugestao.filter(|_| sessao.escolhendo_equipe).map(|destino| Self::escolha_da_equipe(sessao, destino, cx)))
             .child(
                 div()
                     .flex_none()

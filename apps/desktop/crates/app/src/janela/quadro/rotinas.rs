@@ -160,6 +160,7 @@ impl Janela {
     pub(super) fn abrir_rotinas(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         sessao.sair_da_tela_de_templates();
+        sessao.sair_da_tela_do_canal();
         let Lugar::Quadro(aberto) = &mut sessao.lugar else { return };
         if aberto.rotinas.is_some() {
             return;
@@ -972,6 +973,10 @@ impl Janela {
             ))
             .child(ambiente)
             .child(bot)
+            .children(sessao.bots.iter().find(|b| b.id==formulario.bot_id)
+                .and_then(|b|b.especialidade.as_ref()).filter(|p|p.funcao=="agenda").map(|_|texto_pequeno(
+                    "Agendador · Escolha Sem template e configure o canal deste ambiente. Ao ligar, a rotina fixa os responsáveis. Só as etapas seguintes usam IA.",
+                    tema::estado_de_aviso()).whitespace_normal()))
             .child(template)
             .child(prioridade)
             .child(frequencia)

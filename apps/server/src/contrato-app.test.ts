@@ -7,7 +7,10 @@ import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { serve } from '@hono/node-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { EsquemaAmbiente, EsquemaEsteira, EsquemaListaMensagens, EsquemaTarefa, type Aprovacao, type Evento } from '@awikabot/core';
+import {
+  EsquemaAmbiente, EsquemaBiblioteca, EsquemaBot, EsquemaCanal, EsquemaPerfilProfissional, EsquemaEsteira, EsquemaListaMensagens, EsquemaSugestaoDoCanal, EsquemaTarefa,
+  EsquemaExecucaoDeRotina, EsquemaRotina, type Aprovacao, type Evento,
+} from '@awikabot/core';
 import { criarApi, type Api, type Buscar } from '../../mobile/src/lib/api';
 import { aprovacoesDoBot, ehAprovacao, intercalarAprovacoes, situacaoDoBot } from '../../mobile/src/lib/aprovacoes';
 import { prepararAviso, type Permissao, type RecursosDoAviso } from '../../mobile/src/lib/aviso-push';
@@ -31,6 +34,7 @@ import { criarCodigo, enderecosDeAviso, LimitadorDeTentativas } from './disposit
 import { Esteira } from './esteira';
 import { Barramento } from './eventos';
 import { criarAppDoGancho, Ganchos } from './gancho';
+import { criarJuiz } from './juiz';
 import { comAcesso } from './motor';
 import { criarMotorSimulado, USO_SIMULADO } from './motor-simulado';
 import { GestorDeTurnos } from './turnos';
@@ -53,18 +57,27 @@ const acessos = new AcessosDosMotores({
 });
 // Como em produção: o gestor chama a esteira quando um turno termina, e ela nasce logo depois dele.
 const fila: { esteira: Esteira | null } = { esteira: null };
+const motorDeTeste = comAcesso(criarMotorSimulado({ atrasoMs: 10 }), (motor, acesso) => acessos.ajusteDoTurno(motor, acesso));
+const gancho = { ganchos, comando: 'o motor simulado não executa o gancho', porta: (servidorDoGancho.address() as AddressInfo).port };
 const turnos = new GestorDeTurnos({
   banco,
   barramento,
-  motor: comAcesso(criarMotorSimulado({ atrasoMs: 10 }), (motor, acesso) => acessos.ajusteDoTurno(motor, acesso)),
+  motor: motorDeTeste,
   limite: 4,
   pastaDosBots: pasta,
   aoLiberar: () => fila.esteira?.despachar(),
-  aprovacoes: { ganchos, aprovacoes, comando: 'o motor simulado não executa o gancho', porta: (servidorDoGancho.address() as AddressInfo).port },
+  aprovacoes: { ...gancho, aprovacoes },
 });
-const esteira = new Esteira({ banco, turnos, barramento, raiz: pasta });
+const esteira = new Esteira({
+  banco, turnos, barramento, raiz: pasta, pastaDoDecisor: path.join(pasta, 'decisor'),
+  criarBotRevisor: ({ bot, pasta, instrucoes, permitirLeitura, aoUso }) =>
+    criarJuiz({
+      motor: motorDeTeste, motorId: bot.motor, modelo: bot.modelo, esforco: bot.esforco, acesso: bot.acesso,
+      pasta, instrucoes, permitirLeitura, aoUso, gancho,
+    }),
+});
 fila.esteira = esteira;
-const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, agenda: { agora: Date.now, reprogramar: () => undefined }, aprovacoes, limitador: new LimitadorDeTentativas(), acessos, intervaloPingMs: 50 });
+const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, agenda: { agora: Date.now, reprogramar: () => undefined }, aprovacoes, limitador: new LimitadorDeTentativas(), acessos, intervaloPingMs: 50, motoresEmProva: ['antigravity'] });
 
 const buscar: Buscar = (url, pedido) => fetch(url, pedido);
 const buscarFluxo: BuscarFluxo = (url, pedido) => fetch(url, pedido) as unknown as ReturnType<BuscarFluxo>;
@@ -85,6 +98,18 @@ async function esperar(condicao: () => boolean, limiteMs = 5000): Promise<void> 
 }
 const doTipo = <T extends Evento['tipo']>(tipo: T) => eventos.filter((e): e is Extract<Evento, { tipo: T }> => e.tipo === tipo);
 
+// O celular não chama as rotas de ambiente. Outro cliente as percorre pela rede com um token pareado.
+function pedidosDiretos(token: string) {
+  return async (metodo: string, caminho: string, corpo?: unknown): Promise<{ status: number; corpo: unknown }> => {
+    const resposta = await fetch(`${base}${caminho}`, {
+      method: metodo,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      ...(corpo === undefined ? {} : { body: JSON.stringify(corpo) }),
+    });
+    return { status: resposta.status, corpo: resposta.status === 204 ? null : await resposta.json() };
+  };
+}
+
 beforeAll(async () => {
   servidor = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 }) as Server;
   await new Promise<void>((pronto) => servidor.once('listening', () => pronto()));
@@ -100,10 +125,12 @@ beforeAll(async () => {
 
 afterAll(async () => {
   fluxo?.parar();
+  await turnos.pararTodos();
   servidorDoGancho.closeAllConnections();
   servidorDoGancho.close();
   servidor.closeAllConnections();
   await new Promise<void>((fim) => servidor.close(() => fim()));
+  banco.close();
   rmSync(pasta, { recursive: true, force: true });
 });
 
@@ -139,7 +166,9 @@ describe('cliente do app contra o servidor', () => {
     });
     expect(bot).toMatchObject({ motor: 'claude-code', modelo: 'fable', esforco: 'low' });
     // O Codex, pronto, entra na lista de motores do formulário, com os modelos e esforços dele.
-    expect(motoresParaCriar(catalogo).map((opcao) => opcao.valor)).toEqual(['claude-code', 'codex']);
+    expect(motoresParaCriar(catalogo).map((opcao) => opcao.valor)).toEqual(['claude-code', 'codex', 'antigravity']);
+    expect(motoresParaCriar(catalogo)[2]?.rotulo).toBe('Antigravity (em teste)');
+    expect(catalogo.motores[2]).toMatchObject({ pronto: false, emProva: true, papeis: ['worker'] });
     expect(opcoesDeModelo(catalogo, 'codex').map((opcao) => opcao.valor)).toEqual(['', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna']);
     const editado = await api.editarBot(bot.id, { nome: 'Scout 2', modelo: null, esforco: null });
     // A edição do celular não manda a cor, e ela continua a do bot.
@@ -395,15 +424,7 @@ describe('cliente do app contra o servidor', () => {
 
   it('uma tarefa da esteira, vista pelo app que ainda não tem quadro', async () => {
     const botId = (await api.listarBots()).bots[0]!.id;
-    // O app não tem rota de ambiente nem de tarefa: quem as cria aqui é outro cliente, com o mesmo token.
-    const direto = async (metodo: string, caminho: string, corpo?: unknown): Promise<{ status: number; corpo: unknown }> => {
-      const resposta = await fetch(`${base}${caminho}`, {
-        method: metodo,
-        headers: { authorization: `Bearer ${sessao!.token}`, 'content-type': 'application/json' },
-        ...(corpo === undefined ? {} : { body: JSON.stringify(corpo) }),
-      });
-      return { status: resposta.status, corpo: resposta.status === 204 ? null : await resposta.json() };
-    };
+    const direto = pedidosDiretos(sessao!.token);
     const criarTarefa = async (ambienteId: string, entrada: { titulo: string; descricao?: string }) => {
       const criada = await direto('POST', `/v1/ambientes/${ambienteId}/tarefas`, { botId, ...entrada });
       expect(criada.status).toBe(201);
@@ -534,6 +555,155 @@ describe('cliente do app contra o servidor', () => {
     // Nada da esteira fica pendente para os casos seguintes.
     expect((await api.listarAprovacoes()).aprovacoes).toEqual([]);
     expect(EsquemaEsteira.parse((await direto('GET', '/v1/esteira')).corpo)).toEqual({ andando: true });
+  });
+
+  async function prepararCanal(nome: string) {
+    const pareado = await api.parear(base, { codigo: criarCodigo(banco), nome: 'Canal de teste' });
+    const direto = pedidosDiretos(pareado.token);
+    const ambiente = EsquemaAmbiente.parse((await direto('POST', '/v1/ambientes', { nome })).corpo);
+    const editor = EsquemaBot.parse((await direto('POST', '/v1/bots', { nome: 'Editor' })).corpo);
+    const revisor = EsquemaBot.parse((await direto('POST', '/v1/bots', { nome: 'Revisor' })).corpo);
+    const membros = [editor.id, revisor.id];
+    const caminho = `/v1/ambientes/${ambiente.id}/canal`;
+    const canal = async (rota = '', dados?: unknown) => {
+      const resposta = await direto(dados === undefined ? 'GET' : 'POST', caminho + rota, dados);
+      expect(resposta.status).toBe(200);
+      return EsquemaCanal.parse(resposta.corpo);
+    };
+    return { direto, ambiente, editor, revisor, membros, caminho, canal };
+  }
+
+  it('o contrato mantém a origem do pedido quando a rotina já foi apagada', async () => {
+    const { direto, ambiente, editor, revisor, membros, canal } = await prepararCanal('Boletim agendado');
+    for (const [bot, funcao, proxima] of [[editor, 'agenda', 'redacao'], [revisor, 'redacao', '']] as const) {
+      const perfil = { funcao, proxima, titulo: funcao, versao: 0, skill: 'Preparar o boletim', memoria: '' };
+      expect((await direto('PATCH', '/v1/bots/' + bot.id, { perfil })).status).toBe(200);
+    }
+    await canal('', { membros, liderId: null });
+    const rotina = EsquemaRotina.parse((await direto('POST', '/v1/rotinas', {
+      ambienteId: ambiente.id, botId: editor.id, titulo: 'Preparar boletim', descricao: 'Resumir a semana',
+      frequencia: 'de_hora_em_hora', fuso: 'UTC',
+    })).corpo);
+    const rota = '/v1/rotinas/' + rotina.id;
+    const disparo = EsquemaExecucaoDeRotina.parse((await direto('POST', rota + '/rodar')).corpo);
+    expect(disparo.resultado).toBe('criada');
+    await expect.poll(async () => (await canal()).pedidos[0]?.etapas[1]?.coluna).toBe('concluida');
+    const pedido = (await canal()).pedidos[0]!;
+    expect(pedido.etapas[0]!.tarefaId).toBe(disparo.tarefaId);
+    expect((await direto('DELETE', rota)).status).toBe(204);
+    for (const [i, etapa] of pedido.etapas.entries()) {
+      const tarefa = EsquemaTarefa.parse((await direto('GET', '/v1/tarefas/' + etapa.tarefaId)).corpo);
+      expect(tarefa.rotinaId).toBeNull();
+      expect(tarefa.canal).toEqual({ pedidoId: pedido.id, etapa: i + 1, deRotina: true });
+    }
+  });
+
+  it('editar uma profissão mantém a memória no perfil e a distribuição por função não cria tarefas', async () => {
+    const { direto, editor, revisor, membros, caminho, canal } = await prepararCanal('Especialistas');
+    const lista = EsquemaBiblioteca.parse((await direto('GET', '/v1/profissoes')).corpo).profissoes;
+    const perfil = { funcao: 'redacao', titulo: 'Autor', versao: 0, proxima: 'revisao', memoria: 'Linha reservada', skill: 'Texto reservado' };
+    const rota = '/v1/bots/' + editor.id;
+    expect(lista.map((p) => p.funcao)).toContain(perfil.funcao);
+    expect((await direto('PATCH', rota, { perfil: { ...perfil, ferramentas: ['Bash'] } })).status).toBe(400);
+    const alterado = await direto('PATCH', rota, { perfil });
+    expect(EsquemaBot.parse(alterado.corpo).especialidade).toMatchObject({ versao: 1, funcao: 'redacao' });
+    expect(JSON.stringify(alterado.corpo)).not.toMatch(/reservad|memoria|skill/);
+    expect(EsquemaPerfilProfissional.parse((await direto('GET', rota + '/perfil')).corpo)).toEqual({ ...perfil, versao: 1 });
+    expect((await direto('PATCH', rota, { perfil })).corpo).toEqual({ erro: 'perfil_desatualizado' });
+    await canal('', { membros, liderId: null });
+    const plano = () => direto('POST', caminho + '/distribuir', { inicio: editor.id });
+    expect((await plano()).corpo).toEqual({ erro: 'funcao_ausente' });
+    await direto('PATCH', '/v1/bots/' + revisor.id, { perfil: { ...perfil, proxima: '', funcao: 'revisao' } });
+    expect(EsquemaSugestaoDoCanal.parse((await plano()).corpo).ordem).toEqual(membros);
+    const porFuncao = (dados: object) => direto('POST', caminho + '/distribuir', dados);
+    for (const invalida of [{}, { funcao: 'outra' }, { inicio: editor.id, funcao: 'revisao' }, { funcao: 'revisao', texto: 'privado' }]) {
+      expect((await porFuncao(invalida)).status).toBe(400);
+    }
+    expect(EsquemaSugestaoDoCanal.parse((await porFuncao({ funcao: 'redacao' })).corpo).ordem).toEqual(membros);
+    expect(EsquemaSugestaoDoCanal.parse((await porFuncao({ funcao: 'revisao' })).corpo).ordem).toEqual([revisor.id]);
+    expect((await canal()).pedidos).toHaveLength(0);
+  });
+
+  it('uma sugestão inválida ou iniciada com outra liderança fica sem efeito no canal', async () => {
+    const { direto, editor, revisor, membros, caminho, canal } = await prepararCanal('Mudança de liderança');
+    await canal('', { membros, liderId: editor.id });
+    const sugerir = (texto: string) => direto('POST', caminho + '/sugerir', { texto });
+    await expect(sugerir('!juiz invalida')).resolves.toMatchObject({ status: 409, corpo: { erro: 'lider_indisponivel' } });
+    // O motor só termina quando o aparelho pede a parada. Trocar a liderança enquanto decide torna
+    // a consulta desatualizada mesmo que a lista de membros ainda seja a mesma.
+    const anterior = sugerir('!juiz demora');
+    await esperar(() => turnos.ativo(editor.id));
+    try {
+      await canal('', { membros, liderId: revisor.id });
+    } finally {
+      expect((await direto('POST', `/v1/bots/${editor.id}/turnos/atual/parar`)).status).toBe(204);
+    }
+    await expect(anterior).resolves.toMatchObject({ status: 409, corpo: { erro: 'canal_desatualizado' } });
+    expect(await canal()).toMatchObject({ membros, liderId: revisor.id, pedidos: [] });
+  });
+
+  it('canal pela rede, da sugestão até o repasse, uso do fluxo e parada', { timeout: 15_000 }, async () => {
+    const { direto, editor, revisor, membros, caminho, canal } = await prepararCanal('Lançamento');
+    const pedido = async (id: string) => (await canal()).pedidos.find((p) => p.id === id)!;
+    const aguardarEtapas = async (id: string, colunas: string[]) =>
+      expect.poll(async () => (await pedido(id)).etapas.map((etapa) => etapa.coluna), { timeout: 5000 }).toEqual(colunas);
+
+    expect(await canal()).toEqual({ membros: [], liderId: null, fluxos: [], pedidos: [] });
+    const configuracao = { membros, liderId: revisor.id };
+    expect(await canal('', configuracao)).toMatchObject(configuracao);
+    const texto = 'Escreva a primeira nota.';
+    const sugestao = await direto('POST', caminho + '/sugerir', { texto });
+    expect(sugestao.status).toBe(200);
+    // O simulado escolhe o primeiro membro. Só a confirmação da pessoa gera trabalho.
+    const { ordem } = EsquemaSugestaoDoCanal.parse(sugestao.corpo);
+    expect(ordem).toEqual([editor.id]);
+    expect((await canal()).pedidos).toEqual([]);
+    const envio = { chave: 'envio-inicial', texto, ordem };
+    const primeiro = (await canal('/pedidos', envio)).pedidos[0]!;
+    expect((await canal('/pedidos', envio)).pedidos.map((p) => p.id)).toEqual([primeiro.id]);
+    await aguardarEtapas(primeiro.id, ['concluida']);
+    const inicial = (await pedido(primeiro.id)).etapas[0]!;
+    expect(inicial.resposta).toContain(texto);
+    const repasse = { pedidoId: primeiro.id, tarefaId: inicial.tarefaId, botId: revisor.id };
+    expect((await canal('/repassar', repasse)).pedidos[0]!.ordem).toEqual(membros);
+    await aguardarEtapas(primeiro.id, ['concluida', 'concluida']);
+    const revisao = (await pedido(primeiro.id)).etapas[1]!;
+    const tarefa = EsquemaTarefa.parse((await direto('GET', `/v1/tarefas/${revisao.tarefaId}`)).corpo);
+    expect(tarefa.botId).toBe(revisor.id);
+    expect(tarefa.descricao).toContain(JSON.stringify(inicial.resposta));
+    expect(tarefa.canal).toEqual({ pedidoId: primeiro.id, etapa: 2 });
+
+    // Reutiliza a ordem, nunca o pedido ou os resultados da execução anterior.
+    const salvar = { pedidoId: primeiro.id, tarefaId: revisao.tarefaId, nome: 'Redigir e conferir' };
+    const salvo = (await canal('/fluxos', salvar)).fluxos[0]!;
+    expect(salvo).toMatchObject({ nome: salvar.nome, ordem: membros });
+    const novo = { chave: 'outra-nota', texto: 'Prepare o boletim.', ordem: salvo.ordem };
+    const segundo = (await canal('/pedidos', novo)).pedidos[0]!;
+    await aguardarEtapas(segundo.id, ['concluida', 'concluida']);
+    const pronto = await pedido(segundo.id);
+    expect(pronto.etapas.map((e) => e.botId)).toEqual(membros);
+    expect(pronto.etapas[1]!.resposta).toContain(novo.texto);
+    expect(pronto.etapas[1]!.resposta).not.toContain(texto);
+
+    // A marca mantém a primeira etapa em curso até a parada. A segunda nunca deve iniciar.
+    const espera = (await canal('/pedidos', { ...novo, chave: 'parar-nota', texto: '!demora escrevendo' })).pedidos[0]!;
+    await aguardarEtapas(espera.id, ['rodando']);
+    const { tarefaId, tentativa } = (await pedido(espera.id)).etapas[0]!;
+    const parada = await canal('/parar', { pedidoId: espera.id, tarefaId, tentativa });
+    expect(parada.pedidos[0]).toMatchObject({ id: espera.id, parado: true });
+    await aguardarEtapas(espera.id, ['falhou']);
+    for (const id of membros) {
+      const conversa = EsquemaListaMensagens.parse((await direto('GET', `/v1/bots/${id}/mensagens`)).corpo);
+      expect(conversa.mensagens).toEqual([]);
+    }
+  });
+
+  it('o celular cria pelo catálogo um bot executor no motor em prova', async () => {
+    const lista = motoresParaCriar(await api.catalogo());
+    const bot = await api.criarBot({
+      nome: 'Amostra', motor: lista[2]!.valor, modelo: null, esforco: null, acesso: 'assinatura', instrucoes: '', cor: 'lavanda',
+    });
+    expect(bot.motor).toBe('antigravity');
   });
 
   it('desparear revoga o token: a API e o fluxo passam a ser recusados', async () => {

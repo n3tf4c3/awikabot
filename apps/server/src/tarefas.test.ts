@@ -354,7 +354,7 @@ describe('arquivar tarefa', () => {
 });
 
 describe('editar tarefa', () => {
-  it('muda só o que a edição traz, em qualquer coluna menos Rodando', () => {
+  it('muda só o que a edição traz e preserva o pedido depois da conclusão', () => {
     const template = novoTemplate({ nome: 'Testador', instrucoes: '', revisao: 'nenhuma' });
     const tarefa = criar({ descricao: 'Antes', templateId: template.id }, 1000);
     expect(aceita(editarTarefa(banco, tarefa.id, { prioridade: 3 }, 2000))).toMatchObject({
@@ -372,16 +372,19 @@ describe('editar tarefa', () => {
     expect(aceita(editarTarefa(banco, tarefa.id, { templateId: template.id })).templateId).toBe(template.id);
     expect(aceita(editarTarefa(banco, tarefa.id, { prioridade: 0 }))).toMatchObject({ prioridade: 0, templateId: template.id });
 
-    for (const coluna of ['pronta', 'falhou', 'concluida'] as const) {
+    for (const coluna of ['pronta', 'falhou'] as const) {
       porNaColuna(tarefa.id, coluna);
       expect(aceita(editarTarefa(banco, tarefa.id, { descricao: coluna }))).toMatchObject({ coluna, descricao: coluna });
     }
+    porNaColuna(tarefa.id, 'concluida');
+    expect(recusada(editarTarefa(banco, tarefa.id, { descricao: 'concluida' }))).toBe('pedido_da_entrega_bloqueado');
+    expect(aceita(editarTarefa(banco, tarefa.id, { prioridade: 2 }))).toMatchObject({ coluna: 'concluida', descricao: 'falhou', prioridade: 2 });
     // A edição não move a tarefa nem grava passagem.
     expect(listarPassagens(banco, tarefa.id)).toHaveLength(1);
 
     porNaColuna(tarefa.id, 'rodando');
     expect(recusada(editarTarefa(banco, tarefa.id, { descricao: 'no meio do turno' }))).toBe('tarefa_rodando');
-    expect(obterTarefa(banco, tarefa.id)?.descricao).toBe('concluida');
+    expect(obterTarefa(banco, tarefa.id)?.descricao).toBe('falhou');
   });
 
   it('o bot só troca antes da primeira tentativa', () => {
@@ -1055,8 +1058,9 @@ describe('a revisão de uma tarefa', () => {
       expect(ultima(noBacklog.id)).toEqual(['revisao', 'backlog', 'pessoa', null]);
 
       const editada = comNota();
-      expect(aceita(editarTarefa(banco, editada.id, { descricao: 'Com o teste.' }))).toMatchObject({ coluna: 'revisao', desfecho, descricao: 'Com o teste.' });
-      // Ficar onde está não é movimento.
+      expect(recusada(editarTarefa(banco, editada.id, { descricao: 'Com o teste.' }))).toBe('pedido_da_entrega_bloqueado');
+      expect(aceita(editarTarefa(banco, editada.id, { prioridade: 3 }))).toMatchObject({ coluna: 'revisao', desfecho, prioridade: 3 });
+      expect(aceita(editarTarefa(banco, noBacklog.id, { descricao: 'Com o teste.' }))).toMatchObject({ coluna: 'backlog', desfecho, descricao: 'Com o teste.' });
       expect(moverTarefa(banco, editada.id, 'pronta', 9000).ok).toBe(true);
 
       const arquivada = comNota();

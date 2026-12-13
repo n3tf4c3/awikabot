@@ -250,6 +250,55 @@ const MIGRACOES: string[] = [
   CREATE INDEX tarefas_arquivadas_por_ambiente ON tarefas (ambiente_id, arquivada_em DESC, id DESC)
     WHERE arquivada_em IS NOT NULL;
   `,
+  // O canal usa a pasta do ambiente. O pedido guarda a ordem autorizada e a chave de reenvio.
+  // Só nasce uma etapa por vez. A entrega é a resposta da tarefa concluída, que já é imutável.
+  `
+  CREATE TABLE canais (
+    ambiente_id TEXT PRIMARY KEY REFERENCES ambientes (id) ON DELETE CASCADE,
+    membros TEXT NOT NULL,
+    lider_id TEXT REFERENCES bots (id)
+  ) STRICT;
+  CREATE TABLE pedidos_canal (
+    id TEXT PRIMARY KEY,
+    ambiente_id TEXT NOT NULL REFERENCES canais (ambiente_id),
+    chave TEXT NOT NULL,
+    texto TEXT NOT NULL,
+    ordem_inicial TEXT NOT NULL,
+    ordem TEXT NOT NULL,
+    aguarda TEXT REFERENCES tarefas (id),
+    parado INTEGER NOT NULL DEFAULT 0,
+    criado_em INTEGER NOT NULL,
+    UNIQUE (ambiente_id, chave)
+  ) STRICT;
+  CREATE INDEX pedidos_por_canal ON pedidos_canal (ambiente_id, criado_em DESC, id DESC);
+  CREATE INDEX repasses_pendentes ON pedidos_canal (aguarda) WHERE aguarda IS NOT NULL;
+  CREATE TABLE etapas_canal (
+    tarefa_id TEXT PRIMARY KEY REFERENCES tarefas (id),
+    pedido_id TEXT NOT NULL REFERENCES pedidos_canal (id),
+    posicao INTEGER NOT NULL,
+    UNIQUE (pedido_id, posicao)
+  ) STRICT;
+  CREATE TABLE fluxos_canal (
+    id TEXT PRIMARY KEY,
+    ambiente_id TEXT NOT NULL REFERENCES canais (ambiente_id),
+    nome TEXT NOT NULL,
+    ordem TEXT NOT NULL,
+    UNIQUE (ambiente_id, nome)
+  ) STRICT;
+  `,
+  `
+  CREATE TABLE perfis_bot (
+    bot_id TEXT PRIMARY KEY REFERENCES bots(id),
+    funcao TEXT NOT NULL,
+    titulo TEXT NOT NULL,
+    proxima TEXT NOT NULL,
+    versao INTEGER NOT NULL CHECK(versao > 0),
+    skill TEXT NOT NULL,
+    memoria TEXT NOT NULL
+  ) STRICT;
+  ALTER TABLE pedidos_canal ADD COLUMN compartilhamento TEXT;
+  ALTER TABLE rotinas ADD COLUMN ordem_canal TEXT;
+  `,
 ];
 
 /** A versão do esquema que este servidor grava: o `user_version` depois de todas as migrações. */
@@ -284,6 +333,13 @@ const OBJETOS_DO_ESQUEMA: readonly { tipo: 'table' | 'index'; nome: string }[] =
   { tipo: 'table', nome: 'tarefa_passagens' },
   { tipo: 'table', nome: 'rotinas' },
   { tipo: 'table', nome: 'rotina_execucoes' },
+  { tipo: 'table', nome: 'canais' },
+  { tipo: 'table', nome: 'pedidos_canal' },
+  { tipo: 'table', nome: 'etapas_canal' },
+  { tipo: 'table', nome: 'fluxos_canal' },
+  { tipo: 'table', nome: 'perfis_bot' },
+  { tipo: 'index', nome: 'pedidos_por_canal' },
+  { tipo: 'index', nome: 'repasses_pendentes' },
   { tipo: 'index', nome: 'aprovacoes_pendentes' },
   { tipo: 'index', nome: 'aprovacoes_por_mensagem' },
   { tipo: 'index', nome: 'tarefas_por_ambiente' },

@@ -3,10 +3,12 @@ import { MOTOR_PADRAO, pendenciaDaTarefa, TIPOS_DE_PENDENCIA, type Esteira as Es
 import { pastaDoAmbiente } from './ambientes';
 import type { Banco } from './banco';
 import { obterBot, type BotInterno } from './bots';
+import { avancarCanais, haRepassePronto, papelNoCanal } from './canais';
 import { motorDecide } from './catalogo';
 import { ultimaRespostaDaTarefa } from './conversa';
 import { subirEscada, type Decisor, type Pergunta } from './decisao';
 import type { Barramento } from './eventos';
+import { consultarLider } from './lider';
 import type { UsoDoMotor } from './motor';
 import { NOTAS_SEM_DECISAO, NOTAS_SEM_DECISAO_BOT, perguntaDaRevisao, semDecisao, vereditoDaEscada, type Veredito } from './revisao';
 import {
@@ -113,12 +115,27 @@ export class Esteira {
     this.aoPararNaPessoa = deps.aoPararNaPessoa ?? null;
     // A tarefa que espera em Pronta foi posta lá antes desta partida: pode ser de antes de uma
     // queda, ou de um backup restaurado. Quem decide se ela roda agora é a pessoa.
-    this.andando = !haTarefaPronta(this.banco);
+    this.andando = !haTarefaPronta(this.banco) && !haRepassePronto(this.banco);
     this.paradaEm = this.andando ? null : (deps.agora ?? Date.now)();
   }
 
   estado(): EstadoDaEsteira {
     return { andando: this.andando };
+  }
+
+  /** O líder sugere a ordem, sem usar a pasta do ambiente, pedir aprovações ou enfileirar tarefas. */
+  async sugerirEquipe(liderId: string, membros: string[], pedido: string, sinal: AbortSignal): Promise<string[] | null> {
+    const criar = this.criarBotRevisor;
+    if (!criar) return null;
+    const decisor = (bot: BotInterno) => criar({
+      bot,
+      instrucoes: bot.instrucoes,
+      permitirLeitura: false,
+      pasta: this.pastaDoDecisor,
+      // A sugestão antecede o pedido do canal. Nenhuma tarefa recebe esse gasto.
+      aoUso: () => {},
+    });
+    return consultarLider(this.banco, this.turnos, decisor, liderId, membros, pedido, sinal);
   }
 
   /** Desde quando a esteira espera a pessoa para andar; `null` se ela anda. É uma das pendências. */
@@ -174,6 +191,9 @@ export class Esteira {
     if (this.turnos.saindo()) return;
     const pastasEmEspera = new Set<string>();
     this.revisar(pastasEmEspera);
+    for (const tarefa of avancarCanais(this.banco)) {
+      this.barramento.publicar({ tipo: 'tarefa_salva', tarefa: tarefaParaContrato(tarefa) });
+    }
     for (const tarefa of proximasProntas(this.banco)) {
       // A de bot ocupado e a de ambiente ocupado esperam sem segurar as de trás, que são de outro
       // bot e de outro ambiente.
@@ -188,7 +208,7 @@ export class Esteira {
           tarefa,
           // A pasta sai do id do ambiente, que o servidor gerou: nada vindo do app entra no caminho.
           pasta: pastaDoAmbiente(this.raiz, tarefa.ambienteId),
-          instrucoes: instrucoesDaTarefa(bot.instrucoes, template?.instrucoes ?? null),
+          instrucoes: instrucoesDaTarefa(bot.instrucoes, template?.instrucoes ?? papelNoCanal(this.banco, tarefa.id)),
           // A tarefa foi lida antes de o começo apagar o que a revisão apontou: o texto ainda o leva.
           texto: textoDaTentativa(tarefa),
         });
@@ -227,7 +247,8 @@ export class Esteira {
 
       if (porBot) {
         const bot = template.revisorBotId === null ? null : obterBot(this.banco, template.revisorBotId);
-        if (!bot || !motorDecide(bot.motor) || this.criarBotRevisor === null) {
+        if (!bot || (bot.especialidade && bot.especialidade.funcao !== 'revisao')
+          || !motorDecide(bot.motor) || this.criarBotRevisor === null) {
           this.gravar(tarefa.id, semDecisao(NOTAS_SEM_DECISAO_BOT.semRevisor));
           continue;
         }

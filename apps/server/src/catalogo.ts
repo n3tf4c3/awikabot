@@ -95,6 +95,14 @@ export function motorDoCatalogo(id: string, catalogo: Catalogo = CATALOGO): Moto
   return catalogo.motores.find((motor) => motor.id === id) ?? null;
 }
 
+/** A permissão é desta instância. O catálogo de produção nunca muda. */
+export function catalogoDoServidor(emProva: readonly string[] = []): Catalogo {
+  return {
+    motores: CATALOGO.motores.map((motor) =>
+      !motor.pronto && motorParaCriarBot(motor.id, CATALOGO, emProva) ? { ...motor, emProva: true } : motor),
+  };
+}
+
 /**
  * Um bot só nasce num motor que conversa e usa ferramentas, e que está pronto, ou em prova neste
  * servidor (`AWIKA_MOTORES_EM_PROVA`).

@@ -151,6 +151,7 @@ fn mensagem_do_erro(operacao: Operacao, nome: &str, erro: &ErroApi) -> (String, 
         // A lista da tela dizia que havia chave; outro aparelho pode tê-la apagado.
         "sem_chave" => ("Guarde uma chave de API deste motor antes de escolher esse acesso.".to_owned(), true),
         "motor_em_uso" => (format!("Um bot do {nome} está respondendo. Espere a resposta terminar e tente de novo."), false),
+        "terminal_em_uso" => ("Há um turno com terminal autorizado. Aguarde o fim dele para guardar a chave.".to_owned(), false),
         "chave_nao_guardada" => {
             ("O servidor não conseguiu guardar a chave. Tente de novo; se continuar, confira o servidor.".to_owned(), false)
         }
@@ -501,6 +502,7 @@ mod testes {
                 "O servidor não aceitou a chave: ela tem de ter de 8 a 512 caracteres, sem espaços nem acentos.",
             ),
             (recusa(409, "motor_em_uso"), "Um bot do Claude Code está respondendo. Espere a resposta terminar e tente de novo."),
+            (recusa(409, "terminal_em_uso"), "Há um turno com terminal autorizado. Aguarde o fim dele para guardar a chave."),
             (ErroApi::Rede("recusada".into()), "Sem resposta do servidor. Confira a rede e tente de novo."),
         ] {
             motores.pedir_guardar("claude-code", "sk-ant-12345678").expect("o pedido sai");

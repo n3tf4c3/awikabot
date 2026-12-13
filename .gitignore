@@ -9,6 +9,9 @@ coverage/
 # O compose do ensaio de um motor em prova: aponta para a chave em deploy/.env, mas uma chave
 # escrita nele por engano também não entra.
 deploy/compose.prova.yaml
+.gemini/
+antigravity-oauth-token
+chave-antigravity
 
 # Relatórios de auditoria e dumps ficam fora do Git.
 relatorios/

@@ -14,10 +14,13 @@ import { BackupRecusado, conferirBanco, fazerBackup } from './backup';
 import { abrirBanco, EsquemaIncompleto, EsquemaMaisNovo, type Banco } from './banco';
 import { marcarInterrompidas } from './conversa';
 import { criarCodigo, LimitadorDeTentativas, listarDispositivos, revogar, revogarTodos } from './dispositivos';
-import { ambienteDoMotor, EnvInvalida, lerEnv, lerEnvDoGancho, lerPastaDoBot, type Env } from './env';
+import { ambienteDoMotor, ambienteDoPodman, EnvInvalida, lerEnv, lerEnvDoGancho, lerPastaDoBot, type Env } from './env';
+import { executarIsolado } from './executor-isolado';
+import { opcoesIsoladas, raizDaAssinatura, type Isolamento } from './isolamento';
+import { criarMotorIsolado } from './motor-isolado';
 import { Esteira } from './esteira';
 import { Barramento } from './eventos';
-import { CATALOGO, esforcoValido, MOTOR_ANTIGRAVITY, MOTOR_CODEX, motorDoCatalogo } from './catalogo';
+import { CATALOGO, esforcoValido, MOTOR_ANTIGRAVITY, MOTOR_CODEX, motorDoCatalogo, motorParaCriarBot } from './catalogo';
 import { EsquemaPergunta, subirEscada, type Pergunta } from './decisao';
 import { criarJuiz } from './juiz';
 import { decidirNoGanchoDoAntigravity } from './configuracao-antigravity';
@@ -26,6 +29,7 @@ import { configuracaoGerenciada, gerenciadaInstalada } from './configuracao-moto
 import { criarAppDoGancho, executarGancho, Ganchos } from './gancho';
 import { comAcesso, despacharPorMotor, type Motor } from './motor';
 import { criarMotorAntigravity } from './motor-antigravity';
+import { contextoProfissional, reconstituirPerfis } from './profissoes';
 import { criarMotorClaudeCode } from './motor-claude-code';
 import { criarMotorCodex } from './motor-codex';
 import { criarMotorSimulado } from './motor-simulado';
@@ -56,7 +60,7 @@ const comandoDoGanchoDoAntigravity = (): string => `${comandoDoGancho()}-antigra
  * Os motores deste processo, depois de conferir a configuração gerenciada. Cada turno roda no motor
  * pedido; o simulado, só de teste, responde por todos.
  */
-function criarMotores(env: Env): Motor {
+function criarMotores(env: Env, somente?: string): Motor {
   const ganchoGerenciado = env.AWIKA_GANCHO === 'gerenciado';
   if (ganchoGerenciado && env.AWIKA_MOTOR === 'claude-code' && !gerenciadaInstalada(comandoDoGancho())) {
     // Sem o gancho instalado, o motor rodaria sem ninguém para perguntar. Melhor não subir.
@@ -72,7 +76,9 @@ function criarMotores(env: Env): Motor {
     ? criarMotorSimulado()
     : despacharPorMotor({
         [MOTOR_PADRAO]: criarMotorClaudeCode({ binario: env.AWIKA_CLAUDE_BIN, ambiente: ambienteDoMotor(process.env, 'claude-code'), ganchoGerenciado }),
-        [MOTOR_CODEX]: criarMotorCodex({ binario: env.AWIKA_CODEX_BIN, ambiente: ambienteDoMotor(process.env, 'codex'), configuracaoGerenciada: ganchoGerenciado }),
+        ...(!somente || somente === MOTOR_CODEX ? {
+          [MOTOR_CODEX]: criarMotorCodex({ binario: env.AWIKA_CODEX_BIN, ambiente: ambienteDoMotor(process.env, 'codex'), configuracaoGerenciada: ganchoGerenciado }),
+        } : {}),
         [MOTOR_ANTIGRAVITY]: criarMotorAntigravity({
           binario: env.AWIKA_AGY_BIN,
           ambiente: ambienteDoMotor(process.env, 'antigravity'),
@@ -87,11 +93,19 @@ function criarMotores(env: Env): Motor {
  * O acesso de cada motor, escolhido pelo app: a assinatura ou uma chave de API, guardadas em
  * `acessos/`, fora do banco e do backup.
  */
-function criarAcessos(env: Env): AcessosDosMotores {
+function criarAcessos(env: Env, opcoes: Isolamento | null): AcessosDosMotores {
+  const isolado = opcoes !== null;
+  const dados = path.resolve(env.AWIKA_DADOS);
   return new AcessosDosMotores({
-    pasta: path.join(env.AWIKA_DADOS, 'acessos'),
+    sessoesIsoladas: isolado,
+    bloquearTerminal: isolado || env.AWIKA_TERMINAL === 'bloqueado',
+    pasta: path.join(dados, 'acessos'),
     catalogo: CATALOGO,
-    ambientes: {
+    ambientes: isolado ? {
+      [MOTOR_PADRAO]: { HOME: dados, CLAUDE_CONFIG_DIR: path.join(raizDaAssinatura(opcoes, MOTOR_PADRAO), 'claude') },
+      [MOTOR_CODEX]: { HOME: dados, CODEX_HOME: path.join(raizDaAssinatura(opcoes, MOTOR_CODEX), 'codex'), PATH: '/usr/local/bin:/usr/bin:/bin' },
+      [MOTOR_ANTIGRAVITY]: {},
+    } : {
       [MOTOR_PADRAO]: ambienteDoMotor(process.env, 'claude-code'),
       [MOTOR_CODEX]: ambienteDoMotor(process.env, 'codex'),
       [MOTOR_ANTIGRAVITY]: ambienteDoMotor(process.env, 'antigravity'),
@@ -101,13 +115,27 @@ function criarAcessos(env: Env): AcessosDosMotores {
 }
 
 /** Os motores com o acesso aplicado a cada turno: o do bot, se ele escolheu um, ou o do motor, que é também o do juiz. */
-function criarMotoresComAcesso(env: Env, acessos: AcessosDosMotores): Motor {
-  return comAcesso(criarMotores(env), (motor, acesso) => acessos.ajusteDoTurno(motor, acesso));
+function criarMotoresComAcesso(env: Env) {
+  const opcoes = env.AWIKA_ISOLAMENTO === 'podman' ? opcoesIsoladas(env, process.platform, process.getuid?.()) : null;
+  const acessos = criarAcessos(env, opcoes);
+  const base = opcoes ? despacharIsolado(env, opcoes) : criarMotores(env);
+  const motor = comAcesso(base, (motor, acesso) => acessos.ajusteDoTurno(motor, acesso));
+  return { acessos, motor };
+}
+
+function despacharIsolado(env: Env, opcoes: Isolamento): Motor {
+  const motor = criarMotorIsolado(opcoes, ambienteDoPodman(process.env));
+  return despacharPorMotor({
+    [MOTOR_PADRAO]: motor,
+    [MOTOR_CODEX]: motor,
+    ...(motorParaCriarBot(MOTOR_ANTIGRAVITY, CATALOGO, env.AWIKA_MOTORES_EM_PROVA) ? { [MOTOR_ANTIGRAVITY]: motor } : {}),
+  });
 }
 
 function servir(env: Env, banco: Banco): void {
-  const acessos = criarAcessos(env);
-  const motor = criarMotoresComAcesso(env, acessos);
+  const pastaDePerfis = path.join(env.AWIKA_DADOS, 'especialistas');
+  reconstituirPerfis(banco, pastaDePerfis);
+  const { acessos, motor } = criarMotoresComAcesso(env);
   const interrompidas = marcarInterrompidas(banco);
   expirarPendentesNaPartida(banco);
   // A tarefa que rodava vira falha da tentativa. Nada volta a rodar sozinho, nem ela, nem as da fila.
@@ -130,7 +158,7 @@ function servir(env: Env, banco: Banco): void {
       }
     });
   }
-  const ganchos = new Ganchos();
+  const ganchos = new Ganchos(acessos);
   // As pastas dos bots e as dos ambientes moram na mesma raiz, que é a que o backup leva.
   const trabalho = path.join(env.AWIKA_DADOS, 'trabalho');
   // O gestor chama a esteira, e a esteira precisa do gestor: ela nasce logo depois dele.
@@ -185,6 +213,7 @@ function servir(env: Env, banco: Banco): void {
         esforco: pedido.bot.esforco,
         pasta: pedido.pasta,
         instrucoes: pedido.instrucoes,
+        ...(pedido.bot.especialidade && { contextoPrivado: contextoProfissional(banco, pedido.bot.id, 'parecer') }),
         permitirLeitura: pedido.permitirLeitura,
         gancho: ganchoDoDecisor,
         aoUso: pedido.aoUso,
@@ -203,6 +232,7 @@ function servir(env: Env, banco: Banco): void {
   const agenda = new Agenda({ banco, publicar: (evento) => barramento.publicar(evento), despachar: () => daAgenda.despachar() });
   agenda.iniciar();
   const app = criarApp({
+    pastaDePerfis,
     versao: pacote.version,
     banco,
     barramento,
@@ -303,7 +333,7 @@ async function julgar(env: Env, opcoes: string[]): Promise<void> {
     return;
   }
 
-  const motor = criarMotoresComAcesso(env, criarAcessos(env));
+  const { motor } = criarMotoresComAcesso(env);
   const ganchos = new Ganchos();
   const servidorDoGancho = serve({ fetch: criarAppDoGancho({ ganchos, aprovacoes: null }).fetch, hostname: '127.0.0.1', port: 0 }) as Server;
   await new Promise<void>((pronto) => servidorDoGancho.once('listening', () => pronto()));
@@ -435,7 +465,15 @@ function conferirArquivoDoBanco(arquivo: string | undefined): void {
 }
 
 const [comando = 'servir', argumento] = process.argv.slice(2);
-if (comando === 'gancho') {
+if (comando === 'turno-isolado') {
+  try {
+    const env = lerEnvOuSair();
+    if (env.AWIKA_MOTOR !== 'claude-code' || env.AWIKA_GANCHO !== 'gerenciado' || env.AWIKA_ISOLAMENTO !== 'local') process.exit(1);
+    await executarIsolado((id) => criarMotores(env, id), comandoDoGancho());
+  } catch {
+    process.exit(1);
+  }
+} else if (comando === 'gancho') {
   // Chamado pelo motor antes de cada ferramenta. Não abre o banco nem lê a configuração do servidor.
   await executarGancho(lerEnvDoGancho(process.env));
 } else if (comando === 'gancho-antigravity') {

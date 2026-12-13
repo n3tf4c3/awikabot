@@ -39,7 +39,9 @@ use crate::bandeja::{self, DaBandeja};
 use crate::campo::{CampoDeTexto, Confirmado};
 use crate::tema;
 
+mod delegacao;
 mod desenho;
+mod expo;
 mod formulario_bot;
 mod motores;
 mod pareamento;
@@ -216,6 +218,9 @@ struct FocoDoCartao {
 
 /// A sessão em uso: o que veio do cofre ou do pareamento, mais o que está na tela.
 struct SessaoAberta {
+    expo: Option<Box<expo::Painel>>,
+    abertura_expo: u64,
+    historico_expo: Vec<String>,
     credencial: Credencial,
     bots: ListaDeBots,
     rodada_dos_bots: u64,
@@ -227,6 +232,7 @@ struct SessaoAberta {
     terminados: TurnosTerminados,
     /// O que a pessoa está escrevendo para cada bot. O campo mostra o do bot selecionado.
     rascunhos: Rascunhos,
+    escolhendo_equipe: bool,
     /// A sessão dona dos rascunhos guardados no disco.
     dona: Dona,
     /// Os rascunhos mudaram depois da última gravação no disco.
@@ -347,6 +353,10 @@ fn mensagem_do_erro(erro: &ErroApi) -> SharedString {
         Some(match codigo {
             "codigo_invalido" => "Código inválido ou vencido. Gere outro no servidor.",
             "muitas_tentativas" => "Muitas tentativas erradas. O servidor bloqueou o pareamento por alguns minutos.",
+            "perfil_em_uso" => {
+                "O bot tem um turno, um pedido ou uma rotina ativa. Conclua o trabalho ou desligue a rotina antes de mudar o perfil."
+            }
+            "perfil_desatualizado" => "Outro aparelho alterou o perfil. Reabra a edição para ver a versão atual.",
             "turno_em_andamento" => "O bot ainda está respondendo.",
             "limite_de_turnos" => "O servidor já está com o máximo de respostas em andamento.",
             "nao_encontrado" => "Este bot não existe mais no servidor.",
@@ -513,6 +523,7 @@ impl Janela {
             carregando_anteriores: false,
             terminados: TurnosTerminados::default(),
             rascunhos,
+            escolhendo_equipe: false,
             dona,
             rascunhos_por_gravar: false,
             _gravacao_dos_rascunhos: None,
@@ -535,6 +546,9 @@ impl Janela {
             retomando: false,
             formulario: None,
             motores: None,
+            expo: None,
+            abertura_expo: 0,
+            historico_expo: Vec::new(),
             pendencias: None,
             aberturas_dos_motores: 0,
             catalogo: None,
@@ -652,7 +666,9 @@ impl Janela {
 
     fn selecionar(&mut self, credencial: &Credencial, bot_id: String, cx: &mut Context<Self>) {
         let Some(sessao) = self.sessao_de(credencial) else { return };
+        sessao.escolhendo_equipe = false;
         if sessao.selecionado.as_deref() != Some(bot_id.as_str()) {
+            sessao.expo = None;
             // O que está no campo é do bot que sai de cena: fica guardado com ele, e o campo passa a
             // mostrar o rascunho do bot que entra. Assim o texto de um nunca é enviado ao outro.
             let no_campo = sessao.compositor.read(cx).texto().to_owned();
@@ -696,8 +712,12 @@ impl Janela {
         let texto = sessao.compositor.read(cx).texto();
         // A recusa vale enquanto o texto recusado estiver no campo.
         let sem_recusa = texto.is_empty() && sessao.avisos_de_envio.remove(bot_id).is_some();
-        sessao.rascunhos_por_gravar |= sessao.rascunhos.editar(bot_id, texto);
-        if sem_recusa {
+        let mudou = sessao.rascunhos.editar(bot_id, texto);
+        sessao.rascunhos_por_gravar |= mudou;
+        if mudou {
+            sessao.escolhendo_equipe = false;
+        }
+        if sem_recusa || mudou {
             cx.notify();
         }
         self.agendar_gravacao_dos_rascunhos(cx);
@@ -866,6 +886,18 @@ impl Janela {
 
     /// Enter no campo e o botão "Enviar" chegam aqui, e seguem a mesma regra.
     fn enviar(&mut self, cx: &mut Context<Self>) {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        if let Some(destino) = sessao.destino_sugerido(cx) {
+            self.mostrar_equipes(destino, cx);
+            return;
+        }
+        self.enviar_aqui(cx);
+    }
+
+    fn enviar_aqui(&mut self, cx: &mut Context<Self>) {
+        if let Tela::Sessao(sessao) = &mut self.tela {
+            sessao.escolhendo_equipe = false;
+        }
         let Some((credencial, envio)) = self.comecar_envio(cx) else { return };
         let (do_pedido, bot_id, pedido) = (credencial.clone(), envio.bot_id().to_owned(), PedidoTurno { texto: envio.texto().to_owned() });
         self.em_segundo_plano(
@@ -1306,6 +1338,7 @@ impl Janela {
                 }
                 // A tarefa aberta segue os eventos dela: a conversa, os pedidos e o histórico.
                 self.tarefa_aberta_do_fluxo(credencial, &evento, &no_quadro, cx);
+                self.canal_do_fluxo(&evento, cx);
                 if evento == Evento::Ressincronizar {
                     // O servidor avisou que este aparelho perdeu eventos: tudo é buscado de novo.
                     self.carregar_bots(credencial, cx);
@@ -1324,11 +1357,12 @@ impl Janela {
     fn campos_em_ordem(&self, cx: &App) -> Vec<FocusHandle> {
         let campos: Vec<&Entity<CampoDeTexto>> = match &self.tela {
             Tela::Pareamento(tela) => vec![&tela.servidor, &tela.codigo, &tela.nome],
+            Tela::Sessao(sessao) if let Some(painel) = &sessao.expo => painel.campos(),
             // A lista "Precisa de você" não tem campo: o teclado fica na janela.
             Tela::Sessao(sessao) if sessao.pendencias.is_some() => Vec::new(),
             Tela::Sessao(sessao) => match (&sessao.motores, &sessao.formulario, &sessao.formulario_do_quadro) {
                 (Some(motores), ..) => motores.chaves.iter().map(|chave| &chave.campo).collect(),
-                (None, Some(formulario), _) => vec![&formulario.nome, &formulario.modelo, &formulario.instrucoes],
+                (None, Some(formulario), _) => formulario.campos(),
                 (None, None, Some(formulario)) => formulario.campos(),
                 // A tela de templates: os dois campos do formulário, ou nenhum, na lista.
                 (None, None, None) if sessao.tela_de_templates().is_some() => {
@@ -1338,6 +1372,7 @@ impl Janela {
                 (None, None, None) if sessao.tela_de_rotinas().is_some() => {
                     sessao.tela_de_rotinas().map(TelaDeRotinas::campos).unwrap_or_default()
                 }
+                (None, None, None) if let Some(canal) = sessao.tela_do_canal() => canal.campo().into_iter().collect(),
                 (None, None, None) => match sessao.lugar {
                     Lugar::Conversa => vec![&sessao.compositor],
                     // O quadro não tem campo: o campo de mensagem não está na tela.
@@ -1426,11 +1461,13 @@ impl Janela {
 
     /// Esc fecha o que está por cima, uma camada por vez: a lista "Precisa de você", a tela
     /// "Motores" ou o formulário de bot; sem eles, o formulário do quadro; e, no quadro, a tarefa
-    /// arquivada aberta, a lista de arquivadas e a tarefa aberta, nessa ordem. Na conversa e nas
-    /// colunas, não faz nada.
+    /// arquivada aberta, a lista de arquivadas e a tarefa aberta, nessa ordem. Na conversa,
+    /// dispensa a escolha do ambiente sem enviar nem apagar o rascunho.
     fn cancelar(&mut self, _: &Cancelar, _: &mut Window, cx: &mut Context<Self>) {
-        let Tela::Sessao(sessao) = &self.tela else { return };
-        if sessao.pendencias.is_some() {
+        let Tela::Sessao(sessao) = &mut self.tela else { return };
+        if sessao.expo.is_some() {
+            self.fechar_expo(cx);
+        } else if sessao.pendencias.is_some() {
             self.fechar_pendencias(cx);
         } else if sessao.motores.is_some() {
             self.fechar_motores(cx);
@@ -1440,8 +1477,13 @@ impl Janela {
             self.fechar_camada_de_templates(cx);
         } else if sessao.tela_de_rotinas().is_some() {
             self.fechar_camada_de_rotinas(cx);
+        } else if sessao.tela_do_canal().is_some() {
+            self.fechar_camada_do_canal(cx);
         } else if sessao.formulario_do_quadro.is_some() {
             self.fechar_formulario_do_quadro(cx);
+        } else if matches!(sessao.lugar, Lugar::Conversa) && sessao.escolhendo_equipe {
+            sessao.escolhendo_equipe = false;
+            cx.notify();
         } else {
             self.fechar_camada_do_quadro(cx);
         }
@@ -1665,6 +1707,7 @@ impl Render for Janela {
         }
         let conteudo = match &self.tela {
             Tela::Pareamento(tela) => self.desenhar_pareamento(tela, cx),
+            Tela::Sessao(sessao) if let Some(painel) = &sessao.expo => self.desenhar_expo(sessao, painel, cx),
             Tela::Sessao(sessao) => {
                 let central = match (&sessao.pendencias, &sessao.motores, &sessao.formulario, &sessao.formulario_do_quadro) {
                     (Some(pendencias), ..) => self.desenhar_pendencias(sessao, pendencias, cx),

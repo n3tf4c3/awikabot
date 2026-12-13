@@ -2,6 +2,7 @@
 # Restaura um backup do awikabot, rodado no host, com o servidor parado.
 #
 #   deploy/restaurar.sh <awikabot-<data>.tar>
+#   deploy/restaurar.sh --isolado <dados> <arquivo.tar>
 #
 # Só restaura num volume que ainda não tem o banco nem as pastas de bots e as
 # conversas do motor que vêm no arquivo: nunca escreve por cima de um servidor com
@@ -23,6 +24,11 @@
 #   COMPOSE_PROJECT_NAME=awikabot-ensaio AWIKA_SUBREDE=172.28.0.0/16 AWIKA_PORTA_HOST=8799 \
 #     deploy/restaurar.sh <arquivo.tar>
 set -eu
+
+if [ "${1:-}" = --isolado ]; then
+  [ $# -eq 3 ] || { echo "uso: $0 --isolado <dados> <arquivo.tar>" >&2; exit 64; }
+  exec python3 -I "$(dirname -- "$0")/backup-isolado.py" restaurar "$2" "$3"
+fi
 
 [ $# -eq 1 ] || { echo "uso: $0 <arquivo.tar>" >&2; exit 64; }
 arquivo=$1

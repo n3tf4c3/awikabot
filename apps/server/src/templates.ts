@@ -80,7 +80,7 @@ function revisorValido(
   if (dados.revisao !== 'bot') return true;
   if (dados.revisorBotId === null) return false;
   const bot = obterBot(banco, dados.revisorBotId);
-  if (!bot || !motorDecide(bot.motor)) return false;
+  if (!bot || !motorDecide(bot.motor) || (bot.especialidade && bot.especialidade.funcao !== 'revisao')) return false;
   if (dados.revisorTemplateId !== null) {
     if (dados.id !== undefined && dados.revisorTemplateId === dados.id) return false;
     if (!obterTemplate(banco, dados.revisorTemplateId)) return false;

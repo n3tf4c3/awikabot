@@ -440,6 +440,7 @@ describe('ambientes', () => {
 describe('tarefas', () => {
   const id = 'abcdefgh12345678';
   const tarefa = {
+    canal: null,
     id,
     ambienteId: id,
     botId: id,
@@ -520,6 +521,18 @@ describe('tarefas', () => {
       expect(EsquemaMovimentoDaTarefa.safeParse({ para }).success, String(para)).toBe(false);
     }
     expect(EsquemaMovimentoDaTarefa.safeParse({}).success).toBe(false);
+  });
+
+  it('agrupa as etapas válidas e aceita tarefa avulsa de um servidor anterior', () => {
+    expect(EsquemaTarefa.parse({ ...tarefa, canal: undefined }).canal).toBeNull();
+    const canal = { pedidoId: tarefa.id, etapa: LIMITES.etapasDoCanal };
+    expect(EsquemaTarefa.parse({ ...tarefa, canal }).canal).toEqual(canal);
+    const agendado = { ...canal, deRotina: true };
+    expect(EsquemaTarefa.parse({ ...tarefa, rotinaId: null, canal: agendado }).canal).toEqual(agendado);
+    expect(EsquemaTarefa.safeParse({ ...tarefa, canal: { ...canal, deRotina: 'sim' } }).success).toBe(false);
+    for (const etapa of [0, 1.5, LIMITES.etapasDoCanal + 1]) {
+      expect(EsquemaTarefa.safeParse({ ...tarefa, canal: { ...canal, etapa } }).success).toBe(false);
+    }
   });
 
   it('a tarefa aceita as seis colunas, a de revisão inclusive, e um desfecho que o cliente não conhece', () => {

@@ -19,6 +19,7 @@
 //! - **R5.** `esteira_mudou` sempre vale; a resposta de ler ou de retomar a esteira só vale se a
 //!   revisão da esteira não mudou desde o pedido.
 //! - **R6.** Ambiente, template e rotina seguem R2 e R3 (`lista_viva.rs`).
+//!   A exclusão de rotina ou template também limpa as referências das tarefas.
 //!
 //! Com `tentativas` igual, vale a ordem do fluxo. A resposta descartada nunca é reaplicada.
 //!
@@ -258,6 +259,101 @@ pub struct Quadro {
     suporte: Suporte,
 }
 
+/// O cartão acompanha a última etapa visível. As anteriores continuam acessíveis pelo mesmo cartão.
+#[derive(Debug)]
+pub struct PedidoNoKanban<'a> {
+    pub atual: &'a Tarefa,
+    pub anteriores: Vec<&'a Tarefa>,
+}
+
+/// O código curto é só visual. O agrupamento usa o id completo e o ambiente.
+pub fn codigo_do_pedido(id: &str) -> String {
+    format!("#{}", id.chars().take(8).collect::<String>().to_ascii_uppercase())
+}
+
+impl PedidoNoKanban<'_> {
+    pub fn titulo(&self) -> String {
+        let t = self.atual;
+        let Some(origem) = &t.canal else { return t.titulo.clone() };
+        // Nas etapas geradas, a primeira linha da descrição é o início do pedido original.
+        let agendada = origem.de_rotina == Some(true) || t.rotina_id.is_some();
+        let texto = if agendada && origem.etapa == 1 { &t.titulo } else { &t.descricao };
+        let linha = texto.lines().next().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&t.titulo);
+        let Some((corte, _)) = linha.char_indices().nth(48) else { return linha.to_owned() };
+        let prefixo = &linha[..corte];
+        let curto = if linha[corte..].starts_with(char::is_whitespace) {
+            prefixo
+        } else {
+            prefixo.rsplit_once(char::is_whitespace).map_or(prefixo, |(antes, _)| antes)
+        };
+        format!("{}…", curto.trim_end())
+    }
+}
+
+fn chave_do_pedido(tarefa: &Tarefa) -> Option<(&str, &str)> {
+    tarefa.canal.as_ref().map(|c| (tarefa.ambiente_id.as_str(), c.pedido_id.as_str()))
+}
+
+impl Quadro {
+    /// A lateral conta todas as etapas presentes no quadro, sem ordenar nem paginar os cartões.
+    pub fn resumo_do_kanban(&self) -> String {
+        let mut pedidos = HashSet::new();
+        let mut etapas = 0;
+        for chave in self.tarefas().iter().filter_map(chave_do_pedido) {
+            pedidos.insert(chave);
+            etapas += 1;
+        }
+        let avulsas = self.tarefas().len() - etapas;
+        if etapas == 0 && avulsas > 0 {
+            return if avulsas == 1 { "1 tarefa avulsa".into() } else { format!("{avulsas} tarefas avulsas") };
+        }
+        let pedidos = pedidos.len();
+        let pedido = if pedidos == 1 { "pedido" } else { "pedidos" };
+        let etapa = if etapas == 1 { "etapa" } else { "etapas" };
+        let resumo = format!("{pedidos} {pedido} · {etapas} {etapa}");
+        match avulsas {
+            0 => resumo,
+            1 => format!("{resumo} · 1 avulsa"),
+            _ => format!("{resumo} · {avulsas} avulsas"),
+        }
+    }
+
+    /// Agrupa antes da paginação. Usa a posição gravada na etapa, mesmo quando os eventos
+    /// chegam em outra ordem ou uma tarefa anterior foi arquivada.
+    pub fn colunas_do_kanban(&self) -> Vec<(ColunaDaTarefa, Vec<PedidoNoKanban<'_>>)> {
+        let mut pedidos = HashMap::<(&str, &str), Vec<&Tarefa>>::new();
+        for t in self.tarefas() {
+            if let Some(chave) = chave_do_pedido(t) {
+                pedidos.entry(chave).or_default().push(t);
+            }
+        }
+        for grupo in pedidos.values_mut() {
+            grupo.sort_by_key(|t| t.canal.as_ref().map(|c| c.etapa));
+        }
+        self.colunas(None)
+            .into_iter()
+            .map(|coluna| {
+                let cartoes = self
+                    .tarefas_da_coluna(None, coluna)
+                    .into_iter()
+                    .filter_map(|atual| {
+                        let mut anteriores = Vec::new();
+                        if let Some(chave) = chave_do_pedido(atual) {
+                            if pedidos.get(&chave)?.last()?.id != atual.id {
+                                return None;
+                            }
+                            anteriores = pedidos.remove(&chave)?;
+                            anteriores.pop();
+                        }
+                        Some(PedidoNoKanban { atual, anteriores })
+                    })
+                    .collect();
+                (coluna, cartoes)
+            })
+            .collect()
+    }
+}
+
 impl Quadro {
     // --- Leitura ----------------------------------------------------------------------------
 
@@ -330,11 +426,18 @@ impl Quadro {
         self.suporte = Suporte::Sim;
         let em_dia = self.revisao() == revisao_no_pedido;
         self.ambientes.por_lista(ambientes, em_dia);
-        self.tarefas.por_lista(tarefas.into_iter().filter(|tarefa| tarefa.arquivada_em.is_none()).collect(), em_dia);
+        if em_dia {
+            self.templates.lembrar_ausencias(&templates, tarefas.iter().filter_map(|t| t.template_id.as_deref()));
+            if let Some(lista) = &rotinas {
+                self.rotinas.lembrar_ausencias(lista, tarefas.iter().filter_map(|t| t.rotina_id.as_deref()));
+            }
+        }
         self.templates.por_lista(templates, em_dia);
         // Do servidor sem rotinas fica a lista vazia; um evento de rotina não chega dele.
         self.tem_rotinas = Some(rotinas.is_some());
         self.rotinas.por_lista(rotinas.unwrap_or_default(), em_dia);
+        let tarefas = tarefas.into_iter().filter(|t| t.arquivada_em.is_none()).map(|t| self.conferir_vinculos(t)).collect();
+        self.tarefas.por_lista(tarefas, em_dia);
         if em_dia {
             self.andando = Some(esteira.andando);
             let tarefas = &self.tarefas;
@@ -360,21 +463,28 @@ impl Quadro {
                 EfeitoNoQuadro::AmbienteApagado(ambiente_id.clone())
             }
             Evento::TemplateSalvo { template } => {
+                if self.templates.foi_tirado(&template.id) {
+                    return EfeitoNoQuadro::Nada;
+                }
                 self.templates.guardar(template.clone());
                 EfeitoNoQuadro::Mudou
             }
             Evento::TemplateApagado { template_id } => {
-                self.templates.tirar(template_id);
+                self.tirar_template(template_id);
                 EfeitoNoQuadro::Mudou
             }
             Evento::RotinaSalva { rotina } => {
+                // A confirmação do DELETE local pode chegar antes de um evento anterior a ela.
+                if self.rotinas.foi_tirado(&rotina.id) {
+                    return EfeitoNoQuadro::Nada;
+                }
                 self.rotinas.guardar(rotina.clone());
                 // Quem manda o evento tem as rotinas, ainda que a foto não tenha chegado.
                 self.tem_rotinas = Some(true);
                 EfeitoNoQuadro::Mudou
             }
             Evento::RotinaApagada { rotina_id } => {
-                self.rotinas.tirar(rotina_id);
+                self.tirar_rotina(rotina_id);
                 EfeitoNoQuadro::Mudou
             }
             Evento::EsteiraMudou { andando } => {
@@ -396,7 +506,7 @@ impl Quadro {
         if guardada.as_ref().is_some_and(|(_, tentativas, _)| tarefa.tentativas < *tentativas) {
             return EfeitoNoQuadro::Nada;
         }
-        self.tarefas.guardar(tarefa.clone());
+        self.tarefas.guardar(self.conferir_vinculos(tarefa.clone()));
         self.ao_guardar(&tarefa.id);
         match guardada {
             Some((coluna, _, _)) if coluna != tarefa.coluna => EfeitoNoQuadro::TarefaAndou(tarefa.id.clone()),
@@ -437,7 +547,7 @@ impl Quadro {
             return true;
         }
         let tarefa_id = tarefa.id.clone();
-        let aceita = self.tarefas.guardar_da_resposta(tarefa, revisao_no_pedido);
+        let aceita = self.tarefas.guardar_da_resposta(self.conferir_vinculos(tarefa), revisao_no_pedido);
         if aceita {
             self.ao_guardar(&tarefa_id);
         }
@@ -471,6 +581,7 @@ impl Quadro {
     /// O servidor aceitou apagar o template.
     pub fn tirar_template(&mut self, template_id: &str) {
         self.templates.tirar(template_id);
+        self.tarefas.ajustar(|t| t.template_id.take_if(|id| id == template_id).is_some());
     }
 
     pub fn revisao_da_rotina(&self, rotina_id: &str) -> u64 {
@@ -486,6 +597,32 @@ impl Quadro {
     /// primeiro tira.
     pub fn tirar_rotina(&mut self, rotina_id: &str) {
         self.rotinas.tirar(rotina_id);
+        self.tarefas.ajustar(|t| {
+            if t.rotina_id.as_deref() != Some(rotina_id) {
+                return false;
+            }
+            Self::desvincular_rotina(t);
+            true
+        });
+    }
+
+    /// Uma tarefa ainda desconhecida pode chegar por um pedido iniciado antes da exclusão.
+    fn conferir_vinculos(&self, mut tarefa: Tarefa) -> Tarefa {
+        if tarefa.template_id.as_deref().is_some_and(|id| self.templates.foi_tirado(id)) {
+            tarefa.template_id = None;
+        }
+        if tarefa.rotina_id.as_deref().is_some_and(|id| self.rotinas.foi_tirado(id)) {
+            Self::desvincular_rotina(&mut tarefa);
+        }
+        tarefa
+    }
+
+    fn desvincular_rotina(tarefa: &mut Tarefa) {
+        // Mesmo num servidor anterior a deRotina, o vínculo prova a origem do pedido.
+        if let Some(canal) = &mut tarefa.canal {
+            canal.de_rotina = Some(true);
+        }
+        tarefa.rotina_id = None;
     }
 
     /// A revisão que o app guarda antes de ler ou de retomar a esteira.
@@ -539,8 +676,16 @@ impl Quadro {
     /// As colunas do ambiente, na ordem da tela. A Revisão só aparece com tarefa nela: só a tarefa
     /// de um template que pede revisão passa por lá.
     pub fn colunas_na_tela(&self, ambiente_id: &str) -> Vec<ColunaDaTarefa> {
-        let tem_revisao =
-            self.tarefas.itens().iter().any(|tarefa| tarefa.ambiente_id == ambiente_id && tarefa.coluna == ColunaDaTarefa::Revisao);
+        self.colunas(Some(ambiente_id))
+    }
+
+    /// Sem filtro, todas as tarefas dos ambientes, com a mesma ordem e as mesmas regras.
+    pub fn colunas(&self, ambiente: Option<&str>) -> Vec<ColunaDaTarefa> {
+        let tem_revisao = self
+            .tarefas
+            .itens()
+            .iter()
+            .any(|tarefa| ambiente.is_none_or(|id| tarefa.ambiente_id == id) && tarefa.coluna == ColunaDaTarefa::Revisao);
         let mut colunas = vec![ColunaDaTarefa::Backlog, ColunaDaTarefa::Pronta, ColunaDaTarefa::Rodando];
         if tem_revisao {
             colunas.push(ColunaDaTarefa::Revisao);
@@ -559,8 +704,12 @@ impl Quadro {
     ///
     /// O id desempata.
     pub fn da_coluna(&self, ambiente_id: &str, coluna: ColunaDaTarefa) -> Vec<&Tarefa> {
-        let mut da_coluna: Vec<&Tarefa> =
-            self.tarefas.itens().iter().filter(|tarefa| tarefa.ambiente_id == ambiente_id && tarefa.coluna == coluna).collect();
+        self.tarefas_da_coluna(Some(ambiente_id), coluna)
+    }
+
+    pub fn tarefas_da_coluna(&self, ambiente: Option<&str>, coluna: ColunaDaTarefa) -> Vec<&Tarefa> {
+        let mut da_coluna: Vec<_> =
+            self.tarefas.itens().iter().filter(|t| ambiente.is_none_or(|id| t.ambiente_id == id) && t.coluna == coluna).collect();
         match coluna {
             ColunaDaTarefa::Backlog => da_coluna.sort_by_key(|tarefa| (Reverse(tarefa.prioridade), tarefa.criada_em, &tarefa.id)),
             ColunaDaTarefa::Pronta => da_coluna.sort_by_key(|tarefa| (Reverse(tarefa.prioridade), tarefa.pronta_em, &tarefa.id)),
@@ -740,6 +889,7 @@ pub fn rotulo_do_desfecho_da_tarefa(desfecho: &str) -> &str {
 pub fn rotulo_da_causa(causa: &str) -> &str {
     match causa {
         "criada" => "criada",
+        "canal" => "criada pelo canal",
         "pessoa" => "movida pela pessoa",
         "fila" => "chamada pela fila",
         "turno_completo" => "o bot terminou",
@@ -954,10 +1104,13 @@ pub fn mensagem_da_recusa(erro: &ErroApi) -> String {
     };
     match codigo.as_str() {
         "tarefa_rodando" => "A tarefa está rodando. Pare a tarefa ou espere o fim dela.".to_owned(),
+        "tarefa_do_canal" => "Esta tarefa pertence a um pedido do canal. Para mudar o pedido ou recomeçar um fluxo parado, abra o canal e envie outro pedido.".to_owned(),
         "tarefa_em_revisao" => "A entrega aguarda o parecer da revisão. Espere a decisão para alterar a tarefa.".to_owned(),
         "tarefa_ja_rodou" => "O bot de uma tarefa que já rodou não muda.".to_owned(),
         "movimento_invalido" => "A tarefa já saiu dessa coluna.".to_owned(),
         "entrega_desatualizada" => "A entrega mudou. Leia a nova resposta antes de aprovar.".to_owned(),
+        "tentativa_desatualizada" => "Outra tentativa começou. Confira a tarefa antes de parar.".to_owned(),
+        "pedido_da_entrega_bloqueado" => "O pedido fica fixo durante a revisão e após a conclusão.".to_owned(),
         "limite_de_tarefas" => format!(
             "O ambiente chegou ao limite de {} tarefas. Arquive as que já terminaram para criar outra.",
             limites::TAREFAS_ATIVAS_POR_AMBIENTE
@@ -974,6 +1127,7 @@ pub fn mensagem_da_recusa(erro: &ErroApi) -> String {
         "template_em_uso" => {
             "Antes de apagar, retire este template das tarefas e rotinas que o usam e da revisão de outros templates.".to_owned()
         }
+        "delegacao_indisponivel" => format!("Confira o destino do Agendador, a equipe do canal, a opção Sem template e o limite de {} caracteres do pedido. Para trocar a sequência, desligue a rotina antes.", limites::PEDIDO_DO_CANAL),
         "limite_de_rotinas" => format!("O servidor chegou ao limite de {} rotinas. Apague uma para criar outra.", limites::ROTINAS),
         "dados_invalidos" => "O servidor não aceitou os dados. Confira os campos e tente de novo.".to_owned(),
         NAO_ENCONTRADO => "O servidor não achou o que foi pedido: pode ter sido apagado em outro aparelho.".to_owned(),
@@ -1045,6 +1199,7 @@ mod testes {
             arquivada_em: None,
             criada_em: n,
             atualizada_em: n,
+            canal: None,
             rotina_id: None,
         }
     }
@@ -1657,6 +1812,96 @@ mod testes {
     }
 
     #[test]
+    fn apagar_rotina_nao_deixa_resposta_foto_ou_evento_atrasado_repor_o_vinculo() {
+        let r = rotina(1, "Boletim");
+        let dela = |n| Tarefa { rotina_id: Some(r.id.clone()), ..tarefa(n, Concluida) };
+        let mut quadro = Quadro::default();
+        quadro.aplicar_evento(&Evento::RotinaSalva { rotina: r.clone() });
+        quadro.aplicar_evento(&salva(dela(1)));
+        let revisao = quadro.revisao();
+        let antes = quadro.revisao_da_tarefa(&id_da_tarefa(1));
+        quadro.tirar_rotina(&r.id);
+        assert_eq!(quadro.aplicar_evento(&Evento::RotinaSalva { rotina: r.clone() }), EfeitoNoQuadro::Nada);
+        assert!(quadro.rotina(&r.id).is_none());
+        assert!(!quadro.aplicar_resposta_da_tarefa(dela(1), antes), "mudou no meio do pedido");
+        assert!(!quadro.aplicar_foto(foto(vec![], vec![dela(1), dela(2)], vec![], true), revisao));
+        // Um pedido sobre uma tarefa ainda desconhecida e um evento anterior ao DELETE.
+        assert!(quadro.aplicar_resposta_da_tarefa(dela(3), 0));
+        quadro.aplicar_evento(&salva(dela(4)));
+        assert_eq!(quadro.tarefas().len(), 4);
+        assert!(quadro.tarefas().iter().all(|t| t.rotina_id.is_none()));
+        let depois = quadro.revisao_da_tarefa(&id_da_tarefa(1));
+        quadro.aplicar_evento(&Evento::RotinaApagada { rotina_id: r.id.clone() });
+        assert_eq!(quadro.revisao_da_tarefa(&id_da_tarefa(1)), depois, "a confirmação não muda a tarefa novamente");
+
+        // A ausência de uma rotina na lista ainda incompleta não prova que ela foi apagada.
+        let outra = rotina(2, "Boletim");
+        let intacta = Tarefa { rotina_id: Some(outra.id), ..tarefa(5, Pronta) };
+        quadro.aplicar_evento(&salva(intacta.clone()));
+        assert_eq!(quadro.tarefa(&intacta.id), Some(&intacta));
+    }
+
+    #[test]
+    fn excluir_template_desvincula_as_concluidas_sem_tocar_nas_outras_tarefas() {
+        let modelo = template(1, "Revisor");
+        let outra = template(2, "Produção");
+        let pronta = Tarefa { template_id: Some(outra.id.clone()), ..tarefa(2, Pronta) };
+        let antiga = Tarefa { template_id: Some(modelo.id.clone()), ..tarefa(1, Concluida) };
+        for local in [true, false] {
+            let mut quadro = Quadro::default();
+            quadro.aplicar_foto(foto(vec![], vec![antiga.clone(), pronta.clone()], vec![modelo.clone(), outra.clone()], true), 0);
+            let revisao = quadro.revisao_da_tarefa(&pronta.id);
+            if local {
+                quadro.tirar_template(&modelo.id);
+            } else {
+                quadro.aplicar_evento(&Evento::TemplateApagado { template_id: modelo.id.clone() });
+            }
+            assert_eq!(quadro.aplicar_evento(&Evento::TemplateSalvo { template: modelo.clone() }), EfeitoNoQuadro::Nada);
+            assert!(quadro.template(&modelo.id).is_none());
+            assert_eq!(quadro.tarefa(&antiga.id).unwrap().template_id, None);
+            quadro.aplicar_evento(&salva(antiga.clone()));
+            assert_eq!(quadro.tarefa(&antiga.id).unwrap().template_id, None);
+            assert_eq!(quadro.revisao_da_tarefa(&pronta.id), revisao);
+            assert_eq!(quadro.tarefa(&pronta.id), Some(&pronta));
+        }
+    }
+
+    #[test]
+    fn a_foto_apos_reconectar_remove_a_rotina_mesmo_se_a_exclusao_caiu_entre_as_duas_listas() {
+        let r = rotina(1, "Boletim");
+        let antiga = Tarefa { rotina_id: Some(r.id.clone()), ..tarefa(1, Concluida) };
+        let mut quadro = Quadro::default();
+        quadro.aplicar_evento(&Evento::RotinaSalva { rotina: r.clone() });
+        quadro.aplicar_evento(&salva(antiga.clone()));
+        let antes = quadro.revisao_da_rotina(&r.id);
+        // A busca lê as tarefas antes das rotinas. O evento de exclusão se perdeu na desconexão.
+        assert!(quadro.aplicar_foto(foto(vec![], vec![antiga.clone()], vec![], true), quadro.revisao()));
+        assert_eq!(quadro.tarefa(&antiga.id).unwrap().rotina_id, None);
+        assert!(!quadro.aplicar_resposta_da_rotina(r, antes), "uma resposta antiga não recria a rotina");
+        quadro.aplicar_evento(&salva(antiga.clone()));
+        assert_eq!(quadro.tarefa(&antiga.id).unwrap().rotina_id, None);
+    }
+
+    #[test]
+    fn apagar_rotina_mantem_o_titulo_da_etapa_inicial_no_kanban() {
+        let r = rotina(1, "Preparar boletim");
+        let primeira = Tarefa {
+            rotina_id: Some(r.id.clone()),
+            canal: Some(crate::contrato::OrigemDoCanal { pedido_id: id_da_tarefa(5), etapa: 1, de_rotina: None }),
+            titulo: r.titulo.clone(),
+            descricao: "Detalhar o estoque".into(),
+            ..tarefa(1, Concluida)
+        };
+        let mut quadro = Quadro::default();
+        quadro.aplicar_evento(&Evento::RotinaSalva { rotina: r.clone() });
+        quadro.aplicar_evento(&salva(primeira.clone()));
+        quadro.aplicar_evento(&Evento::RotinaApagada { rotina_id: r.id });
+        let atual = quadro.tarefa(&primeira.id).unwrap();
+        assert!(atual.rotina_id.is_none());
+        assert_eq!(PedidoNoKanban { atual, anteriores: vec![] }.titulo(), primeira.titulo);
+    }
+
+    #[test]
     fn o_servidor_sem_rotinas_diz_que_nao_tem_e_o_evento_de_um_servidor_novo_corrige() {
         let mut quadro = Quadro::default();
         assert_eq!(quadro.tem_rotinas(), None, "antes da primeira foto, não se sabe");
@@ -1679,6 +1924,109 @@ mod testes {
     }
 
     // --- As colunas -------------------------------------------------------------------------
+
+    #[test]
+    fn resumo_do_kanban_acompanha_repasses_e_arquivamentos() {
+        let mut quadro = Quadro::default();
+        let etapa = |n, pedido, posicao| Tarefa {
+            canal: Some(crate::contrato::OrigemDoCanal { pedido_id: id_da_tarefa(pedido), etapa: posicao, de_rotina: None }),
+            ..tarefa(n, Concluida)
+        };
+        for pedido in 1..=2 {
+            for posicao in 1..=4 {
+                let t = etapa((pedido - 1) * 4 + posicao, pedido, posicao);
+                quadro.aplicar_evento(&salva(t.clone()));
+                quadro.aplicar_evento(&salva(t));
+            }
+        }
+        assert_eq!(quadro.resumo_do_kanban(), "2 pedidos · 8 etapas");
+        for n in 1..=4 {
+            quadro.aplicar_evento(&salva(arquivada(etapa(n, 1, n))));
+        }
+        assert_eq!(quadro.resumo_do_kanban(), "1 pedido · 4 etapas");
+        for n in 5..=7 {
+            quadro.aplicar_evento(&salva(arquivada(etapa(n, 2, n - 4))));
+        }
+        assert_eq!(quadro.resumo_do_kanban(), "1 pedido · 1 etapa");
+        quadro.aplicar_evento(&salva(arquivada(etapa(8, 2, 4))));
+        assert_eq!(quadro.resumo_do_kanban(), "0 pedidos · 0 etapas");
+    }
+
+    #[test]
+    fn resumo_do_kanban_separa_avulsas_e_ambientes() {
+        let mut quadro = com(vec![tarefa(1, Backlog), arquivada(tarefa(2, Concluida))]);
+        assert_eq!(quadro.resumo_do_kanban(), "1 tarefa avulsa");
+        quadro.aplicar_evento(&salva(tarefa(3, Pronta)));
+        assert_eq!(quadro.resumo_do_kanban(), "2 tarefas avulsas");
+        for (n, ambiente) in [(4, AMBIENTE), (5, OUTRO_AMBIENTE)] {
+            quadro.aplicar_evento(&salva(Tarefa {
+                ambiente_id: ambiente.into(),
+                canal: Some(crate::contrato::OrigemDoCanal { pedido_id: id_da_tarefa(1), etapa: 1, de_rotina: None }),
+                ..tarefa(n, Rodando)
+            }));
+        }
+        assert_eq!(quadro.resumo_do_kanban(), "2 pedidos · 2 etapas · 2 avulsas");
+    }
+
+    #[test]
+    fn kanban_agrupa_por_pedido_inteiro_e_posicao_sem_perder_avulsas() {
+        let etapa = |n, coluna, id: &str, posicao| Tarefa {
+            canal: Some(crate::contrato::OrigemDoCanal { pedido_id: id.to_owned(), etapa: posicao, de_rotina: None }),
+            descricao: "Montar o boletim do dia\n\nEntrega anterior".into(),
+            ..tarefa(n, coluna)
+        };
+        let primeiro = "abcdefgh00000001";
+        let outro = "abcdefgh00000002";
+        let quadro = com(vec![
+            etapa(1, Rodando, primeiro, 3),
+            etapa(2, Concluida, primeiro, 2),
+            etapa(3, Concluida, outro, 1),
+            etapa(4, Concluida, primeiro, 1),
+            tarefa(5, Concluida),
+        ]);
+        assert_eq!(quadro.resumo_do_kanban(), "2 pedidos · 4 etapas · 1 avulsa");
+        let colunas = quadro.colunas_do_kanban();
+        let coluna = |alvo| &colunas.iter().find(|(c, _)| *c == alvo).unwrap().1;
+        assert_eq!(coluna(Rodando).len(), 1);
+        let grupo = &coluna(Rodando)[0];
+        assert_eq!(grupo.atual.id, id_da_tarefa(1));
+        assert_eq!(grupo.titulo(), "Montar o boletim do dia");
+        assert_eq!(grupo.anteriores.iter().map(|t| t.id.clone()).collect::<Vec<_>>(), [id_da_tarefa(4), id_da_tarefa(2)]);
+        assert_eq!(coluna(Concluida).len(), 2);
+        assert_eq!(coluna(Concluida)[0].titulo(), "tarefa 5");
+        assert_eq!(coluna(Concluida)[1].atual.id, id_da_tarefa(3));
+        assert_eq!(quadro.da_coluna(AMBIENTE, Concluida).len(), 4);
+    }
+
+    #[test]
+    fn kanban_mantem_a_etapa_visivel_e_encurta_por_palavra() {
+        let t = Tarefa {
+            canal: Some(crate::contrato::OrigemDoCanal { pedido_id: id_da_tarefa(2), etapa: 2, de_rotina: None }),
+            descricao: "Rever a previsão e conferir os números da apresentação extraordinária".into(),
+            ..tarefa(2, Falhou)
+        };
+        let quadro = com(vec![t]);
+        let colunas = quadro.colunas_do_kanban();
+        let falha = &colunas.iter().find(|(c, _)| *c == Falhou).unwrap().1[0];
+        assert!(falha.anteriores.is_empty());
+        assert_eq!(falha.titulo(), "Rever a previsão e conferir os números da…");
+        assert_eq!(falha.atual.id, id_da_tarefa(2));
+    }
+
+    #[test]
+    fn kanban_reune_os_ambientes_e_preserva_a_ordem_da_fila() {
+        let mut segunda = tarefa(2, Pronta);
+        segunda.ambiente_id = OUTRO_AMBIENTE.into();
+        segunda.prioridade = 3;
+        let mut revisao = tarefa(3, Revisao);
+        revisao.ambiente_id = OUTRO_AMBIENTE.into();
+        let quadro = com(vec![tarefa(1, Pronta), segunda.clone(), revisao]);
+        assert_eq!(quadro.tarefas_da_coluna(None, Pronta).len(), 2);
+        assert_eq!(quadro.tarefas_da_coluna(None, Pronta)[0].id, segunda.id);
+        assert_eq!(quadro.da_coluna(AMBIENTE, Pronta).len(), 1);
+        assert!(quadro.colunas(None).contains(&Revisao));
+        assert!(!quadro.colunas_na_tela(AMBIENTE).contains(&Revisao));
+    }
 
     #[test]
     fn as_colunas_da_tela_sao_cinco_e_a_revisao_so_aparece_com_tarefa_nela() {
@@ -2042,6 +2390,7 @@ mod testes {
         // As causas de `apps/server/src/tarefas.ts`.
         let esperado = [
             ("criada", "criada"),
+            ("canal", "criada pelo canal"),
             ("pessoa", "movida pela pessoa"),
             ("fila", "chamada pela fila"),
             ("turno_completo", "o bot terminou"),
@@ -2074,6 +2423,8 @@ mod testes {
             (recusa(409, "tarefa_em_revisao"), "A entrega aguarda o parecer da revisão. Espere a decisão para alterar a tarefa."),
             (recusa(409, "tarefa_ja_rodou"), "O bot de uma tarefa que já rodou não muda."),
             (recusa(409, "movimento_invalido"), "A tarefa já saiu dessa coluna."),
+            (recusa(409, "tentativa_desatualizada"), "Outra tentativa começou. Confira a tarefa antes de parar."),
+            (recusa(409, "pedido_da_entrega_bloqueado"), "O pedido fica fixo durante a revisão e após a conclusão."),
             (
                 recusa(409, "limite_de_tarefas"),
                 "O ambiente chegou ao limite de 200 tarefas. Arquive as que já terminaram para criar outra.",
@@ -2371,6 +2722,7 @@ mod testes {
             acesso: None,
             criado_em: 1,
             atualizado_em: 1,
+            especialidade: None,
             turno_ativo: false,
             tarefa_ativa: None,
         };

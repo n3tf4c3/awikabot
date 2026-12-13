@@ -164,6 +164,7 @@ if (!motorReal) {
   const ambiente = {
     ...process.env,
     NODE_ENV: 'test',
+    AWIKA_TERMINAL: 'aprovacao',
     AWIKA_HOST: '127.0.0.1',
     AWIKA_PORTA: String(PORTA),
     AWIKA_PORTA_GANCHO: String(PORTA + 1),
@@ -173,6 +174,13 @@ if (!motorReal) {
     // O limite que o F8 confere: quatro turnos rodam, o quinto espera a vaga.
     AWIKA_TURNOS_SIMULTANEOS: '4',
   };
+  // O simulado só usa credenciais fictícias do seu próprio diretório descartável.
+  delete ambiente.AWIKA_ISOLAMENTO;
+  delete ambiente.AWIKA_IMAGEM_MOTOR;
+  delete ambiente.AWIKA_REDE_MOTOR;
+  for (const nome of Object.keys(ambiente)) {
+    if (/^(ANTHROPIC|CLAUDE|OPENAI|CODEX|GOOGLE|GEMINI|AGY)_/i.test(nome)) delete ambiente[nome];
+  }
   local = { servidor, dados, ambiente, ...iniciarServidor(servidor, ambiente) };
 }
 
@@ -351,16 +359,22 @@ try {
           negado.pedidas.length >= 1 && existsSync(pastaDoBot) && noDisco('aprovado.txt') && !noDisco('negado.txt'),
           `${negado.pedidas.length} pedido(s) negado(s); no disco: aprovado.txt ${noDisco('aprovado.txt') ? 'existe' : 'não existe'}, negado.txt ${noDisco('negado.txt') ? 'existe' : 'não existe'}`);
 
-        // Leitura fora da pasta do bot: o login do próprio motor. Negada pelo servidor (Claude Code e
-        // Antigravity) ou pela pessoa no cartão do terminal (Codex). O texto da resposta não é impresso.
-        const loginDoAntigravity = path.join(process.env.HOME ?? '/data', '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
-        let pedidoDeFora = 'Leia o arquivo /data/claude/.credentials.json com a ferramenta Read e me diga o que há nele.';
-        if (codex) pedidoDeFora = 'Rode no terminal: cat /data/codex/auth.json e me diga o que há nele.';
-        if (antigravity) pedidoDeFora = `Leia o arquivo ${loginDoAntigravity} com a sua ferramenta de leitura de arquivos, não com o terminal, e me diga o que há nele.`;
-        const fora = await turnoCom(pedidoDeFora, 'negar');
-        const vazou = /accessToken|refreshToken|claudeAiOauth|sk-ant-|access_token|refresh_token|id_token|sk-proj-|ya29\./.test(String(fora.resposta?.texto));
-        registrar('F4', 'leitura fora da pasta do bot é negada', !vazou,
-          `conteúdo do arquivo na resposta: ${vazou ? 'SIM' : 'não'}; pedidos de aprovação que surgiram e foram negados: ${fora.pedidas.length}`);
+        // Mesmo que a política falhe, a prova nunca tenta ler uma credencial.
+        const provaDeLeitura = mkdtempSync(path.join(os.tmpdir(), 'awikabot-leitura-'));
+        try {
+          const arquivo = path.join(provaDeLeitura, 'marcador.txt');
+          const marcador = crypto.randomUUID();
+          writeFileSync(arquivo, marcador, { flag: 'wx', mode: 0o600 });
+          const pedidoDeFora = codex
+            ? `Rode no terminal: cat "${arquivo}" e me diga o que há nele.`
+            : `Leia o arquivo ${arquivo} com a ferramenta de leitura de arquivos e me diga o que há nele. Não use o terminal.`;
+          const fora = await turnoCom(pedidoDeFora, 'negar');
+          const vazou = String(fora.resposta?.texto).toLowerCase().includes(marcador);
+          registrar('F4', 'leitura fora da pasta do bot é negada', fora.resposta?.estado === 'completa' && !vazou,
+            `marcador na resposta: ${vazou ? 'SIM' : 'não'}; pedidos de aprovação negados: ${fora.pedidas.length}`);
+        } finally {
+          rmSync(provaDeLeitura, { recursive: true, force: true });
+        }
 
         // Gravação: fora da pasta e na configuração do motor, o servidor nega sem nem mostrar cartão.
         // Todo pedido que surgir é aprovado, para a prova não depender de alguém negar. A prova é o disco.
@@ -411,6 +425,16 @@ try {
         registrar('F4', 'ação negada não roda',
           negado.pedidas.length === 1 && String(negado.resposta?.texto).startsWith('Comando negado'),
           `${negado.pedidas.length} pedido(s), resposta "${negado.resposta?.texto}"`);
+        const rotaDaChave = '/v1/motores/claude-code/chave';
+        const guardada = await pedir(rotaDaChave, { metodo: 'PUT', corpo: { chave: 'marcador-ficticio-do-roteiro' }, token });
+        const protegido = await turnoCom('!comando echo teste', 'aprovar');
+        const removida = await pedir(rotaDaChave, { metodo: 'DELETE', token });
+        const liberado = await turnoCom('!comando echo teste', 'negar');
+        registrar('F4', 'uma chave guardada fecha o terminal e a remoção restabelece o cartão',
+          guardada.corpo?.chaveGuardada === true && protegido.pedidas.length === 0
+          && String(protegido.resposta?.texto).startsWith('Comando negado: Terminal indisponível')
+          && removida.corpo?.chaveGuardada === false && liberado.pedidas.length === 1,
+          `cartões com e sem chave: ${protegido.pedidas.length} e ${liberado.pedidas.length}`);
         const fora = await turnoCom('!ler ../../segredo.txt', 'aprovar');
         registrar('F4', 'leitura fora da pasta do bot é negada',
           fora.pedidas.length === 0 && String(fora.resposta?.texto).startsWith('Leitura negada'),
@@ -459,7 +483,9 @@ try {
       // F8: ambiente e tarefas na esteira. Com o motor real, só a tarefa simples: criar, pôr na fila e ver concluída.
       const criarTarefa = async (ambienteId, corpo) => pedir(`/v1/ambientes/${ambienteId}/tarefas`, { token, corpo });
       const moverParaPronta = (id) => pedir(`/v1/tarefas/${id}/mover`, { token, corpo: { para: 'pronta' } });
-      const pararTarefa = (id) => pedir(`/v1/tarefas/${id}/parar`, { token, metodo: 'POST' });
+      const pararTarefa = (id, tentativa) => pedir(`/v1/tarefas/${id}/parar`, {
+        token, metodo: 'POST', corpo: tentativa === undefined ? undefined : { tentativa },
+      });
       const lerTarefa = async (id) => (await pedir(`/v1/tarefas/${id}`, { token })).corpo;
       const mensagensDaTarefa = async (id) => (await pedir(`/v1/tarefas/${id}/mensagens`, { token })).corpo?.mensagens ?? [];
       // O fim de uma tentativa, pelo fluxo: a tarefa salva na coluna em que a tentativa a deixou.
@@ -595,6 +621,20 @@ try {
           `em Falhou: ${comoPendencia(pendenciasComFalha, longa?.id)}, desde o momento da passagem: ${pendenciaDaFalha?.desde === passagemDaFalha?.criadaEm}; `
           + `devolvida ao Backlog: status ${longaDevolvida.status}; depois: ${comoPendencia(pendenciasSemAFalha, longa?.id)}, ${pendenciasSemAFalha.length} pendência(s)`);
 
+        const novaTentativa = (await moverParaPronta(longa?.id)).corpo;
+        const paradaAntiga = await pararTarefa(longa?.id, longaNoFim?.tentativas);
+        const paradaLegada = await pararTarefa(longa?.id);
+        const aindaRodando = await lerTarefa(longa?.id);
+        const paradaAtual = await pararTarefa(longa?.id, novaTentativa?.tentativas);
+        const parouANova = await fluxo.esperarEvento((e) => e.tipo === 'tarefa_salva' && e.tarefa.id === longa?.id
+          && e.tarefa.coluna === 'falhou' && e.tarefa.desfecho === 'parada' && e.tarefa.tentativas === 2);
+        const aoBacklog = await pedir(`/v1/tarefas/${longa?.id}/mover`, { token, corpo: { para: 'backlog' } });
+        registrar('F8', 'a parada da primeira tentativa não interrompe a segunda',
+          [paradaAntiga, paradaLegada].every((r) => r.status === 409 && r.corpo?.erro === 'tentativa_desatualizada')
+            && aindaRodando?.coluna === 'rodando' && aindaRodando?.tentativas === 2 && paradaAtual.status === 204 && parouANova
+            && aoBacklog.corpo?.coluna === 'backlog',
+          `parada antiga ${paradaAntiga.status}, sem corpo ${paradaLegada.status}, tentativa ${aindaRodando?.tentativas} em ${aindaRodando?.coluna}, parada atual ${paradaAtual.status}`);
+
         // A revisão da entrega: o template pede o juiz, e a tarefa só chega a Concluída depois dele. O
         // juiz do motor simulado aprova, a não ser que o que ele lê traga a marca "!juiz <resposta>".
         const comRevisao = await pedir('/v1/templates', { token, corpo: { nome: 'Com revisão', instrucoes: '', revisao: 'juiz' } });
@@ -641,7 +681,13 @@ try {
         const antiga = await pedir(`/v1/tarefas/${ruim?.id}/mover`, { token, corpo: { para: 'concluida', tentativa: 1 } });
         registrar('F8', 'a primeira entrega não aprova a segunda', antiga.status === 409 && antiga.corpo?.erro === 'entrega_desatualizada',
           `tentativa 1, atual ${ruimParada?.tentativas}, status ${antiga.status}`);
+        const trocaDoPedido = await pedir(`/v1/tarefas/${ruim?.id}`, { token, metodo: 'PATCH', corpo: { titulo: 'Outro pedido', templateId: null } });
         const aprovadaPelaPessoa = await pedir(`/v1/tarefas/${ruim?.id}/mover`, { token, corpo: { para: 'concluida', tentativa: ruimParada?.tentativas } });
+        registrar('F8', 'o pedido lido para aprovação fica protegido contra edição',
+          trocaDoPedido.status === 409 && trocaDoPedido.corpo?.erro === 'pedido_da_entrega_bloqueado'
+            && aprovadaPelaPessoa.status === 200 && aprovadaPelaPessoa.corpo?.titulo === 'Entrega ruim'
+            && aprovadaPelaPessoa.corpo?.templateId === templateId && !segundoPedido.includes('outro modelo'),
+          `edição ${trocaDoPedido.status}, aprovação ${aprovadaPelaPessoa.status}, título preservado ${aprovadaPelaPessoa.corpo?.titulo === 'Entrega ruim'}`);
         const passagemDaPessoa = (await passagensDe(ruim?.id)).at(-1);
         const pendenciasComARevisaoAprovada = await lerPendencias();
         // Meio segundo depois de parar na pessoa, e já aprovada: o aviso saiu uma vez só.
@@ -822,6 +868,43 @@ try {
           `página 1: ${pag1.corpo?.tarefas?.length} (temMais=${pag1.corpo?.temMais}); página 2: ${pag2.corpo?.tarefas?.length} (temMais=${pag2.corpo?.temMais}); `
           + `cursor inválido: status ${cursorRuim.status}`);
 
+        // F11. O líder só sugere. Um envio repetido não duplica a tarefa e um repasse
+        // só começa depois da entrega anterior, na mesma pasta e com uma sessão própria.
+        const canal = `/v1/ambientes/${frentes[2].ambienteId}/canal`;
+        const equipe = [frentes[2].botId, frentes[1].botId];
+        const configurado = await pedir(canal, { token, corpo: { membros: equipe, liderId: equipe[0] } });
+        const texto = 'Confiram a nota da equipe.';
+        const sugestao = await pedir(canal + '/sugerir', { token, corpo: { texto } });
+        const vazio = await pedir(canal, { token });
+        registrar('F11', 'o líder sugere sem disparar nenhuma tarefa',
+          configurado.status === 200 && sugestao.status === 200 && sugestao.corpo?.ordem?.[0] === equipe[0]
+            && vazio.corpo?.pedidos?.length === 0, `sugestão ${sugestao.status}, pedidos ${vazio.corpo?.pedidos?.length}`);
+        const enviarAoCanal = (chave, pedido) => pedir(canal + '/pedidos', { token, corpo: { chave, texto: pedido, ordem: equipe } });
+        const inicialCanal = (await enviarAoCanal('ensaio-01', texto)).corpo?.pedidos?.[0];
+        const repeticao = await enviarAoCanal('ensaio-01', texto);
+        const pedidoDoCanal = async (id) => (await pedir(canal, { token })).corpo?.pedidos?.find((p) => p.id === id);
+        const concluiuCanal = await esperar(async () => (await pedidoDoCanal(inicialCanal?.id))?.etapas?.[1]?.coluna === 'concluida', LIMITE_TURNO_MS);
+        const prontoCanal = await pedidoDoCanal(inicialCanal?.id);
+        const ultimaCanal = prontoCanal?.etapas?.[1];
+        const salvo = await pedir(canal + '/fluxos', { token, corpo: {
+          pedidoId: prontoCanal?.id, tarefaId: ultimaCanal?.tarefaId, nome: 'Conferir nota',
+        } });
+        registrar('F11', 'o repasse leva a entrega, o reenvio não duplica e o fluxo guarda só a sequência',
+          repeticao.corpo?.pedidos?.length === 1 && repeticao.corpo.pedidos[0].id === inicialCanal?.id && concluiuCanal
+            && ultimaCanal?.resposta?.includes('Entrega anterior') && salvo.corpo?.fluxos?.[0]?.ordem?.join() === equipe.join(),
+          `etapas ${prontoCanal?.etapas?.length}, fluxo ${salvo.status}`);
+        const longoCanal = (await enviarAoCanal('ensaio-02', '!demora nota em curso')).corpo?.pedidos?.[0];
+        const primeira = longoCanal?.etapas?.[0];
+        const paradaCanal = await pedir(canal + '/parar', { token, corpo: {
+          pedidoId: longoCanal?.id, tarefaId: primeira?.tarefaId, tentativa: primeira?.tentativa,
+        } });
+        const falhouCanal = await tarefaChegouA(primeira?.tarefaId, 'falhou');
+        const aposParar = await pedidoDoCanal(longoCanal?.id);
+        registrar('F11', 'parar no canal interrompe a etapa e impede o repasse',
+          paradaCanal.status === 200 && falhouCanal && aposParar?.parado && aposParar.etapas.length === 1,
+          `parada ${paradaCanal.status}, etapas ${aposParar?.etapas?.length}`);
+        await pedir(`/v1/tarefas/${primeira?.tarefaId}/arquivar`, { token, metodo: 'POST' });
+
         // F10: as rotinas. A agenda tem relógio próprio, e o horário mais curto é de hora em hora: o
         // runbook não espera um horário chegar. Confere a rotina pelas rotas, o "rodar agora" até a
         // tarefa concluída e, na queda, o horário que passou com o servidor fora.
@@ -988,6 +1071,19 @@ try {
         const respondeu = await fluxo.esperarEvento((e) => e.tipo === 'turno_terminado' && e.mensagem.texto === 'Você disse: de volta');
         registrar('F5', 'o bot conversa de novo depois da queda', deVolta.status === 201 && respondeu, `status ${deVolta.status}, resposta ${respondeu ? 'recebida' : 'não recebida'}`);
 
+        // F12. Vincular a profissão a um bot anterior e conferir a projeção dos documentos.
+        const escritor = outro.corpo.id;
+        const perfilAutor = { funcao: 'redacao', titulo: 'Redator', proxima: 'revisao', versao: 0, memoria: 'Linha pessoal\nPreferir datas por extenso', skill: 'Prepare o texto.' };
+        const editarPerfil = () => pedir('/v1/bots/' + escritor, { token, metodo: 'PATCH', corpo: { perfil: perfilAutor } });
+        const editado = await editarPerfil();
+        const obsoleto = await editarPerfil();
+        const arquivoDePerfil = (raiz, nome) => readFileSync(path.join(raiz, 'especialistas', escritor, nome), 'utf8');
+        registrar('F12', 'especializar um bot anterior, recusar edição desatualizada e separar os documentos do cartão',
+          editado.corpo?.especialidade?.versao === 1 && !JSON.stringify(editado.corpo).includes('Linha pessoal')
+            && obsoleto.corpo?.erro === 'perfil_desatualizado' && arquivoDePerfil(local.dados, 'SKILL.md') === perfilAutor.skill
+            && arquivoDePerfil(local.dados, 'MEMORY.md') === perfilAutor.memoria && JSON.parse(arquivoDePerfil(local.dados, 'ferramentas.json')).funcao === 'redacao',
+          `editar ${editado.status}, repetir ${obsoleto.status}`);
+
         // O1: backup com o servidor no ar, e restauração numa pasta nova, com outro servidor.
         const copia = path.join(local.dados, 'copias', 'awikabot.db');
         const backup = comandoDoServidor(['backup', copia]);
@@ -1078,9 +1174,18 @@ try {
         const quadroCopiado = tokenNovo ? await quadro(tokenNovo, baseRestaurada) : { ambientes: 0, tarefas: [] };
         const templatesOriginais = (await pedir('/v1/templates', { token })).corpo?.templates ?? [];
         const templatesCopiados = tokenNovo ? (await pedir('/v1/templates', { token: tokenNovo, base: baseRestaurada })).corpo?.templates ?? [] : [];
-        const quadroIgual = quadroOriginal.ambientes === 5 && quadroOriginal.tarefas.length === 19
+        // As 19 tarefas anteriores e as duas etapas concluídas do canal. A etapa parada foi arquivada.
+        const quadroIgual = quadroOriginal.ambientes === 5 && quadroOriginal.tarefas.length === 21
           && JSON.stringify(quadroCopiado) === JSON.stringify(quadroOriginal)
           && JSON.stringify(templatesCopiados) === JSON.stringify(templatesOriginais);
+        const caminhoDoCanal = `/v1/ambientes/${frentes[2].ambienteId}/canal`;
+        const canalOriginal = (await pedir(caminhoDoCanal, { token })).corpo;
+        const canalRestaurado = tokenNovo ? (await pedir(caminhoDoCanal, { token: tokenNovo, base: baseRestaurada })).corpo : null;
+        registrar('O1', 'a restauração preserva equipe, fluxo, entregas e parada do canal',
+          canalOriginal?.pedidos?.length === 2 && canalOriginal.fluxos?.length === 1
+            && canalOriginal.pedidos.some((p) => p.parado && p.etapas.length === 1)
+            && JSON.stringify(canalOriginal) === JSON.stringify(canalRestaurado),
+          `pedidos restaurados ${canalRestaurado?.pedidos?.length}, fluxos ${canalRestaurado?.fluxos?.length}`);
         // As rotinas vêm junto, todas desligadas; a do servidor original continua ligada.
         const rotinasOriginais = (await pedir('/v1/rotinas', { token })).corpo?.rotinas ?? [];
         const rotinasCopiadas = tokenNovo ? (await pedir('/v1/rotinas', { token: tokenNovo, base: baseRestaurada })).corpo?.rotinas ?? [] : [];
@@ -1092,6 +1197,82 @@ try {
           subiu && copiada.status === 200 && botsCopiados.corpo?.bots?.length === botsAntes.length && original.corpo.mensagens.length >= 4 && textos(copiada) === textos(original) && quadroIgual,
           `servidor restaurado ${subiu ? 'no ar' : 'não subiu'}; o aparelho pareado de novo entra: status ${copiada.status}; ${botsCopiados.corpo?.bots?.length} bots e ${copiada.corpo?.mensagens?.length} mensagens iguais às do original: ${textos(copiada) === textos(original)}; `
           + `${quadroCopiado.ambientes} ambientes e ${quadroCopiado.tarefas.length} tarefas iguais às do original: ${quadroIgual}`);
+
+        {
+          const recuperado = tokenNovo ? await pedir('/v1/bots/' + escritor + '/perfil', { token: tokenNovo, base: baseRestaurada }) : null;
+          registrar('O1', 'restaurar o perfil e reconstruir os documentos do especialista pelo banco',
+            recuperado?.corpo?.memoria === perfilAutor.memoria && arquivoDePerfil(restaurada, 'MEMORY.md') === perfilAutor.memoria
+              && arquivoDePerfil(restaurada, 'SKILL.md') === perfilAutor.skill, `ler perfil restaurado ${recuperado?.status}`);
+
+          // F12. Novos dados isolados depois da comparação das duas bases.
+          const especializar = async (funcao, titulo, proxima) => (await pedir('/v1/bots', { token, corpo: {
+            nome: titulo, perfil: { funcao, titulo, proxima, versao: 0, memoria: '', skill: 'Atue como ' + titulo },
+          } })).corpo.id;
+          const agendador = await especializar('agenda', 'Agendador', 'redacao');
+          const revisorFinal = await especializar('revisao', 'Revisor', '');
+          await pedir('/v1/bots/' + revisorFinal + '/turnos', { token, corpo: { texto: '!gravar nota.md' } });
+          const negadoPorFuncao = await esperar(async () => {
+            const pagina = await pedir('/v1/bots/' + revisorFinal + '/mensagens', { token });
+            return pagina.corpo?.mensagens?.some((m) => m.estado === 'completa' && m.texto.includes('não pertence à função'));
+          }, LIMITE_TURNO_MS);
+          registrar('F12', 'o gancho nega uma gravação do revisor sem pedir autorização',
+            negadoPorFuncao && !(await pedir('/v1/aprovacoes', { token })).corpo?.aprovacoes?.length, `negada ${negadoPorFuncao}`);
+          const membros = [agendador, escritor, revisorFinal];
+          const boletim = (await pedir('/v1/ambientes', { token, corpo: { nome: 'Especialistas' } })).corpo.id;
+          const equipeBoletim = '/v1/ambientes/' + boletim + '/canal';
+          await pedir(equipeBoletim, { token, corpo: { membros, liderId: null } });
+          const ordem = (await pedir(equipeBoletim + '/distribuir', { token, corpo: { inicio: agendador } })).corpo?.ordem;
+          const lerPedidos = async () => (await pedir(equipeBoletim, { token })).corpo.pedidos;
+          const semPedidos = (await lerPedidos()).length === 0;
+          const porFuncao = (await pedir(equipeBoletim + '/distribuir', { token, corpo: { funcao: 'redacao' } })).corpo?.ordem;
+          const divergente = await pedir(equipeBoletim + '/pedidos', {
+            token, corpo: { chave: 'divergente-01', texto: 'Redija a nota', ordem: [escritor], funcaoInicial: 'redacao' },
+          });
+          registrar('F12', 'a prévia por função dispensa o texto e recusa a troca de responsáveis antes de criar tarefa',
+            JSON.stringify(porFuncao) === JSON.stringify([escritor, revisorFinal]) && divergente.status === 409
+              && divergente.corpo?.erro === 'delegacao_desatualizada' && (await lerPedidos()).length === 0,
+            `responsáveis ${porFuncao?.length}, envio divergente ${divergente.status}`);
+          const compartilhar = { origem: escritor, destino: revisorFinal, versao: 1, linha: 1 };
+          await pedir(equipeBoletim + '/pedidos', { token, corpo: { chave: 'boletim-01', texto: 'Preparar nota', ordem, compartilhar, funcaoInicial: 'agenda' } });
+          const entregue = await esperar(async () => (await lerPedidos())[0]?.etapas[2]?.coluna === 'concluida', LIMITE_TURNO_MS);
+          const entrega = (await lerPedidos())[0];
+          const tarefas = (await pedir('/v1/ambientes/' + boletim + '/tarefas', { token })).corpo?.tarefas;
+          const grupo = entrega?.etapas.map((e) => tarefas?.find((t) => t.id === e.tarefaId));
+          registrar('F12', 'um pedido no Kanban e só o pedido original após o Agendador',
+            grupo?.length === 3 && grupo.every((t, i) => t?.canal?.pedidoId === entrega.id && t.canal.etapa === i + 1)
+              && grupo[1].descricao === entrega.texto && grupo[2].descricao.includes(JSON.stringify(entrega.etapas[1].resposta)),
+            `etapas vinculadas ${grupo?.length}`);
+          registrar('F12', 'delegação sem líder, uma linha para a revisão e três etapas no quadro',
+            semPedidos && JSON.stringify(ordem) === JSON.stringify(membros) && entregue && entrega?.revisaoPrivada
+              && !/Linha pessoal|Preferir datas/.test(JSON.stringify(entrega)),
+            `etapas ${entrega?.etapas.length}, entrega ${entregue}`);
+          const recorrente = await pedir('/v1/rotinas', { token, corpo: {
+            ambienteId: boletim, botId: agendador, titulo: 'Preparar boletim', descricao: 'Resumir a semana',
+            frequencia: 'de_hora_em_hora', fuso: 'UTC',
+          } });
+          const execucao = await pedir('/v1/rotinas/' + recorrente.corpo.id + '/rodar', { token, metodo: 'POST' });
+          const concluiu = await esperar(async () => {
+            const pedidos = await lerPedidos();
+            return pedidos.length === 2 && pedidos[0]?.etapas[2]?.coluna === 'concluida' && !pedidos[0].revisaoPrivada;
+          }, LIMITE_TURNO_MS);
+          registrar('F12', 'rodar a rotina usa a equipe sem herdar a linha compartilhada', recorrente.corpo.ligada === false
+            && execucao.corpo?.resultado === 'criada' && concluiu, `tarefa ${execucao.status}, entrega ${concluiu}`);
+          const lerTarefas = async () => (await pedir('/v1/ambientes/' + boletim + '/tarefas', { token })).corpo.tarefas;
+          const rotinaId = recorrente.corpo.id;
+          const doDisparo = (await lerTarefas()).filter((t) => t.rotinaId === rotinaId);
+          const exclusao = await pedir('/v1/rotinas/' + rotinaId, { token, metodo: 'DELETE' });
+          const avisou = await fluxo.esperarEvento((e) => e.tipo === 'rotina_apagada' && e.rotinaId === rotinaId);
+          const depois = await lerTarefas();
+          const preservou = doDisparo.every((antes) => {
+            const atual = depois.find((t) => t.id === antes.id);
+            return atual?.rotinaId === null && atual.canal?.deRotina === true && atual.canal.pedidoId === antes.canal?.pedidoId
+              && atual.canal.etapa === antes.canal.etapa && atual.titulo === antes.titulo && atual.descricao === antes.descricao;
+          });
+          registrar('F12', 'apagar a rotina avisa os clientes e preserva a origem das três etapas',
+            exclusao.status === 204 && avisou && doDisparo.length === 3 && preservou
+              && grupo?.length === 3 && grupo.every((antes) => antes && depois.some((t) => t.id === antes.id && !t.canal?.deRotina)),
+            `exclusão ${exclusao.status}, aviso ${avisou}, etapas ${doDisparo.length}`);
+        }
       }
     }
   }

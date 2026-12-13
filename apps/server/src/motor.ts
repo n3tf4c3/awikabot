@@ -2,6 +2,8 @@ import type { ModoDeAcesso } from '@awikabot/core';
 
 /** O que o servidor entrega a um motor para rodar um turno. */
 export interface PedidoMotor {
+  /** Identidade interna da sessão isolada. Decisores não têm sessão persistente. */
+  escopo?: { botId: string; tarefaId: string | null; somenteLeitura?: boolean };
   /** O motor gravado no bot, que escolhe o driver. */
   motor: string;
   /**
@@ -12,6 +14,8 @@ export interface PedidoMotor {
   /** Pasta de trabalho do bot. */
   pasta: string;
   texto: string;
+  /** Somente na entrada dos motores reais. Nunca vai no histórico público nem nos argumentos. */
+  contextoPrivado?: string;
   instrucoes: string;
   modelo: string | null;
   /** Esforço do motor; `null` é o padrão dele. */
@@ -48,7 +52,10 @@ export interface AjusteDeAmbiente {
 export function ajustarAmbiente(base: Readonly<Record<string, string>>, ajuste: AjusteDeAmbiente | undefined): Record<string, string> {
   const ambiente = { ...base };
   if (!ajuste) return ambiente;
-  for (const nome of ajuste.tirar) delete ambiente[nome];
+  // No Windows nomes de ambiente são insensíveis à caixa. Remova também variantes
+  // de uma variável que será substituída antes de entregar o mapa ao processo.
+  const trocar = new Set([...ajuste.tirar, ...Object.keys(ajuste.definir)].map((nome) => nome.toUpperCase()));
+  for (const nome of Object.keys(ambiente)) if (trocar.has(nome.toUpperCase())) delete ambiente[nome];
   return { ...ambiente, ...ajuste.definir };
 }
 
@@ -151,7 +158,9 @@ export type Motor = (pedido: PedidoMotor) => TurnoEmCurso;
 export function despacharPorMotor(motores: Readonly<Record<string, Motor>>): Motor {
   return (pedido) => {
     const motor = Object.hasOwn(motores, pedido.motor) ? motores[pedido.motor] : undefined;
-    if (motor) return motor(pedido);
+    if (motor) return motor(pedido.contextoPrivado
+      ? { ...pedido, texto: pedido.contextoPrivado + '\n\nPedido atual\n' + pedido.texto }
+      : pedido);
     const texto = `Este servidor não roda o motor "${pedido.motor}".`;
     pedido.aoTexto(texto);
     return { parar: () => {}, fim: Promise.resolve({ estado: 'falhou', texto, sessao: pedido.sessao }) };

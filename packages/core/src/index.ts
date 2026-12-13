@@ -10,12 +10,23 @@ export const INTERVALO_PING_MS = 15_000;
 export const LIMITES = {
   nomeDispositivo: 60,
   nomeBot: 60,
+  nomeProfissao: 40,
+  skill: 4000,
+  memoriaBot: 6000,
+  trechoMemoria: 600,
   nomeTemplate: 60,
   nomeAmbiente: 60,
   /** Templates que um servidor guarda, com os três de fábrica na conta. */
   templates: 100,
   /** Ambientes que um servidor guarda. O ambiente com tarefa, arquivada inclusive, não se apaga. */
   ambientes: 200,
+  membrosDoCanal: 12,
+  etapasDoCanal: 4,
+  pedidoDoCanal: 4000,
+  previaDoCanal: 2000,
+  pedidosPorCanalNaTela: 20,
+  nomeFluxoDoCanal: 60,
+  fluxosDoCanal: 30,
   tituloTarefa: 120,
   /** Deixa folga para o título, a frase da nova tentativa e o comentário da revisão caberem em `texto`. */
   descricaoTarefa: 16_000,
@@ -138,8 +149,10 @@ export const EsquemaMotorDoCatalogo = z.object({
   /** Vazio quando o motor não aceita escolher o esforço. */
   esforcos: z.array(EsquemaEsforcoDoMotor),
   papeis: z.array(z.enum(['orquestrador', 'worker', 'decisao'])),
-  /** Só um motor pronto aparece para criar bot. */
+  /** O motor passou pela validação de produção. */
   pronto: z.boolean(),
+  /** Este servidor permite criar bots de teste mesmo antes da validação. */
+  emProva: z.boolean().optional(),
 });
 export type MotorDoCatalogo = z.infer<typeof EsquemaMotorDoCatalogo>;
 
@@ -210,7 +223,31 @@ export const EsquemaCorDeBot = z.enum(CORES_DE_BOT);
 /** O que o servidor devolve. Texto, não enum: uma cor nova não invalida o bot num cliente antigo. */
 const CorGravada = z.string().regex(/^[a-z][a-z0-9-]{0,19}$/);
 
+/** A profissão escolhe o limite de ferramentas no servidor. O nome e o Markdown nunca concedem permissões. */
+export const FUNCOES = ['agenda', 'redacao', 'revisao', 'pesquisa', 'programacao', 'analise', 'personalizada'] as const;
+export type Funcao = (typeof FUNCOES)[number];
+const FuncaoValida = z.string().refine((id): id is Funcao => FUNCOES.some((f) => f === id));
+const Proxima = z.string().refine((id) => id === '' || FUNCOES.some((f) => f === id));
+const TituloProfissional = z.string().trim().min(1).max(LIMITES.nomeProfissao).regex(/^[^\r\n\0]+$/);
+const Skill = z.string().trim().min(1).max(LIMITES.skill).refine((s) => !s.includes('\0'));
+const VersaoPerfil = z.number().int().nonnegative();
+export const EsquemaProfissao = z.object({
+  funcao: FuncaoValida, titulo: TituloProfissional, skill: Skill, ferramentas: z.string().min(1), emblema: z.string().min(1),
+});
+export type Profissao = z.infer<typeof EsquemaProfissao>;
+export const EsquemaBiblioteca = z.object({ profissoes: z.array(EsquemaProfissao) });
+export const EsquemaEspecialidade = z.object({
+  funcao: z.string(), titulo: TituloProfissional, emblema: z.string(), versao: VersaoPerfil, proxima: z.string(),
+});
+export type Especialidade = z.infer<typeof EsquemaEspecialidade>;
+export const EsquemaPerfilProfissional = z.strictObject({
+  funcao: FuncaoValida, titulo: TituloProfissional, skill: Skill, proxima: Proxima, versao: VersaoPerfil,
+  memoria: z.string().max(LIMITES.memoriaBot).refine((s) => !s.includes('\0')),
+}).refine((p) => p.proxima !== p.funcao, 'não pode delegar para a própria função');
+export type PerfilProfissional = z.infer<typeof EsquemaPerfilProfissional>;
+
 export const EsquemaBotEntrada = z.object({
+  perfil: EsquemaPerfilProfissional.optional(),
   nome: NomeBot,
   instrucoes: Instrucoes.default(''),
   modelo: Modelo.nullable().default(null),
@@ -232,6 +269,7 @@ export type BotEntrada = z.infer<typeof EsquemaBotEntrada>;
 export const EsquemaBotEdicao = z
   .object({
     nome: NomeBot.optional(),
+    perfil: EsquemaPerfilProfissional.optional(),
     instrucoes: Instrucoes.optional(),
     modelo: Modelo.nullable().optional(),
     esforco: Esforco.nullable().optional(),
@@ -246,6 +284,7 @@ export const EsquemaBotEdicao = z
 export type BotEdicao = z.infer<typeof EsquemaBotEdicao>;
 
 export const EsquemaBot = z.object({
+  especialidade: EsquemaEspecialidade.optional(),
   id: Id,
   nome: NomeBot,
   instrucoes: Instrucoes,
@@ -458,6 +497,73 @@ export type Ambiente = z.infer<typeof EsquemaAmbiente>;
 export const EsquemaListaAmbientes = z.object({ ambientes: z.array(EsquemaAmbiente) });
 export type ListaAmbientes = z.infer<typeof EsquemaListaAmbientes>;
 
+// Um ambiente pode ser usado como canal. A ordem é uma sequência finita, escolhida pela pessoa.
+const membrosDistintos = (maximo: number) =>
+  z.array(Id).min(1).max(maximo).refine((ids) => new Set(ids).size === ids.length, 'membro repetido');
+const OrdemDoCanal = membrosDistintos(LIMITES.etapasDoCanal);
+const TextoDoCanal = z.string().trim().min(1).max(LIMITES.pedidoDoCanal);
+const NomeFluxoDoCanal = z.string().trim().min(1).max(LIMITES.nomeFluxoDoCanal);
+export const EsquemaConfiguracaoDoCanal = z.strictObject({
+  membros: membrosDistintos(LIMITES.membrosDoCanal),
+  liderId: Id.nullable(),
+}).refine(({ membros, liderId }) => liderId === null || membros.includes(liderId), 'líder fora da equipe');
+export type ConfiguracaoDoCanal = z.infer<typeof EsquemaConfiguracaoDoCanal>;
+export const EsquemaDelegacao = z.strictObject({ inicio: Id.optional(), funcao: FuncaoValida.optional() })
+  .refine(({ inicio, funcao }) => (inicio === undefined) !== (funcao === undefined), 'escolha o bot ou a função inicial');
+export const EsquemaTrechoMemoria = z.strictObject({
+  origem: Id, destino: Id, versao: VersaoPerfil, linha: z.number().int().nonnegative(),
+});
+export type TrechoMemoria = z.infer<typeof EsquemaTrechoMemoria>;
+export const EsquemaEnvioAoCanal = z.strictObject({
+  funcaoInicial: FuncaoValida.optional(),
+  compartilhar: EsquemaTrechoMemoria.optional(),
+  chave: z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/),
+  texto: TextoDoCanal,
+  ordem: OrdemDoCanal,
+});
+export type EnvioAoCanal = z.infer<typeof EsquemaEnvioAoCanal>;
+export const EsquemaConsultaAoLider = z.strictObject({ texto: TextoDoCanal });
+export const EsquemaSugestaoDoCanal = z.object({ ordem: OrdemDoCanal });
+export type SugestaoDoCanal = z.infer<typeof EsquemaSugestaoDoCanal>;
+// O último cartão visto identifica a versão do fio. Um repasse atrasado não anexa uma segunda etapa.
+const DestinoDoCanal = { pedidoId: Id, tarefaId: Id };
+export const EsquemaRepasseDoCanal = z.strictObject({ ...DestinoDoCanal, botId: Id });
+export const EsquemaNovoFluxoDoCanal = z.strictObject({ ...DestinoDoCanal, nome: NomeFluxoDoCanal });
+export const EsquemaParadaDoCanal = z.strictObject({ ...DestinoDoCanal, tentativa: z.number().int().nonnegative() });
+export type RepasseDoCanal = z.infer<typeof EsquemaRepasseDoCanal>;
+export type NovoFluxoDoCanal = z.infer<typeof EsquemaNovoFluxoDoCanal>;
+export type ParadaDoCanal = z.infer<typeof EsquemaParadaDoCanal>;
+export const EsquemaEtapaDoCanal = z.object({
+  tarefaId: Id,
+  botId: Id,
+  coluna: Rotulo,
+  tentativa: z.number().int().nonnegative(),
+  resposta: z.string().max(LIMITES.previaDoCanal).nullable(),
+  desfecho: Rotulo.nullable(),
+});
+export type EtapaDoCanal = z.infer<typeof EsquemaEtapaDoCanal>;
+export const EsquemaPedidoDoCanal = z.object({
+  revisaoPrivada: z.boolean().optional(),
+  id: Id,
+  texto: TextoDoCanal,
+  ordem: OrdemDoCanal,
+  parado: z.boolean(),
+  podeParar: z.boolean(),
+  bloqueio: z.string().min(1).nullable(),
+  etapas: z.array(EsquemaEtapaDoCanal).min(1).max(LIMITES.etapasDoCanal),
+  criadoEm: Instante,
+});
+export type PedidoDoCanal = z.infer<typeof EsquemaPedidoDoCanal>;
+export const EsquemaFluxoDoCanal = z.object({ id: Id, nome: NomeFluxoDoCanal, ordem: OrdemDoCanal });
+export type FluxoDoCanal = z.infer<typeof EsquemaFluxoDoCanal>;
+export const EsquemaCanal = z.object({
+  membros: z.array(Id).max(LIMITES.membrosDoCanal),
+  liderId: Id.nullable(),
+  fluxos: z.array(EsquemaFluxoDoCanal).max(LIMITES.fluxosDoCanal),
+  pedidos: z.array(EsquemaPedidoDoCanal).max(LIMITES.pedidosPorCanalNaTela),
+});
+export type Canal = z.infer<typeof EsquemaCanal>;
+
 // --- Tarefas ----------------------------------------------------------------
 
 /**
@@ -516,7 +622,16 @@ export type GastoDaTarefa = z.infer<typeof EsquemaGastoDaTarefa>;
 /** O gasto da tarefa que ainda não rodou, e o que vale para a tarefa de um servidor anterior ao campo. */
 export const GASTO_ZERADO: GastoDaTarefa = { duracaoMs: 0, custoUsd: null, tokensEntrada: null, tokensSaida: null };
 
+/** Identidade permanente do pedido e posição da tarefa. Um repasse manual pode ampliar a sequência. */
+export const EsquemaOrigemDoCanal = z.object({
+  pedidoId: Id,
+  etapa: z.number().int().min(1).max(LIMITES.etapasDoCanal),
+  /** O pedido nasceu de um disparo, mesmo depois de apagar a rotina. Ausente nos servidores anteriores. */
+  deRotina: z.boolean().optional(),
+});
+
 export const EsquemaTarefa = z.object({
+  canal: EsquemaOrigemDoCanal.nullable().default(null),
   id: Id,
   ambienteId: Id,
   botId: Id,
@@ -571,6 +686,12 @@ export const EsquemaMovimentoDaTarefa = z.object({
   tentativa: z.number().int().positive().optional(),
 });
 export type MovimentoDaTarefa = z.infer<typeof EsquemaMovimentoDaTarefa>;
+
+/** A tentativa em execução que a pessoa viu ao pedir a parada de uma tarefa. */
+export const EsquemaParadaDaTarefa = z.object({
+  tentativa: z.number().int().positive(),
+});
+export type ParadaDaTarefa = z.infer<typeof EsquemaParadaDaTarefa>;
 
 export const EsquemaPassagemDaTarefa = z.object({
   id: Id,

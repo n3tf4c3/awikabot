@@ -48,18 +48,19 @@ const FALA_QUE_NAO_TERMINA = /(?:^|\n)!demora (.+)$/s;
 
 /**
  * A resposta do turno de decisão. Sem marca no texto, a primeira que o esquema admite: a primeira
- * opção, a menor nota, ou `false`. Com a marca, o valor dela, se o esquema o admite; `invalida` sai
+ * opção, o primeiro membro da equipe, a menor nota, ou `false`. Com a marca, o valor dela, se o esquema o admite; `invalida` sai
  * como está, fora do esquema; outro valor que o esquema não admite não muda nada.
  */
 function respostaSimulada(esquema: Record<string, unknown>, texto: string): unknown {
-  const valor = (esquema.properties as { resposta?: { type?: unknown; enum?: unknown[]; minimum?: unknown; maximum?: unknown } } | undefined)
-    ?.resposta;
+  type Valor = { type?: unknown; enum?: unknown[]; items?: { enum?: unknown[] }; minimum?: unknown; maximum?: unknown };
+  const valor = (esquema.properties as { resposta?: Valor } | undefined)?.resposta;
   const marca = MARCA_DO_JUIZ.exec(texto)?.[1];
   if (Array.isArray(valor?.enum)) {
     if (marca !== undefined && valor.enum.includes(marca)) return marca;
     return marca === RESPOSTA_INVALIDA ? RESPOSTA_INVALIDA : valor.enum[0];
   }
   if (marca === RESPOSTA_INVALIDA) return RESPOSTA_INVALIDA;
+  if (valor?.type === 'array' && Array.isArray(valor.items?.enum)) return valor.items.enum.slice(0, 1);
   if (valor?.type === 'integer') {
     const nota = Number(marca);
     const cabe = marca !== undefined && Number.isInteger(nota) && nota >= Number(valor.minimum) && nota <= Number(valor.maximum);

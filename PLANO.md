@@ -1,5 +1,9 @@
 # awikabot — plano
 
+## Terceiro motor em 12/12/2026
+
+O Antigravity entrou no modo isolado e na seleção de motores dos apps como executor em teste. [A decisão de acesso](docs/motores.md#antigravity) substitui a restrição provisória de novembro. A assinatura individual fica com o runtime oficial do titular e há opção de chave do Gemini. Na VM Ubuntu, a CLI oficial autenticada pelo chaveiro passou nos testes de conversa, tarefa do Kanban e retomada após reinício do servidor em modo local. No Podman, a mesma sequência passou em três contêineres com uma única autorização do Google em perfil próprio. O login original do Ubuntu permaneceu válido. Com [pastas de assinatura por motor](docs/isolamento-motores.md#ensaio-de-equipe-com-três-motores), uma única instância também concluiu dois pedidos com Codex, Antigravity e Claude Code. Os repasses funcionaram sem líder e a consulta opcional sugeriu os mesmos especialistas. A restauração no Podman usou dados fictícios. Falta o runbook no Pi. Veja as [limitações](docs/limitacoes.md#aprovação-e-motores).
+
 Situação em 2026-11-23. Repositório: `github.com/n3tf4c3/awikabot`, público. A etapa 0 passou: o Claude Code serve de primeiro motor. A etapa 1 está na `main`, com a CI aprovada. Na etapa 2, o servidor foi validado com o motor real no Pi e o cliente do app passa contra o servidor; o app abriu num Android em 25/11, pelo Expo Go e com servidor local; faltam o iPhone e o túnel. Na etapa 3, os cartões de aprovação estão validados com o motor real no Pi; falta o aviso push. As medições estão nas seções de resultado de cada etapa.
 
 ## Decisão
@@ -2729,7 +2733,7 @@ O Antigravity está no catálogo com os três modelos que o 1.5.18 listou para a
 
 Não coberto:
 
-- o acesso por chave de API do Gemini, que é o que os termos pedem: o caminho está no driver e nos testes, com um Antigravity de mentira, e nunca rodou com uma chave de verdade. Pode não ser a mesma lista de ferramentas nem de modelos;
+- o acesso por chave de API do Gemini (leitura dos termos revista em 12/12/2026, em [Motores](docs/motores.md#antigravity)) — o caminho está no driver e nos testes, com um Antigravity de mentira, e nunca rodou com uma chave de verdade. Pode não ser a mesma lista de ferramentas nem de modelos;
 - o Pi e a imagem arm64: o binário arm64 só teve a soma conferida no build, que aqui foi amd64;
 - as conferências de leitura e gravação fora da pasta dependem de o modelo tentar: no runbook ele recusou antes, e nenhum pedido surgiu. O caminho inteiro da negação está nos testes do driver;
 - a linha que o `agy` de fato rodou: o cartão mostra a linha que o gancho deveria gravar, e nada confere isso depois. Se o gancho não reescrever, o comando roda como o modelo o escreveu, a partir da pasta da sessão;
@@ -3676,6 +3680,38 @@ A rodada, com o servidor novo, na instância do titular, com um aparelho de test
 Ficaram no banco do titular a rotina "Rotina de prova (passo 6)", desligada, e a tarefa concluída dela, no ambiente `prova-motor-real`. Seguem ativos só os dois aparelhos do titular: o desktop deste computador e o app da máquina virtual de teste.
 
 Não coberto: a rotina pela tela de um app instalado, que a 0.1.13 não tem: ela chega na próxima versão do desktop, e a tarefa da rotina também não foi olhada no quadro de um app instalado. O disparo com os apps fechados, que depende do aviso push. Uma rotina que pede aprovação, `de_hora_em_hora`, `dias_uteis` e `toda_semana`, o disparo `pulada` e o `perdida` com motor de verdade. O Codex e o Antigravity numa rotina. A agenda de um servidor ligado por mais de um dia.
+
+## Delegação a partir da conversa e proteção do terminal em 12/12/2026
+
+Na mesma árvore, um [modo opcional para Linux](docs/isolamento-motores.md) separa cada turno em contêiner Podman sem privilégios. A prova no Ubuntu conferiu as duas CLIs com provedor local, retomada de sessões, memória escolhida para um único pedido, pastas, cartão de gravação, concorrência e encerramento em queda. O [backup diário](docs/backup-e-restauracao.md#sessões-isoladas-no-linux) passou a cobrir as sessões do modo isolado. Na VM, Claude Code e Codex retomaram as conversas com [assinaturas reais](docs/limitacoes.md#aprovação-e-motores) após cifrar, decifrar, restaurar e parear de novo. Cada bot recuperou seu próprio código fictício.
+
+Os perfis de assinatura podem permanecer em uma pasta privada separada dos dados descartáveis. Os dois motores responderam em uma instância nova sem repetir a autorização. A renovação explícita do Codex passou. A implantação atual segue em modo local. Antes de migrar um servidor em uso, faltam a prova de renovação por expiração natural e a imagem final de destino.
+
+Na árvore em desenvolvimento da 0.1.16, o desktop sugere encaminhar pedidos diretos a outro especialista. A pessoa escolhe o ambiente e confirma os responsáveis. A prévia usa a função e dispensa um turno do supervisor. O servidor valida a sequência de novo ao criar o pedido. A opção de enviar ao bot original continua disponível. Ver [quadro do desktop](docs/desktop-quadro.md).
+
+Os motores compartilham o volume. O servidor bloqueia o terminal enquanto protege chaves de API e permite desligá-lo também com assinatura. A prova em contêiner no Ubuntu usou as duas CLIs com dados fictícios e respostas locais. O achado 69 continua parcial até separar os processos e os dados. Ver [limitações](docs/limitacoes.md).
+
+## Cofre de credenciais para integrações — primeira entrega no desktop
+
+- [x] [Autorizar uma ação sem entregar a senha ao bot](docs/cofre-integracoes.md). O desktop guarda um token do Expo/EAS no cofre nativo e consulta o estado da última compilação de um projeto. A pessoa revisa o estado antes de enviá-lo ao bot. Provas com credencial fictícia, servidor Awikabot local e provedor simulado.
+- [x] Conferir a interface do cofre no pacote de teste 0.1.16 instalado no Windows Sandbox, com token fictício e sem rede. A conexão persistiu após reiniciar, o Revisor ficou sem acesso e a revogação e a expiração preservaram o rascunho.
+- [x] Confirmar a consulta no Expo real pela CLI e a recusa sem credencial pelo leitor Rust. Reproduzir o resultado com credencial fictícia no cofre nativo e conferir a entrega do estado ao bot simulado em servidor isolado no Ubuntu.
+- [ ] Consultar o projeto de teste diretamente pelo cartão com um token limitado guardado no cofre. Conferir o isolamento com um motor real e a interface instalada e o chaveiro no macOS antes de ampliar a distribuição.
+- [ ] Para rotinas sem o desktop e novos serviços, separar o conector e a autorização do executor de comandos. Nenhuma autorização do desktop habilita rotinas.
+
+O cartão nativo identifica o bot, o serviço, o projeto e a ação. A pessoa pode negar, autorizar uma vez ou permitir a mesma consulta por aquele bot até revogar. Uma delegação não transmite a permissão. A credencial fica fora do ambiente de execução dos motores.
+
+**Critério de aceite.** Somente o conector isolado pode usar a credencial. Com dados fictícios, demonstrar que o bot autorizado recebe apenas o estado da compilação, que outro bot não herda a permissão e que expiração, revogação, repetição de autorização única e mudança do destino impedem a chamada. Testar também a separação do terminal do bot e a ausência do valor nos registros do sistema.
+
+## Atividade pendente — integrar os serviços do Google
+
+- [ ] Permitir conectar uma conta Google uma vez no Awikabot e escolher quais bots podem usar Gmail, Google Agenda (Calendar), Drive, Documentos (Docs), Apresentações (Slides) e Planilhas (Sheets).
+
+Na tela de integrações, mostrar o que será solicitado antes do consentimento OAuth, o estado de cada serviço, quantos estão conectados e como desconectar a conta. Permitir ativar leitura e escrita separadamente por serviço e por bot. Começar com acessos desligados. Cada bot deve exibir os serviços que pode usar.
+
+O servidor deve aplicar os limites concedidos pela pessoa e pelo Google, guardar credenciais fora dos prompts, da memória e dos logs e pedir aprovação para ações externas, como enviar mensagens ou compartilhar arquivos. A delegação mantém as permissões próprias de cada bot.
+
+**Critério de aceite.** Em conta de teste, conectar e revogar, tratar consentimento parcial e demonstrar que um Agendador com leitura da Agenda não pode editar um evento nem acessar o Gmail. Ao delegar uma alteração, o responsável só pode executar com acesso de escrita e a aprovação exigida. Após desconectar, nenhuma rotina pode continuar usando a conta.
 
 ## Riscos
 

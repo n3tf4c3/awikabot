@@ -4,6 +4,8 @@ O padrão é o da skill `bootstrap-monorepo`. Aqui fica só o que desvia dele, c
 
 | Decisão | Padrão | Motivo |
 |---|---|---|
+| [Antigravity pelo ACP oficial](motores.md#antigravity) a partir de 12/12/2026 | Prova anterior restrita à chave do Gemini | O Google admite interfaces de terceiros para o agente sem modificação. Mantemos o login individual com a CLI, a chave como opção e a validação no Pi como condição de produção. |
+| [Conector do Expo no desktop](cofre-integracoes.md) | O servidor executa as ferramentas dos bots | Um comando autorizado no contêiner atual alcança o volume do servidor. O desktop consulta o provedor com o cofre do sistema e só envia o estado por escolha da pessoa. A separação exige um executor isolado do usuário do computador. |
 | `apps/server` no lugar de `apps/web` | Next.js na Vercel com Neon | O servidor precisa manter processos de agente vivos e arquivos locais no Orange Pi, o que uma plataforma serverless não faz. |
 | Scripts `server` e `server:build` na raiz | `web` e `web:build` | Não há web. As skills que chamam `web` ou `web:build` não se aplicam; `typecheck`, `test` e `lint` seguem o contrato. |
 | Sem páginas legais nem site | `apps/web` reduzido às páginas legais | A distribuição começa por TestFlight e teste interno. As páginas entram antes da loja pública. |
@@ -135,8 +137,37 @@ O número de tentativas é crescente por tarefa e já acompanha o quadro. O serv
 - **Identificador do app** (`ios.bundleIdentifier` e `android.package`): não definido. É difícil de trocar depois da primeira publicação.
 - **Projeto no EAS**: o app já traz `expo-updates` e `runtimeVersion` por fingerprint, mas `updates.url` e o `projectId` só existem depois de criar o projeto na conta Expo. Depois disso, cadastrar cada `EXPO_PUBLIC_*` nos ambientes `production` e `preview` do EAS.
 - **Destino do backup**: decidido em 01/12.
+  - O [servidor com Podman por turno](isolamento-motores.md) roda diretamente no host Linux. Desde 12/12, a origem explícita `podman:` seleciona o backup desse layout sem expor o socket ao Compose. O diário reaproveita a cifra e a retenção. O helper em Python usa a biblioteca padrão para percorrer diretórios por descritor, validar o tar e restaurar sob trava. A troca final usa `renameat2` do Linux para recusar destinos que apareceram durante a restauração.
   - **Frequência e destino:** todo dia, o host cifra o backup de cada instância com age e guarda 14 dias (`deploy/backup-diario.sh`). Uma tarefa deste computador traz só os cifrados para uma pasta sincronizada com a nuvem, também com 14 dias (`deploy/puxar-backups.ps1`).
   - **Chaves:** as mesmas dos outros backups do titular, e a privada fica fora do host e deste computador.
   - **Aviso:** cada rotina, a cada execução sem falha, grava no host um arquivo com o momento em que terminou, e o monitor que já vigia os outros serviços do host avisa quando um deles passa do prazo. Um batimento, e não um aviso mandado pela própria rotina, porque cobre também a rotina que nem rodou: o agendamento perdido, o host reiniciado, este computador desligado.
   - **Falta:** quem confere a restauração de tempos em tempos, decifrando.
 - **Túnel** para o acesso de fora: o domínio `awikabot.com` está registrado na Cloudflare, e o serviço do túnel está no compose (`docs/tunel.md`). O endereço escolhido em 26/11 é `api.awikabot.com`. O túnel foi criado no painel e, em 26/11, ligado ao servidor do Pi: um celular pareou e conversou com um bot por esse endereço. Não há proteção na frente do endereço além do pareamento e do token de cada aparelho (`docs/tunel.md`).
+
+## Terminal e chaves no mesmo volume (12/12/2026)
+
+O [isolamento por turno](isolamento-motores.md) é uma opção do servidor. O processo confiável na conta de serviço Linux cria o contêiner sem privilégios. Evitamos entregar o socket do runtime aos motores. Cada conversa ou tarefa conserva só os dados necessários para retomar sua sessão. O contêiner termina com o turno, inclusive ao perder a conexão com o servidor. Como o modo exige outro ambiente de operação, a implantação pelo compose permanece inalterada.
+
+Em 12/12/2026, a mesma instância passou a aceitar uma [raiz de assinaturas por motor](isolamento-motores.md#reutilizar-assinaturas). Isso permite reunir perfis privados existentes sem juntar suas pastas nem copiar logins. A montagem usa a mesma escolha de origem da consulta de acesso. Quando o perfil escolhido falha, tentar outra conta poderia executar a tarefa em nome de outro titular. Por isso a preferência é decidida pela configuração e nunca pelo sucesso da autenticação.
+
+Um comando pode ler arquivos de outros motores no mesmo volume. Por isso uma chave de API gerenciada por qualquer motor bloqueia o terminal do conjunto. O servidor confere a proteção também depois da aprovação e adia a guarda de novas chaves durante o turno autorizado. Permitir terminal e chave ao mesmo tempo exigirá separar os direitos de acesso dos processos e testar essa fronteira.
+
+## Canal no ambiente (12/12/2026)
+
+Uma sugestão local na conversa reduz o risco de abrir um turno com o bot errado. O desktop reconhece apenas pedidos diretos e oferece uma escolha. A equipe é definida por ambiente, por isso cabe à pessoa escolher o destino e confirmar a ordem. A prévia leva apenas a função. A confirmação confere a equipe atual antes de criar trabalho. O supervisor continua opcional.
+
+A referência escolhida para a colaboração é o [OpenBot](https://openbot.run/pt). Pelo [guia de trabalho em equipe](https://openbot.run/guides/ai-agents-for-content-creation), a pessoa pode começar chamando especialistas e deixar um membro liderar uma sequência. No Awikabot, o líder é opcional e só propõe uma ordem. A pessoa continua decidindo quem recebe o pedido. Uma sequência conhecida pode ser reutilizada sem uma nova consulta ao modelo.
+
+A equipe usa o ambiente para aproveitar a pasta, a fila e as permissões de cada tarefa. As etapas formam uma sequência limitada e sem repetições. Cada nova tarefa registra o resultado anterior no momento do repasse. O despacho e a parada pertencem ao servidor. O decisor do líder devolve uma lista validada e não autoriza nenhuma ferramenta. Essa escolha não obriga a contratar outra rodada de IA a cada mensagem. Frentes independentes ainda podem usar ambientes separados.
+
+A revisão da entrega permanece distinta do repasse. O botão para repassar inicia uma tarefa comum do destinatário, que tem as permissões normais do próprio bot. O mecanismo de revisão restrita de templates continua disponível no quadro.
+
+## Profissões e custo de coordenação em 12/12/2026
+
+Cada bot pode reunir instruções, memória e uma função com permissões próprias. O Markdown permite à pessoa editar e importar orientações. O banco mantém a versão para impedir que dois aparelhos sobrescrevam a mesma edição e para validar a linha escolhida para revisão. Uma função de base, independente do título editável, limita as ferramentas no servidor.
+
+Quando o próximo responsável já está definido, o servidor resolve a sequência sem consultar um modelo. A pessoa confirma um envio ou liga uma rotina. O líder fica disponível para pedidos em que a pessoa queira uma sugestão. A revisão como etapa entrega um parecer no canal. A decisão sobre uma entrega usa a revisão de template. Ambas preservam a aprovação humana de ferramentas.
+
+O Kanban geral agrupa as tarefas por ambiente e identificador completo do pedido. A ordem vem da posição da etapa. Isso mantém separados dois envios com o mesmo texto e funciona também para os que já saíram da lista recente do canal. O código abreviado serve para reconhecer o pedido na tela. As ações continuam vinculadas ao identificador da tarefa.
+
+Para encurtar os repasses, o servidor omite o título repetido e o aviso do Agendador no texto do turno. Pede ao especialista uma resposta concisa no formato da skill. Preserva a entrega inteira, inclusive se o modelo escrever além do solicitado. Um resumo automático consumiria outro turno e poderia descartar dados necessários à revisão.

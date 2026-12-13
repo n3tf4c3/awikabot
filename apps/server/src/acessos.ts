@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { MOTOR_PADRAO, type AcessoDoMotor, type Catalogo, type ModoDeAcesso } from '@awikabot/core';
 import { MOTOR_ANTIGRAVITY, MOTOR_CODEX } from './catalogo';
-import type { AjusteDeAmbiente, AjusteDoTurno } from './motor';
+import { ajustarAmbiente, type AjusteDoTurno } from './motor';
 
 /**
  * O acesso de cada motor de agente: a assinatura, com o login feito no servidor pela ferramenta do
@@ -26,17 +26,20 @@ import type { AjusteDeAmbiente, AjusteDoTurno } from './motor';
  */
 
 /** Os motores cuja chave chega ao processo por uma variável do ambiente. */
-const VARIAVEL_DA_CHAVE: Readonly<Record<string, string>> = {
+export const VARIAVEL_DA_CHAVE: Readonly<Record<string, string>> = {
   [MOTOR_PADRAO]: 'ANTHROPIC_API_KEY',
   [MOTOR_ANTIGRAVITY]: 'GEMINI_API_KEY',
 };
 /** Variáveis que o Codex também aceitaria como chave em outros modos dele: nunca chegam a ele por engano. */
 const VARIAVEIS_DE_CHAVE_DO_CODEX = ['CODEX_API_KEY', 'OPENAI_API_KEY'];
+const CHAVES_DE_PARTIDA = new Set([...Object.values(VARIAVEL_DA_CHAVE), ...VARIAVEIS_DE_CHAVE_DO_CODEX, 'GOOGLE_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
 
 /** Quanto o login por chave do Codex pode levar. Ele só grava o arquivo, sem rede. */
 const PRAZO_DO_LOGIN_MS = 30_000;
 
 export interface OpcoesDosAcessos {
+  sessoesIsoladas?: boolean;
+  bloquearTerminal?: boolean;
   /** `<AWIKA_DADOS>/acessos`. */
   pasta: string;
   catalogo: Catalogo;
@@ -54,14 +57,56 @@ export interface AcessoMudado {
 
 export class AcessosDosMotores {
   private readonly opcoes: OpcoesDosAcessos;
+  private readonly protegidoNaPartida: boolean;
+  private gravacoes = 0;
+  private readonly turnosProtegidos = new Set<string>();
+  private readonly turnosComTerminal = new Set<string>();
 
   constructor(opcoes: OpcoesDosAcessos) {
     this.opcoes = opcoes;
+    this.protegidoNaPartida = !!opcoes.bloquearTerminal || Object.values(opcoes.ambientes)
+      .some((ambiente) => Object.keys(ambiente).some((nome) => CHAVES_DE_PARTIDA.has(nome.toUpperCase()) && ambiente[nome]));
+  }
+
+  /** Todos os motores compartilham o volume. Mesmo uma chave inativa exige a proteção. */
+  private haChave(): boolean {
+    if (this.protegidoNaPartida || this.gravacoes > 0) return true;
+    try {
+      const pasta = lstatSync(this.opcoes.pasta, { throwIfNoEntry: false });
+      if (!pasta) return false;
+      // Uma queda pode deixar um arquivo parcial com a chave. Basta o nome, sem abrir o conteúdo.
+      if (!pasta.isDirectory() || readdirSync(this.opcoes.pasta).some((nome) => /^chave-/i.test(nome))) return true;
+      const codex = lstatSync(this.casaDoCodex(), { throwIfNoEntry: false });
+      return !!codex && (!codex.isDirectory() || !!lstatSync(path.join(this.casaDoCodex(), 'auth.json'), { throwIfNoEntry: false }));
+    } catch {
+      return true;
+    }
+  }
+
+  registrarTurno(token: string): void {
+    // O processo pode conservar o ambiente inicial depois que a pessoa removeu a chave.
+    if (this.haChave()) this.turnosProtegidos.add(token);
+  }
+
+  encerrarTurno(token: string): void {
+    this.turnosProtegidos.delete(token);
+    this.turnosComTerminal.delete(token);
+  }
+
+  terminalBloqueado(): boolean {
+    return this.turnosProtegidos.size > 0 || this.haChave();
+  }
+
+  /** Reconfere de forma síncrona após o cartão, reservando o volume até o fim do turno. */
+  reservarTerminal(token: string): boolean {
+    if (this.terminalBloqueado()) return false;
+    this.turnosComTerminal.add(token);
+    return true;
   }
 
   /** O motor guarda as conversas num lugar que depende do acesso: trocar o acesso as perde. */
-  static trocaAsConversas(motor: string): boolean {
-    return motor === MOTOR_CODEX;
+  trocaAsConversas(motor: string): boolean {
+    return !!this.opcoes.sessoesIsoladas || motor === MOTOR_CODEX;
   }
 
   listar(): AcessoDoMotor[] {
@@ -78,15 +123,17 @@ export class AcessosDosMotores {
     const antes = this.acesso(motor);
     if (!antes) return 'nao_encontrado';
     if (modo === 'chave' && !antes.chaveGuardada) return 'sem_chave';
-    if (modo !== antes.modo && AcessosDosMotores.trocaAsConversas(motor)) antesDeTrocarPasta?.(motor);
+    if (modo !== antes.modo && this.trocaAsConversas(motor)) antesDeTrocarPasta?.(motor);
     this.gravarModo(motor, modo);
     const depois = this.acesso(motor);
     return depois ? { acesso: depois, mudou: depois.modo !== antes.modo } : 'nao_encontrado';
   }
 
   /** Guarda a chave, ou troca a guardada. O modo não muda: a chave vale quando a pessoa escolhê-la. */
-  async guardarChave(motor: string, chave: string): Promise<AcessoDoMotor | 'nao_encontrado' | 'falhou'> {
+  async guardarChave(motor: string, chave: string): Promise<AcessoDoMotor | 'nao_encontrado' | 'falhou' | 'terminal_em_uso'> {
     if (!this.acesso(motor)) return 'nao_encontrado';
+    if (this.turnosComTerminal.size) return 'terminal_em_uso';
+    this.gravacoes++;
     try {
       mkdirSync(this.opcoes.pasta, { recursive: true, mode: 0o700 });
       if (motor === MOTOR_CODEX) {
@@ -99,6 +146,8 @@ export class AcessosDosMotores {
     } catch {
       // A mensagem do erro não sai daqui: em nenhum caso ela leva a chave, mas não se arrisca.
       return 'falhou';
+    } finally {
+      this.gravacoes--;
     }
     return this.acesso(motor) ?? 'nao_encontrado';
   }
@@ -107,7 +156,7 @@ export class AcessosDosMotores {
   apagarChave(motor: string, antesDeTrocarPasta?: (motor: string) => void): AcessoMudado | 'nao_encontrado' {
     const antes = this.acesso(motor);
     if (!antes) return 'nao_encontrado';
-    if (antes.modo === 'chave' && AcessosDosMotores.trocaAsConversas(motor)) antesDeTrocarPasta?.(motor);
+    if (antes.modo === 'chave' && this.trocaAsConversas(motor)) antesDeTrocarPasta?.(motor);
     if (motor === MOTOR_CODEX) rmSync(path.join(this.casaDoCodex(), 'auth.json'), { force: true });
     else rmSync(this.arquivoDaChave(motor), { force: true });
     if (this.modos()[motor] === 'chave') this.gravarModo(motor, 'assinatura');
@@ -119,12 +168,9 @@ export class AcessosDosMotores {
    * O ajuste do ambiente do processo do motor num turno. Vale o acesso do bot, se ele escolheu um;
    * sem escolha do bot (`null`, e o juiz), vale o do motor.
    *
-   * A diferença entre os dois está na chave que sumiu: o motor que a perdeu volta para a assinatura,
-   * e a tela "Motores" diz isso; o bot que pediu a chave não roda pela assinatura sem a pessoa saber,
-   * e o turno dele recebe `sem_chave`.
+   * O bot que pediu a chave não muda para assinatura quando ela some. No Antigravity
+   * isso vale também para o padrão do motor, para não usar a conta Google por engano.
    */
-  ajusteDoTurno(motor: string): AjusteDeAmbiente | undefined;
-  ajusteDoTurno(motor: string, acessoDoBot: ModoDeAcesso | null): AjusteDoTurno;
   ajusteDoTurno(motor: string, acessoDoBot: ModoDeAcesso | null = null): AjusteDoTurno {
     const escolhido = acessoDoBot ?? this.modos()[motor];
     // Nada escolhido: o motor roda com o ambiente da partida, como antes desta escolha existir.
@@ -136,7 +182,7 @@ export class AcessosDosMotores {
       const variavel = VARIAVEL_DA_CHAVE[motor];
       const chave = variavel === undefined ? null : this.lerChave(motor);
       if (variavel !== undefined && chave !== null) return { definir: { [variavel]: chave }, tirar: [] };
-      if (acessoDoBot === 'chave') return 'sem_chave';
+      if (acessoDoBot === 'chave' || motor === MOTOR_ANTIGRAVITY) return 'sem_chave';
     }
     // A assinatura, ou a chave do motor que sumiu do disco: nenhuma chave chega ao motor, e vale o login da conta.
     const variavel = VARIAVEL_DA_CHAVE[motor];
@@ -159,8 +205,7 @@ export class AcessosDosMotores {
 
   private montar(motor: string, nome: string, pronto: boolean): AcessoDoMotor {
     const chaveGuardada = this.chaveGuardada(motor);
-    // A chave escolhida que sumiu do disco não vale: o motor roda pela assinatura, e a tela diz isso.
-    const modo: ModoDeAcesso = this.modos()[motor] === 'chave' && chaveGuardada ? 'chave' : 'assinatura';
+    const modo: ModoDeAcesso = this.modos()[motor] === 'chave' && (chaveGuardada || motor === MOTOR_ANTIGRAVITY) ? 'chave' : 'assinatura';
     return { motor, nome, pronto, modo, chaveGuardada, assinatura: this.assinatura(motor) };
   }
 
@@ -213,7 +258,7 @@ export class AcessosDosMotores {
     if (motor === MOTOR_PADRAO) {
       // No macOS o Claude Code guarda o login nas Chaves, que o servidor não consulta.
       if (!casa || process.platform === 'darwin') return 'desconhecida';
-      return existsSync(path.join(casa, '.claude', '.credentials.json')) ? 'conectada' : 'ausente';
+      return existsSync(path.join(ambiente.CLAUDE_CONFIG_DIR ?? path.join(casa, '.claude'), '.credentials.json')) ? 'conectada' : 'ausente';
     }
     if (motor === MOTOR_CODEX) {
       const pasta = ambiente.CODEX_HOME ?? (casa ? path.join(casa, '.codex') : undefined);
@@ -226,8 +271,9 @@ export class AcessosDosMotores {
   private async loginPorChaveDoCodex(chave: string): Promise<boolean> {
     const casa = this.casaDoCodex();
     mkdirSync(casa, { recursive: true, mode: 0o700 });
-    const ambiente: Record<string, string> = { ...(this.opcoes.ambientes[MOTOR_CODEX] ?? {}), CODEX_HOME: casa };
-    for (const nome of VARIAVEIS_DE_CHAVE_DO_CODEX) delete ambiente[nome];
+    const ambiente = ajustarAmbiente(this.opcoes.ambientes[MOTOR_CODEX] ?? {}, {
+      definir: { CODEX_HOME: casa }, tirar: VARIAVEIS_DE_CHAVE_DO_CODEX,
+    });
     const saiu = await new Promise<boolean>((resolver) => {
       const filho = spawn(this.opcoes.codex.binario, [...(this.opcoes.codex.prefixo ?? []), 'login', '--with-api-key'], {
         cwd: casa,

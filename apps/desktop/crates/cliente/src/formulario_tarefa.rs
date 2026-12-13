@@ -177,7 +177,9 @@ pub fn ajuda_da_revisao(valor: &str) -> &'static str {
 
 /// Os bots que podem revisar entregas: só os de motores com papel de decisão no catálogo.
 pub fn bots_revisores<'a>(bots: &'a [Bot], catalogo: Option<&Catalogo>) -> Vec<&'a Bot> {
-    bots.iter().filter(|bot| motor_decide(catalogo, &bot.motor)).collect()
+    bots.iter()
+        .filter(|bot| motor_decide(catalogo, &bot.motor) && bot.especialidade.as_ref().is_none_or(|p| p.funcao == "revisao"))
+        .collect()
 }
 
 /// O valor da revisão no contrato, como ele vai pela rede: `nenhuma`, `juiz` ou `bot`.
@@ -391,6 +393,7 @@ mod testes {
             arquivada_em: None,
             criada_em: 1,
             atualizada_em: 2,
+            canal: None,
             rotina_id: None,
         }
     }
@@ -560,6 +563,7 @@ mod testes {
             acesso: None,
             criado_em: 1,
             atualizado_em: 1,
+            especialidade: None,
             turno_ativo: false,
             tarefa_ativa: None,
         };

@@ -42,6 +42,9 @@ export function instrucoesDoDecisor(opcoes: { permitirLeitura?: boolean; instruc
 export function textoDaPergunta(pergunta: Pergunta, marca = randomBytes(6).toString('hex')): string {
   const partes = [`Pergunta: ${pergunta.enunciado}`];
   switch (pergunta.tipo) {
+    case 'equipe':
+      partes.push('Em "resposta", devolva uma lista dos identificadores dos participantes, em ordem de execução, sem repetir ninguém.');
+      break;
     case 'escolha':
       partes.push(
         `Escolha uma das opções abaixo e ponha em "resposta" o identificador dela, exatamente como está entre crases:\n${pergunta.opcoes
@@ -83,6 +86,7 @@ export interface OpcoesDoJuiz {
   pasta: string;
   /** Instruções extras do bot revisor e do template dele, acrescentadas depois da regra do decisor. */
   instrucoes?: string;
+  contextoPrivado?: string | undefined;
   /**
    * Libera leitura de arquivos dentro de `pasta` (usado pelo bot revisor no Claude Code). Continua
    * sem cartão de aprovação, sem escrita e sem comandos.
@@ -123,6 +127,7 @@ export function criarJuiz(opcoes: OpcoesDoJuiz): Decisor {
           ...(opcoes.acesso !== undefined ? { acesso: opcoes.acesso } : {}),
           pasta: opcoes.pasta,
           texto: textoDaPergunta(pergunta),
+          ...(opcoes.contextoPrivado && pergunta.tipo !== 'equipe' && { contextoPrivado: opcoes.contextoPrivado }),
           instrucoes: instrucoesDoDecisor(opcoes),
           modelo: opcoes.modelo,
           esforco: opcoes.esforco,

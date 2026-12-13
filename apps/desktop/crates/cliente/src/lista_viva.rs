@@ -74,7 +74,31 @@ impl<T: ComId> ListaViva<T> {
         self.itens.iter().find(|item| item.id() == id)
     }
 
-    /// Sobe a cada `guardar`, a cada `guardar_da_resposta` aceito e a cada `tirar`.
+    /// Distingue uma exclusão confirmada de um item que a lista ainda não recebeu.
+    pub(crate) fn foi_tirado(&self, id: &str) -> bool {
+        self.tirados.contains(id)
+    }
+
+    /// Uma única mudança do servidor pode afetar vários itens. O ajuste preserva o id
+    /// e devolve true só para os itens alterados, invalidando apenas as respostas deles.
+    pub(crate) fn ajustar(&mut self, mut ajustar: impl FnMut(&mut T) -> bool) {
+        for item in &mut self.itens {
+            if ajustar(item) {
+                self.revisao += 1;
+                self.revisao_do_item.insert(item.id().to_owned(), self.revisao);
+            }
+        }
+    }
+
+    /// A foto lê as tarefas antes dos cadastros. Uma lista completa e em dia também
+    /// confirma exclusões perdidas na desconexão, inclusive de itens só vistos por referência.
+    pub(crate) fn lembrar_ausencias<'a>(&'a mut self, lista: &[T], referencias: impl Iterator<Item = &'a str>) {
+        let presentes: HashSet<_> = lista.iter().map(ComId::id).collect();
+        let conhecidos = self.itens.iter().map(ComId::id).chain(referencias);
+        self.tirados.extend(conhecidos.filter(|id| !presentes.contains(id)).map(str::to_owned));
+    }
+
+    /// Sobe a cada `guardar`, a cada `guardar_da_resposta` aceito, ajuste e `tirar`.
     pub fn revisao(&self) -> u64 {
         self.revisao
     }
