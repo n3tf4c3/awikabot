@@ -134,6 +134,8 @@ export function usoConferido(uso: UsoDoMotor | null | undefined): UsoDoMotor | n
 }
 
 export interface ResultadoMotor {
+  /** Motivo público e fechado, sem diagnósticos da CLI. */
+  falha?: 'login_claude' | 'chave_claude' | 'formato_skill';
   estado: 'completa' | 'parada' | 'falhou';
   texto: string;
   sessao: string | null;

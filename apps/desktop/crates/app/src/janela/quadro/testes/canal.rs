@@ -138,6 +138,12 @@ fn delega_por_funcao_compartilha_uma_linha_e_abre_no_kanban(cx: &mut TestAppCont
     });
     assert_eq!(ids.len(), 2);
     assert!(!na_tela(&mut cx, "geral-4-1"), "um único cartão por pedido");
+    clicar(&mut cx, "detalhes-4-0");
+    assert!(na_tela(&mut cx, "etapa-painel-0") && na_tela(&mut cx, "etapa-painel-1"));
+    assert!(!na_tela(&mut cx, "mover-painel-0"));
+    clicar(&mut cx, "etapa-painel-0");
+    esperar(&mut cx, &janela, "autor pelo painel do pedido", |j| id_da_tarefa_na_tela(j) == Some(ids[0].1.as_str()));
+    clicar(&mut cx, "kanban-geral");
     clicar(&mut cx, "anterior-4-0-0");
     esperar(&mut cx, &janela, "a primeira etapa", |j| id_da_tarefa_na_tela(j) == Some(ids[0].1.as_str()));
     clicar(&mut cx, "kanban-geral");

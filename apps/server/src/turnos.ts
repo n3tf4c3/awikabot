@@ -1,11 +1,11 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import type { Mensagem } from '@awikabot/core';
+import { confereSaida, type FormatoDaSkill, type Mensagem } from '@awikabot/core';
 import type { GestorDeAprovacoes } from './aprovacoes';
 import { emTransacao, type Banco } from './banco';
 import { gravarSessaoMotor, obterBot, paraContrato, type BotInterno } from './bots';
 import { memoriaDaRevisao } from './canais';
-import { contextoProfissional } from './profissoes';
+import { prepararSkill } from './profissoes';
 import { concluirMensagem, gravarParcial, inserirMensagem } from './conversa';
 import type { Barramento } from './eventos';
 import type { Ganchos } from './gancho';
@@ -302,14 +302,24 @@ export class GestorDeTurnos {
     // resultado dele chega. Vale para todo motor, informe ele o gasto ou não.
     const inicio = this.relogio();
     let turno: TurnoEmCurso;
+    let formato: FormatoDaSkill | undefined;
     try {
       // Uma retomada já inclui o contexto da sessão. Alterar o perfil descarta as sessões no mesmo commit.
       const sessao = funcao === 'revisao' && tarefaId ? null : origem.sessao;
       const local = funcao === 'agenda' && tarefa?.canal;
       const recebido = tarefaId && funcao === 'revisao' ? memoriaDaRevisao(this.banco, tarefaId) : null;
       const uso = tarefa?.canal ? 'canal' : tarefaId ? 'tarefa' : 'conversa';
-      const contexto = !local && !sessao && funcao && contextoProfissional(this.banco, bot.id, uso, recebido);
-      turno = local ? {
+      const skill = !local && funcao ? prepararSkill(this.banco, bot.id, uso, recebido, Boolean(sessao)) : undefined;
+      const contexto = skill?.contexto;
+      formato = skill?.formato;
+      // Um perfil antigo com uma diretiva inválida continua editável, mas não gasta um turno.
+      turno = skill === null ? {
+        parar: () => {},
+        fim: Promise.resolve({
+          estado: 'falhou', falha: 'formato_skill', sessao: null,
+          texto: 'Confira as linhas @saida no SKILL.md do bot antes de tentar novamente.',
+        }),
+      } : local ? {
         parar: () => {},
         fim: Promise.resolve({
           estado: 'completa', texto: 'Etapa da agenda liberada.',
@@ -363,7 +373,7 @@ export class GestorDeTurnos {
     this.fechos.set(
       bot.id,
       turno.fim.then((resultado) => {
-        this.concluir(bot.id, resposta.id, token, origem.tarefa, resultado, this.relogio() - inicio);
+        this.concluir(bot.id, resposta.id, token, origem.tarefa, resultado, this.relogio() - inicio, formato);
       }),
     );
 
@@ -452,6 +462,7 @@ export class GestorDeTurnos {
     tarefa: TarefaDoTurno | null,
     resultado: ResultadoMotor,
     duracaoMs: number,
+    formato: FormatoDaSkill | undefined,
   ): void {
     this.ativos.delete(botId);
     this.fechos.delete(botId);
@@ -466,6 +477,15 @@ export class GestorDeTurnos {
       // O token deixa de valer com o turno, e o que ainda esperava resposta não vai mais rodar.
       this.ligacao.ganchos.remover(token);
       this.ligacao.aprovacoes.expirarDaMensagem(mensagemId);
+    }
+    if (formato && resultado.estado === 'completa' && !aprovacaoVencida && !this.encerrando) {
+      if (confereSaida(formato, resultado.texto)) {
+        resultado = { ...resultado, texto: resultado.texto.trim() };
+      } else {
+        const aviso = 'Resposta fora do formato da skill. Confira a regra @saida no SKILL.md e tente novamente.';
+        resultado = { ...resultado, estado: 'falhou', falha: 'formato_skill', sessao: null,
+          texto: resultado.texto.trim() ? aviso + '\n\n' + resultado.texto : aviso };
+      }
     }
     if (tarefa === null) {
       gravarSessaoMotor(this.banco, botId, resultado.sessao);
@@ -493,6 +513,7 @@ export class GestorDeTurnos {
     duracaoMs: number,
   ): void {
     const fim = fimDaTentativa(resultado.estado, {
+      falha: resultado.falha,
       servidorSaindo: this.encerrando,
       aprovacaoVencida,
       pedeRevisao: tarefaPedeRevisao(this.banco, tarefa.id),

@@ -128,3 +128,18 @@ O campo opcional `compartilhar` identifica origem, destino, versão e índice de
 Uma rotina do Agendador usa a equipe do canal do mesmo ambiente, sem template. Título e descrição juntos precisam caber em um pedido. Ligar fixa a sequência de identificadores. Mudança dos destinatários ou ambiguidade pula o disparo com `delegacao_indisponivel`. Para autorizar nova sequência, desligue e ligue a rotina. Rodar agora com a rotina desligada usa a equipe atual. As etapas herdam prioridade e rotina. Um repasse aguardando vaga também impede o disparo simultâneo do mesmo trabalho.
 
 Apagar a rotina desfaz o vínculo das tarefas e publica `rotina_apagada` uma vez. O pedido em andamento conserva o título e a prioridade nos repasses seguintes. A resposta marca `canal.deRotina` nos pedidos agendados. Sem `rotinaId`, a causa da primeira passagem da primeira etapa identifica essa origem até nas etapas arquivadas, sem guardar o identificador apagado.
+
+### Saída declarada na skill
+
+Uma linha `@saida` do SKILL.md seleciona o formato final de um uso. O servidor lê a regra no início do turno e a aplica à resposta completa antes de concluir ou encaminhar uma entrega. Cada uso aceita uma regra. Sem ela, o texto é livre.
+
+```text
+Calcule as unidades recebidas. No canal, desconte as saídas.
+@saida tarefa TOTAL-{inteiro}
+@saida canal SALDO-{inteiro}
+@saida conversa SIM|NAO
+```
+
+A regra de inteiro aceita um prefixo opcional de até 48 caracteres e um número decimal inteiro com sinal negativo opcional. A regra de escolha aceita de uma a doze opções diferentes, separadas por `|`. Prefixo e opções usam letras ASCII, algarismos, sublinhado e hífen. Cada opção tem de 1 a 48 caracteres. Maiúsculas e minúsculas contam. Só o espaço em branco das pontas da resposta é removido. `lerSkill` e `confereSaida` ficam no core. Criar ou editar com diretiva inválida devolve 400 `formato_skill_invalido`. O servidor ainda permite abrir um perfil antigo para corrigi-lo.
+
+Se a resposta divergir, o turno falha e a mensagem guarda o aviso e o texto recebido. A tarefa fica em Falhou com `formato_skill`, preserva o gasto e perde o vínculo com a sessão. A esteira aguarda a pessoa. Uma resposta parcial, parada ou já recusada pelo motor não vira erro de formato. A etapa local da agenda e a decisão estruturada de um juiz ou revisor de template seguem as próprias regras.

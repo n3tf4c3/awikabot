@@ -19,6 +19,8 @@ Em um [laboratório com Podman](isolamento-motores.md#reutilizar-assinaturas), a
 
 ## Acesso de cada motor
 
+Na falha do Claude Code, o driver classifica o diagnóstico de `result`, `errors` e da saída de erro antes de publicar a resposta final. A assinatura recusada recebe `login_claude`. Quem opera o servidor executa `claude auth login` no mesmo perfil usado pelo servidor, fora da conversa. A recusa da chave de API recebe `chave_claude` e orienta a conferir **Motores**. O executor isolado aceita apenas esses dois códigos de acesso. Um limite de uso tem aviso próprio. Uma conversa bem-sucedida sobre OAuth continua como texto. A consulta local ao perfil não prova que o provedor aceitará o próximo turno.
+
 No Codex, a troca de acesso de um bot e a limpeza das sessões dele e de suas tarefas entram na mesma transação. Para a troca do padrão do motor ou a exclusão da chave em uso, o servidor confirma primeiro a limpeza das sessões dos bots que seguem o padrão e das respectivas tarefas. Se o SQLite falhar, o arquivo fica intacto. Uma falha entre a limpeza e a escrita do arquivo pode exigir uma conversa nova no motor. O histórico do app permanece e repetir a operação é seguro.
 
 - **Acesso de cada motor: assinatura ou chave de API**: cada motor de agente roda pela assinatura, com o login da CLI feito no servidor, ou por uma chave de API que a pessoa guarda pelo app. O acesso escolhido para o motor é o padrão dele: vale para o juiz e para os bots que não escolheram o próprio (ver "O acesso de cada bot", abaixo). As rotas ficam em `/v1/motores` (`app.ts`), e a guarda em `acessos.ts`. `comAcesso`, em `motor.ts`, põe em cada pedido o ajuste do ambiente, e os três drivers o aplicam turno a turno (`ajustarAmbiente`).
@@ -114,7 +116,7 @@ Na prova por horário de 12/12/2026, a VM usou o servidor compilado com a corre�
 
 ## Contexto da profissão
 
-`turnos.ts` monta a skill na sessão nova e acrescenta a memória própria somente na conversa individual. A retomada usa o contexto já existente no motor. Alterar o perfil encerra o vínculo com essas sessões. Uma tarefa recebe a skill e, quando autorizado, uma linha do antecessor na primeira tentativa do Revisor. O Revisor de tarefa começa cada tentativa sem retomar sessão. O parecer de template recebe a skill do revisor. O líder vê função, nome e identificador de cada colega.
+`turnos.ts` monta a skill na sessão nova e acrescenta a memória própria somente na conversa individual. A retomada usa o contexto já existente no motor. Se o SKILL.md tiver linhas `@saida`, só a regra do uso atual entra como orientação privada em cada turno, inclusive na retomada. A [validação final](servidor.md#saída-declarada-na-skill) independe de o motor seguir essa orientação. Alterar o perfil encerra o vínculo com essas sessões. Uma tarefa recebe a skill e, quando autorizado, uma linha do antecessor na primeira tentativa do Revisor. O Revisor de tarefa começa cada tentativa sem retomar sessão. O parecer de template recebe a skill do revisor. O líder vê função, nome e identificador de cada colega.
 
 A conversa individual orienta o especialista a indicar trabalhos de outra função. No canal, onde o repasse está definido, o contexto pede somente a entrega no formato da skill. A primeira etapa do Agendador é local. A liberação fica na tarefa do Agendador e o destinatário recebe o pedido uma vez. Um repasse manual continua preservando a resposta de quem produziu o trabalho, mesmo se a pessoa mudar a profissão desse bot depois da conclusão.
 

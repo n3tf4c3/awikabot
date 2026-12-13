@@ -1,4 +1,5 @@
 import { z } from 'zod';
+export { lerSkill, confereSaida, type FormatoDaSkill, type UsoDaSkill } from './skill';
 
 /** Versão do contrato entre servidor e app. Sobe quando uma mudança quebra clientes antigos. */
 export const VERSAO_PROTOCOLO = 1;

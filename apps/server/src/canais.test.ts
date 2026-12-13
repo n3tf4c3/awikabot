@@ -240,6 +240,41 @@ describe('profissões da equipe', () => {
     expect(textoDaTentativa(atual)).toBe(esperado);
   });
 
+  it('bloqueia o prefixo da avulsa no canal e só repassa a tentativa corrigida', async () => {
+    const raiz = mkdtempSync(join(tmpdir(), 'awikabot-saida-'));
+    const barramento = new Barramento();
+    const dirigido = criarMotorDirigido();
+    const turnos = new GestorDeTurnos({ banco, barramento, motor: dirigido.motor, limite: 1, pastaDosBots: raiz });
+    try {
+      gravarPerfil(banco, autor, { ...perfil('analise'), skill: 'Calcule.\n@saida tarefa TOTAL-{inteiro}\n@saida canal SALDO-{inteiro}' });
+      const fila = new Esteira({ banco, turnos, barramento, raiz });
+      const { tarefaId } = enviar([autor, revisor]);
+      const avancar = async () => {
+        await new Promise<void>((resolver) => setImmediate(resolver));
+        fila.despachar();
+      };
+      fila.despachar();
+      dirigido.turnos[0]!.terminar({ texto: 'TOTAL-16', sessao: 'nao-retomar' });
+      await avancar();
+      expect(obterTarefa(banco, tarefaId)).toMatchObject({ coluna: 'falhou', desfecho: 'formato_skill', tentativas: 1 });
+      expect(dirigido.turnos).toHaveLength(1);
+      expect(dirigido.turnos[0]!.pedido.contextoPrivado).not.toContain('TOTAL-');
+      expect(moverTarefa(banco, tarefaId, 'pronta').ok).toBe(true);
+      await avancar();
+      expect(dirigido.turnos[1]!.pedido.sessao).toBeNull();
+      dirigido.turnos[1]!.terminar({ texto: 'SALDO-16\n' });
+      await avancar();
+      expect(dirigido.turnos[2]!.pedido.texto).toContain('SALDO-16');
+      expect(dirigido.turnos[2]!.pedido.texto).not.toContain('TOTAL-16');
+      dirigido.turnos[2]!.terminar({ texto: 'Texto livre.' });
+      await avancar();
+      expect(canal().pedidos[0]!.etapas.map((e) => e.coluna)).toEqual(['concluida', 'concluida']);
+    } finally {
+      await turnos.pararTodos();
+      rmSync(raiz, { recursive: true, force: true });
+    }
+  });
+
   it('Agendador → Redator → Revisor usa dois turnos, sem líder e sem sobrepor disparos', async () => {
     const raiz = mkdtempSync(join(tmpdir(), 'awikabot-agenda-'));
     const barramento = new Barramento();

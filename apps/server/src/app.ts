@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { streamSSE } from 'hono/streaming';
 import {
+  lerSkill,
   EsquemaAmbienteEdicao,
   EsquemaAmbienteEntrada,
   EsquemaConfiguracaoDoCanal,
@@ -348,6 +349,7 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
     const recusa = acessoDoBotRecusado(motor.id, corpo.dados.acesso);
     if (recusa) return c.json({ erro: recusa }, recusa === 'sem_chave' ? 409 : 400);
     const perfil = corpo.dados.perfil;
+    if (perfil && !lerSkill(perfil.skill)) return c.json({ erro: 'formato_skill_invalido' }, 400);
     if (perfil && perfil.versao !== 0) return c.json({ erro: 'perfil_desatualizado' }, 409);
     const bot = emTransacao(deps.banco, () => {
       const criado = criarBot(deps.banco, corpo.dados);
@@ -387,6 +389,7 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
     }
     const perfil = corpo.dados.perfil;
     if (perfil) {
+      if (!lerSkill(perfil.skill)) return c.json({ erro: 'formato_skill_invalido' }, 400);
       if (perfil.versao !== (atual.especialidade?.versao ?? 0)) return c.json({ erro: 'perfil_desatualizado' }, 409);
       if (deps.turnos.ativo(atual.id) || perfilEmUso(deps.banco, atual.id)) return c.json({ erro: 'perfil_em_uso' }, 409);
       esquecerSessao = true;

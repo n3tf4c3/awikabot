@@ -12,7 +12,7 @@ use awikabot_cliente::aprovacoes::Aprovacoes;
 use awikabot_cliente::contrato::{ColunaDaTarefa, Esteira, PassagemDaTarefa, Tarefa};
 use awikabot_cliente::conversa::Conversa;
 use awikabot_cliente::quadro::{
-    Acao, EfeitoNoQuadro, Foto, SERVIDOR_ANTERIOR, Selo, Suporte, buscar_foto, mensagem_da_recusa, rotulo_da_coluna, valor_da_coluna,
+    Acao, EfeitoNoQuadro, Foto, SERVIDOR_ANTERIOR, Selo, Suporte, buscar_foto, mensagem_da_recusa, valor_da_coluna,
 };
 use awikabot_cliente::recarga::Carga;
 use gpui::{App, Context, FocusHandle, Focusable, SharedString, div, prelude::*, px};
@@ -20,6 +20,7 @@ use gpui::{App, Context, FocusHandle, Focusable, SharedString, div, prelude::*, 
 use super::{Janela, Leitura, SessaoAberta, Tela, botao, e_o_cartao, posicao_na_conversa, texto_pequeno};
 use crate::tema;
 
+pub(super) mod arraste;
 mod canal;
 mod formularios;
 mod rotinas;
@@ -312,7 +313,9 @@ pub(super) fn cor_do_selo(selo: &Selo) -> gpui::Rgba {
         // A revisão que parou na pessoa chama por ela como o pedido de aprovação.
         Selo::EsperaVoce => tema::estado_de_aviso(),
         // As mesmas cores da resposta que falhou e da que foi interrompida, na conversa.
-        Selo::Desfecho(desfecho) if desfecho == "falhou" => tema::estado_de_erro(),
+        Selo::Desfecho(desfecho) if matches!(desfecho.as_str(), "falhou" | "login_claude" | "chave_claude" | "formato_skill") => {
+            tema::estado_de_erro()
+        }
         Selo::Desfecho(_) => tema::estado_de_aviso(),
     }
 }
@@ -631,7 +634,7 @@ impl Janela {
         }
         let Some(sessao) = self.sessao_de(credencial) else { return };
         let aberto = sessao.ambiente_aberto();
-        if aberto.is_some() && ambiente_id.is_none_or(|ambiente_id| aberto == Some(ambiente_id)) {
+        if sessao.kanban_geral_aberto() || (aberto.is_some() && ambiente_id.is_none_or(|ambiente_id| aberto == Some(ambiente_id))) {
             sessao.aviso_do_quadro = Some(mensagem_da_recusa(erro).into());
         }
         cx.notify();
@@ -907,39 +910,28 @@ impl Janela {
     }
 
     /// Uma coluna: o nome, a contagem e os cartões, na ordem de `Quadro::da_coluna`.
-    fn desenhar_coluna(&self, sessao: &SessaoAberta, ambiente_id: &str, coluna: ColunaDaTarefa, cx: &mut Context<Self>) -> gpui::Div {
+    fn desenhar_coluna(
+        &self,
+        sessao: &SessaoAberta,
+        ambiente_id: &str,
+        coluna: ColunaDaTarefa,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let valor = valor_da_coluna(coluna);
         let tarefas = sessao.quadro.da_coluna(ambiente_id, coluna);
         let cartoes: Vec<_> =
             tarefas.iter().enumerate().map(|(indice, tarefa)| self.desenhar_cartao(sessao, tarefa, &valor, indice, cx)).collect();
         let (da_coluna, da_lista) = (format!("coluna-{valor}"), format!("cartoes-{valor}"));
-        div()
+        let base = div()
             .debug_selector(move || da_coluna)
             .flex_1()
             .min_w(px(LARGURA_MINIMA_DA_COLUNA))
             .h_full()
             .flex()
             .flex_col()
-            .rounded_md()
+            .rounded_lg()
             .bg(tema::painel())
-            .child(
-                div()
-                    .px_2()
-                    .py_1p5()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(tema::texto_forte())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(rotulo_da_coluna(coluna)),
-                    )
-                    .child(texto_pequeno(tarefas.len().to_string(), tema::texto_secundario()).flex_none()),
-            )
+            .child(arraste::cabecalho(coluna, tarefas.len()))
             .child(
                 div()
                     .id(SharedString::from(da_lista))
@@ -952,7 +944,8 @@ impl Janela {
                     .flex_col()
                     .gap_2()
                     .children(cartoes),
-            )
+            );
+        arraste::coluna(base, sessao, coluna, arraste::Vista::Ambiente, cx)
     }
 
     /// O botão do cartão: a primeira ação da coluna da tarefa. Com um pedido a caminho sobre ela,
@@ -1011,7 +1004,10 @@ impl Janela {
         indice: usize,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let nome_do_bot = sessao.bots.iter().find(|bot| bot.id == tarefa.bot_id).map(super::desenho::nome_com_emblema);
+        let bot = sessao.bots.iter().find(|bot| bot.id == tarefa.bot_id);
+        let nome_do_bot = bot.map(super::desenho::nome_com_emblema);
+        let cor = bot.map_or_else(tema::texto_secundario, super::desenho::cor_de);
+        let fundo = tema::cartao_do_bot(cor);
         let cartao = sessao.quadro.cartao(tarefa, nome_do_bot.as_deref(), &sessao.aprovacoes);
         let (do_cartao, do_selo) = (format!("tarefa-{coluna}-{indice}"), format!("selo-{coluna}-{indice}"));
         let acao = Self::desenhar_acao_do_cartao(sessao, tarefa, coluna, indice, cx);
@@ -1022,7 +1018,7 @@ impl Janela {
             .then(|| div().flex().items_center().gap_2().children(prioridade).children(tentativa));
         let selo = cartao.selo.map(|selo| texto_pequeno(selo.rotulo().to_owned(), cor_do_selo(&selo)).debug_selector(move || do_selo));
         let tarefa_id = tarefa.id.clone();
-        div()
+        let item = div()
             .id(("tarefa", indice))
             .debug_selector(move || do_cartao)
             .w_full()
@@ -1032,12 +1028,12 @@ impl Janela {
             .flex_col()
             .gap_1()
             .p_2()
-            .rounded_md()
-            .bg(tema::elevado())
-            .border_1()
-            .border_color(tema::divisoria())
+            .rounded_lg()
+            .bg(fundo)
+            .border_l_2()
+            .border_color(cor)
             .cursor_pointer()
-            .hover(|estilo| estilo.border_color(tema::borda_de_controle()))
+            .hover(move |estilo| estilo.bg(fundo.blend(cor.opacity(0.09))))
             .on_click(cx.listener(move |janela, _, _, cx| janela.abrir_tarefa(&tarefa_id, cx)))
             // O título quebra em até duas linhas; o que não cabe nelas termina em reticências.
             .child(
@@ -1048,11 +1044,13 @@ impl Janela {
                     .line_clamp(2)
                     .text_ellipsis()
                     .text_color(tema::texto_forte())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(cartao.titulo),
             )
-            .child(texto_pequeno(cartao.de_quem, tema::texto_secundario()).w_full().min_w_0().truncate())
+            .child(texto_pequeno(cartao.de_quem, tema::legenda(fundo)).w_full().min_w_0().truncate())
             .children(detalhes)
             .children(selo)
-            .children(acao)
+            .children(acao);
+        arraste::cartao(item, sessao, tarefa, arraste::Vista::Ambiente)
     }
 }

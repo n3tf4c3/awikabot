@@ -1073,7 +1073,12 @@ try {
 
         // F12. Vincular a profissão a um bot anterior e conferir a projeção dos documentos.
         const escritor = outro.corpo.id;
-        const perfilAutor = { funcao: 'redacao', titulo: 'Redator', proxima: 'revisao', versao: 0, memoria: 'Linha pessoal\nPreferir datas por extenso', skill: 'Prepare o texto.' };
+        const perfilAutor = { funcao: 'redacao', titulo: 'Redator', proxima: 'revisao', versao: 0, memoria: 'Linha pessoal\nPreferir datas por extenso', skill: 'Prepare o texto.\n@saida tarefa TOTAL-{inteiro}' };
+        const invalido = await pedir('/v1/bots/' + escritor, {
+          token, metodo: 'PATCH', corpo: { perfil: { ...perfilAutor, skill: '@saida canal SIM||NAO' } },
+        });
+        registrar('F12', 'recusar formato de skill inválido sem consumir a versão do perfil',
+          invalido.status === 400 && invalido.corpo?.erro === 'formato_skill_invalido', `editar ${invalido.status}`);
         const editarPerfil = () => pedir('/v1/bots/' + escritor, { token, metodo: 'PATCH', corpo: { perfil: perfilAutor } });
         const editado = await editarPerfil();
         const obsoleto = await editarPerfil();
@@ -1221,6 +1226,14 @@ try {
           const boletim = (await pedir('/v1/ambientes', { token, corpo: { nome: 'Especialistas' } })).corpo.id;
           const equipeBoletim = '/v1/ambientes/' + boletim + '/canal';
           await pedir(equipeBoletim, { token, corpo: { membros, liderId: null } });
+          const avulsa = (await criarTarefa(boletim, { botId: escritor, titulo: 'Conferir o total' })).corpo;
+          await moverParaPronta(avulsa.id);
+          const terminou = await esperar(async () => ['falhou', 'concluida'].includes((await lerTarefa(avulsa.id)).coluna), LIMITE_TURNO_MS);
+          const recusada = await lerTarefa(avulsa.id);
+          const resposta = (await mensagensDaTarefa(avulsa.id)).find((m) => m.papel === 'bot');
+          registrar('F12', 'reter texto livre na tarefa que exige um número e manter o canal livre',
+            terminou && recusada.desfecho === 'formato_skill' && recusada.coluna === 'falhou' && recusada.tentativas === 1
+              && resposta?.estado === 'falhou' && resposta.texto.includes('@saida'), `desfecho ${recusada.desfecho}`);
           const ordem = (await pedir(equipeBoletim + '/distribuir', { token, corpo: { inicio: agendador } })).corpo?.ordem;
           const lerPedidos = async () => (await pedir(equipeBoletim, { token })).corpo.pedidos;
           const semPedidos = (await lerPedidos()).length === 0;
