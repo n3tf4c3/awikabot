@@ -22,6 +22,7 @@ use crate::tema;
 
 pub(super) mod arraste;
 mod canal;
+pub(super) mod delegar;
 mod formularios;
 mod rotinas;
 mod tarefa;
@@ -943,7 +944,8 @@ impl Janela {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .children(cartoes),
+                    .children(cartoes)
+                    .children(delegar::nova_tarefa(sessao, coluna, cx)),
             );
         arraste::coluna(base, sessao, coluna, arraste::Vista::Ambiente, cx)
     }
@@ -1051,6 +1053,7 @@ impl Janela {
             .children(detalhes)
             .children(selo)
             .children(acao);
+        let item = delegar::destino(item, sessao, tarefa, cx);
         arraste::cartao(item, sessao, tarefa, arraste::Vista::Ambiente)
     }
 }

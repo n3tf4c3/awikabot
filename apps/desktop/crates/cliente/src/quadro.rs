@@ -770,6 +770,17 @@ impl Quadro {
             .collect()
     }
 
+    /// Um arraste de bot só atribui tarefas avulsas que ainda não foram para
+    /// execução. Na fila o servidor pode chamar a tarefa a qualquer momento.
+    pub fn aceita_delegacao(&self, tarefa: &Tarefa) -> bool {
+        tarefa.coluna == ColunaDaTarefa::Backlog
+            && tarefa.tentativas == 0
+            && tarefa.canal.is_none()
+            && tarefa.rotina_id.is_none()
+            && tarefa.arquivada_em.is_none()
+            && !self.em_curso(&tarefa.id)
+    }
+
     /// O que a linha do ambiente diz na lateral.
     pub fn resumo_do_ambiente(&self, ambiente_id: &str, aprovacoes: &Aprovacoes) -> ResumoDoAmbiente {
         let mut resumo = ResumoDoAmbiente::default();
@@ -2182,6 +2193,25 @@ mod testes {
         assert_eq!(espera_na_revisao(&com_desfecho("completa", tarefa(1, Concluida))), None);
         assert_eq!(espera_na_revisao(&arquivada(em_revisao(1, 1, "revisao_sem_decisao"))), None);
         assert_eq!(espera_na_revisao(&arquivada(em_revisao(1, 1, "completa"))), None);
+    }
+
+    #[test]
+    fn arrastar_bot_so_delega_avulsa_livre_antes_da_primeira_tentativa() {
+        let mut quadro = Quadro::default();
+        let t = tarefa(1, Backlog);
+        assert!(quadro.aceita_delegacao(&t));
+        for coluna in [Pronta, Rodando, Revisao, Falhou, Concluida] {
+            assert!(!quadro.aceita_delegacao(&tarefa(1, coluna)));
+        }
+        assert!(!quadro.aceita_delegacao(&na_tentativa(1, t.clone())));
+        assert!(!quadro.aceita_delegacao(&arquivada(t.clone())));
+        assert!(!quadro.aceita_delegacao(&Tarefa { rotina_id: Some("rotina".into()), ..t.clone() }));
+        let origem = crate::contrato::OrigemDoCanal { pedido_id: id_da_tarefa(1), etapa: 1, de_rotina: None };
+        assert!(!quadro.aceita_delegacao(&Tarefa { canal: Some(origem), ..t.clone() }));
+        assert!(quadro.comecar(&t.id));
+        assert!(!quadro.aceita_delegacao(&t));
+        quadro.terminar(&t.id);
+        assert!(quadro.aceita_delegacao(&t));
     }
 
     #[test]

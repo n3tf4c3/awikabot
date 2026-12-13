@@ -4990,6 +4990,119 @@ fn arrastar(cx: &mut VisualTestContext, origem: &'static str, alvo: gpui::Point<
     cx.run_until_parked();
 }
 
+fn bot_na_lateral(janela: &Entity<Janela>, cx: &mut VisualTestContext, bot: &Bot) -> &'static str {
+    match item_do_bot(janela, cx, bot) {
+        "tarefa-bot-0" => "bot-0",
+        _ => "bot-1",
+    }
+}
+
+#[gpui::test]
+fn arrastar_bot_para_cartao_delega_sem_enfileirar_nos_dois_quadros(cx: &mut TestAppContext) {
+    let (_servidor, guardada, bot, ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let credencial = guardada.credencial();
+    let outro = criar_bot_pela_api(&guardada, "Vigia");
+    esperar(&mut cx, &janela, "os dois bots", |j| aberta(j).is_some_and(|s| s.bots.len() == 2));
+    let t = criar_tarefa_pela_api(&mut cx, &janela, &credencial, (&ambiente, &bot), "Somar 17 e 25");
+    for (destino, alvo) in [(&outro, "tarefa-backlog-0"), (&bot, "geral-0-0")] {
+        let origem = bot_na_lateral(&janela, &mut cx, destino);
+        let ponto = area(&mut cx, alvo).center();
+        arrastar(&mut cx, origem, ponto);
+        esperar(&mut cx, &janela, "o novo responsável no mesmo cartão", |j| {
+            aberta(j).is_some_and(|s| !s.quadro.em_curso(&t.id) && s.quadro.tarefa(&t.id).is_some_and(|atual| atual.bot_id == destino.id))
+        });
+        assert!(na_tela(&mut cx, alvo));
+        let atual = tarefa_no_servidor(&credencial, &t);
+        assert_eq!(atual, Tarefa { bot_id: destino.id.clone(), atualizada_em: atual.atualizada_em, ..t.clone() });
+        if destino.id == outro.id {
+            clicar(&mut cx, "kanban-geral");
+            clicar(&mut cx, "detalhes-0-0");
+            clicar(&mut cx, "recolher-barra");
+        }
+    }
+    assert!(na_tela(&mut cx, "painel-kanban"));
+    assert_eq!(tarefas_no_servidor(&credencial, &ambiente).len(), 1);
+}
+
+#[gpui::test]
+fn arrastar_bot_cancelado_ou_com_edicao_concorrente_preserva_o_responsavel(cx: &mut TestAppContext) {
+    use awikabot_cliente::contrato::TarefaEdicao;
+    let (_servidor, guardada, bot, ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let credencial = guardada.credencial();
+    let outro = criar_bot_pela_api(&guardada, "Vigia");
+    esperar(&mut cx, &janela, "os dois bots", |j| aberta(j).is_some_and(|s| s.bots.len() == 2));
+    let t = criar_tarefa_pela_api(&mut cx, &janela, &credencial, (&ambiente, &bot), "Conferir");
+    let origem = bot_na_lateral(&janela, &mut cx, &outro);
+    let alvo = area(&mut cx, "tarefa-backlog-0").center();
+    let soltar = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_up(alvo, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        janela.read_with(cx, |j, _| assert!(!aberta(j).unwrap().quadro.em_curso(&t.id)));
+        assert!(na_tela(cx, "tarefa-backlog-0") && !na_tela(cx, "salvar-tarefa"));
+    };
+    iniciar_arraste(&mut cx, origem, alvo);
+    cx.simulate_keystrokes("escape");
+    soltar(&mut cx);
+    assert_eq!(tarefa_no_servidor(&credencial, &t), t);
+    iniciar_arraste(&mut cx, origem, alvo);
+    let edicao = TarefaEdicao { titulo: Some("Alterada".into()), descricao: None, prioridade: None, bot_id: None, template_id: None };
+    let alterada = Api::new().editar_tarefa(&credencial, &t.id, &edicao).unwrap();
+    esperar(&mut cx, &janela, "edição durante o gesto", |j| aberta(j).unwrap().quadro.tarefa(&t.id) == Some(&alterada));
+    soltar(&mut cx);
+    assert_eq!(tarefa_no_servidor(&credencial, &t), alterada);
+}
+
+#[gpui::test]
+fn arrastar_bot_para_backlog_abre_tarefa_e_so_salvar_cria(cx: &mut TestAppContext) {
+    let (_servidor, guardada, _, ambiente, janela, mut cx) = abrir_com_quadro(cx);
+    let credencial = guardada.credencial();
+    let outro = criar_bot_pela_api(&guardada, "Vigia");
+    esperar(&mut cx, &janela, "os dois bots", |j| aberta(j).is_some_and(|s| s.bots.len() == 2));
+    let origem = bot_na_lateral(&janela, &mut cx, &outro);
+    let alvo = area(&mut cx, "coluna-backlog").center();
+    arrastar(&mut cx, origem, alvo);
+    assert!(na_tela(&mut cx, "salvar-tarefa"), "soltar o bot no espaço livre deve abrir o formulário");
+    assert_eq!(escolhas(&janela, &mut cx).0, outro.id);
+    cx.simulate_keystrokes("escape");
+    assert!(tarefas_no_servidor(&credencial, &ambiente).is_empty());
+    let segundo: Ambiente = enviar_direto(&credencial, "/v1/ambientes", &AmbienteEntrada { nome: "Site".into() });
+    esperar(&mut cx, &janela, "dois ambientes", |j| ambientes_conhecidos(j) == 2);
+    clicar(&mut cx, "kanban-geral");
+    let alvo = area(&mut cx, "destino-geral-backlog").center();
+    arrastar(&mut cx, origem, alvo);
+    assert!(na_tela(&mut cx, "delegar-ambiente-1"));
+    cx.simulate_keystrokes("escape");
+    assert!(!na_tela(&mut cx, "delegar-ambiente-1") && na_tela(&mut cx, "colunas-gerais"));
+    arrastar(&mut cx, origem, alvo);
+    let indice = janela.read_with(&cx, |j, _| aberta(j).unwrap().quadro.ambientes().iter().position(|a| a.id == segundo.id).unwrap());
+    clicar(&mut cx, ["delegar-ambiente-0", "delegar-ambiente-1"][indice]);
+    assert_eq!(escolhas(&janela, &mut cx).0, outro.id);
+    cx.simulate_input("Revisar a soma");
+    clicar(&mut cx, "salvar-tarefa");
+    esperar(&mut cx, &janela, "salvou no ambiente escolhido", sem_formulario);
+    let lista = tarefas_no_servidor(&credencial, &segundo);
+    assert_eq!(lista.len(), 1);
+    assert_eq!(lista[0].bot_id, outro.id);
+    assert_eq!(lista[0].titulo, "Revisar a soma");
+    assert_eq!(lista[0].coluna, ColunaDaTarefa::Backlog);
+    assert_eq!(lista[0].tentativas, 0);
+    assert!(tarefas_no_servidor(&credencial, &ambiente).is_empty());
+
+    // A delegação parou no Backlog. É só o segundo gesto, no cartão, que executa.
+    clicar(&mut cx, "kanban-geral");
+    clicar(&mut cx, "detalhes-0-0");
+    let fila = area(&mut cx, "destino-geral-pronta").center();
+    arrastar(&mut cx, "geral-0-0", fila);
+    esperar(&mut cx, &janela, "a tarefa delegada terminou", |j| coluna_no_app(j, &lista[0].id) == Some(ColunaDaTarefa::Concluida));
+    assert!(na_tela(&mut cx, "painel-kanban"));
+    let pronta = tarefa_no_servidor(&credencial, &lista[0]);
+    assert_eq!(pronta.bot_id, outro.id);
+    assert_eq!(pronta.tentativas, 1);
+    let historico = Api::new().listar_passagens(&credencial, &pronta.id).unwrap();
+    use ColunaDaTarefa::{Backlog, Concluida, Pronta, Rodando};
+    assert_eq!(historico.passagens.iter().map(|p| p.para).collect::<Vec<_>>(), [Backlog, Pronta, Rodando, Concluida]);
+}
+
 #[gpui::test]
 fn arrastar_no_ambiente_e_no_geral_respeita_as_colunas_e_o_servidor(cx: &mut TestAppContext) {
     use gpui::{point, px};
