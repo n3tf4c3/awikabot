@@ -6,6 +6,8 @@ O que foi visto em cada sistema, e o que só tem teste sem tela, está em [`limi
 
 ## Na memória
 
+Ao delegar da conversa para um canal, a janela copia somente o texto atual do campo, sem o histórico ou a memória do bot. O rascunho do bot permanece, inclusive depois de confirmar o pedido no canal. Editar a cópia no canal não altera o original. A prévia por função consulta o servidor sem transmitir o texto do rascunho.
+
 - **No desktop, um rascunho por bot, e o texto só sai do campo no aceite**: `crates/cliente/src/rascunho.rs`, sem GPUI. Trocar de bot, pela lista ou pelo aviso do sistema, guarda o texto de um e mostra o do outro. O envio não esvazia o campo: recusa e falha de rede deixam o texto lá; do aceite que chega atrasado sai só o que foi enviado. Enter e o botão "Enviar" passam pelo mesmo caminho, um envio por vez para cada bot. O envio cuja resposta não chega no prazo (`ErroApi::Prazo`, à parte da falha de rede) segue a regra do celular: o texto fica, a conversa é buscada de novo, e a tela diz que não deu para confirmar.
 
 ## No disco

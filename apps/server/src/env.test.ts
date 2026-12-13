@@ -11,6 +11,9 @@ describe('lerEnv', () => {
       AWIKA_PORTA_GANCHO: 8791,
       AWIKA_DADOS: './dados',
       AWIKA_MOTOR: 'claude-code',
+      AWIKA_TERMINAL: 'aprovacao',
+      AWIKA_ISOLAMENTO: 'local',
+      AWIKA_REDE_MOTOR: 'nenhuma',
       AWIKA_CLAUDE_BIN: 'claude',
       AWIKA_CODEX_BIN: 'codex',
       AWIKA_AGY_BIN: 'agy',
@@ -22,6 +25,11 @@ describe('lerEnv', () => {
       AWIKA_JUIZ_MODELO: null,
       AWIKA_JUIZ_ESFORCO: null,
     });
+  });
+
+  it('aceita fechar o terminal e recusa configuração desconhecida', () => {
+    expect(lerEnv({ AWIKA_TERMINAL: 'bloqueado' }).AWIKA_TERMINAL).toBe('bloqueado');
+    expect(() => lerEnv({ AWIKA_TERMINAL: 'liberado' })).toThrow(EnvInvalida);
   });
 
   it('lê os valores informados', () => {

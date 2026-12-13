@@ -1,7 +1,8 @@
 #!/bin/sh
 # Backup diário do awikabot, cifrado, rodado no host do servidor por um agendamento.
 #
-#   deploy/backup-diario.sh [--batimento <arquivo>] <pasta> <destinatários> <instância>=<arquivo de ambiente>...
+#   deploy/backup-diario.sh [--batimento <arquivo>] <pasta> <destinatários> <instância>=<origem>...
+#   Origem do Compose é o arquivo de ambiente. No servidor Linux direto, use podman:/caminho/dos/dados.
 #
 # Para cada instância, roda o backup.sh no projeto do Compose `awikabot-<instância>`, com o arquivo
 # de ambiente dela, e cifra o arquivo com age para as chaves públicas do arquivo <destinatários>.
@@ -22,7 +23,7 @@
 # rotina falhou ou nem rodou. Uma execução com falha não toca no arquivo.
 set -eu
 
-uso="uso: $0 [--batimento <arquivo>] <pasta> <destinatários> <instância>=<arquivo de ambiente>..."
+uso="uso: $0 [--batimento <arquivo>] <pasta> <destinatários> <instância>=<arquivo de ambiente ou podman:/dados>..."
 batimento=
 if [ "${1:-}" = --batimento ]; then
   [ $# -ge 2 ] && [ -n "$2" ] || { echo "$uso" >&2; exit 64; }
@@ -75,6 +76,13 @@ rodar() {
   done
 }
 
+copiar_instancia() {
+  case $ambiente in
+    podman:/*) sh "$aqui/backup.sh" --isolado "${ambiente#podman:}" "$destino" ;;
+    *) COMPOSE_PROJECT_NAME="awikabot-$nome" COMPOSE_ENV_FILES="$ambiente" sh "$aqui/backup.sh" "$destino" ;;
+  esac
+}
+
 falhas=0
 for instancia in "$@"; do
   nome=${instancia%%=*}
@@ -86,7 +94,12 @@ for instancia in "$@"; do
       continue
       ;;
   esac
-  if [ "$ambiente" = "$instancia" ] || [ ! -r "$ambiente" ]; then
+  case $ambiente in
+    podman:/*) origem=${ambiente#podman:} ;;
+    podman:*) origem= ;;
+    *) origem=$ambiente ;;
+  esac
+  if [ "$ambiente" = "$instancia" ] || [ ! -r "$origem" ]; then
     echo "$nome: não dá para ler o arquivo de ambiente" >&2
     falhas=$((falhas + 1))
     continue
@@ -95,7 +108,7 @@ for instancia in "$@"; do
   mkdir -p "$destino"
   echo "== $nome, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   antes=$(ls "$destino" | grep -c '\.tar$' || true)
-  if ! COMPOSE_PROJECT_NAME="awikabot-$nome" COMPOSE_ENV_FILES="$ambiente" sh "$aqui/backup.sh" "$destino" </dev/null; then
+  if ! copiar_instancia </dev/null; then
     echo "$nome: o backup falhou; nada foi cifrado" >&2
     falhas=$((falhas + 1))
     continue

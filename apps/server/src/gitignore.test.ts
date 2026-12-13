@@ -17,6 +17,9 @@ describe('.gitignore', () => {
     ['o ambiente do compose, com o token do túnel e a chave do Gemini', 'deploy/.env'],
     ['as variantes do arquivo de ambiente', 'deploy/.env.local'],
     ['o compose do ensaio de um motor em prova', 'deploy/compose.prova.yaml'],
+    ['o perfil do Antigravity', 'dados/.gemini/antigravity-cli/settings.json'],
+    ['o login do Antigravity', 'dados/antigravity-oauth-token'],
+    ['a chave do Antigravity', 'dados/acessos/chave-antigravity'],
     ['os relatórios de auditoria e de release', 'relatorios/seguranca.md'],
   ])('deixa fora do Git %s', (_caso, caminho) => {
     expect(ignorado(caminho)).toBe(true);

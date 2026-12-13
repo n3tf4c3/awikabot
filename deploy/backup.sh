@@ -2,6 +2,7 @@
 # Backup do awikabot, rodado no host do servidor, com o servidor no ar.
 #
 #   deploy/backup.sh <pasta-de-destino>
+#   deploy/backup.sh --isolado <dados> <pasta-de-destino>
 #
 # Gera awikabot-<data>.tar e o .sha256 dele, com:
 #   - o banco, copiado inteiro e coerente pelo comando `backup` do servidor;
@@ -18,6 +19,11 @@
 #
 # O arquivo leva conversas e arquivos dos bots: cifre antes de tirá-lo do host.
 set -eu
+
+if [ "${1:-}" = --isolado ]; then
+  [ $# -eq 3 ] || { echo "uso: $0 --isolado <dados> <pasta-de-destino>" >&2; exit 64; }
+  exec python3 -I "$(dirname -- "$0")/backup-isolado.py" backup "$2" "$3"
+fi
 
 [ $# -eq 1 ] || { echo "uso: $0 <pasta-de-destino>" >&2; exit 64; }
 destino=$1

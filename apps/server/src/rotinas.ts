@@ -9,6 +9,8 @@ import {
   type RotinaEntrada,
 } from '@awikabot/core';
 import { emTransacao, type Banco } from './banco';
+import { obterBot } from './bots';
+import { canalCheio, delegarPorFuncao, vincularRotinaAoCanal } from './canais';
 import { fusoCanonico, proximoDisparo, type Horario } from './horario';
 import { novoId } from './ids';
 import { CAUSAS, obterTarefa, registrarPassagem, type TarefaInterna } from './tarefas';
@@ -25,6 +27,8 @@ export const CAUSAS_DE_PULO = {
   anteriorViva: 'anterior_viva',
   /** O ambiente já guarda o teto de tarefas não arquivadas. */
   limiteDeTarefas: 'limite_de_tarefas',
+  delegacaoIndisponivel: 'delegacao_indisponivel',
+  limiteDePedidos: 'limite_de_pedidos',
 } as const;
 
 interface LinhaRotina {
@@ -95,7 +99,7 @@ function execucaoDeLinha(linha: LinhaExecucao): ExecucaoDeRotina {
 }
 
 /** Por que um pedido sobre uma rotina foi recusado: é o código de erro que a API devolve. */
-export type RecusaDeRotina = 'nao_encontrado' | 'dados_invalidos';
+export type RecusaDeRotina = 'nao_encontrado' | 'dados_invalidos' | 'delegacao_indisponivel';
 
 export type ResultadoDeRotina = { ok: true; rotina: Rotina } | { ok: false; motivo: RecusaDeRotina };
 
@@ -158,6 +162,16 @@ export function criarRotina(banco: Banco, entrada: RotinaEntrada, agora = Date.n
   });
 }
 
+/** Só a escolha explícita do Agendador com repasse liga a rotina à equipe. */
+function planoDaAgenda(banco: Banco, r: Rotina) {
+  const perfil = obterBot(banco, r.botId)?.especialidade;
+  if (perfil?.funcao !== 'agenda') return null;
+  const texto = [r.titulo, r.descricao].filter(Boolean).join('\n\n');
+  if (!perfil.proxima || r.templateId || texto.length > LIMITES.pedidoDoCanal) return false;
+  const plano = delegarPorFuncao(banco, r.ambienteId, r.botId);
+  return 'erro' in plano ? false : { texto, ordem: plano.ordem };
+}
+
 const CAMPOS_DO_HORARIO = ['frequencia', 'hora', 'minuto', 'diaDaSemana', 'fuso', 'ligada'] as const;
 
 /**
@@ -194,12 +208,19 @@ export function editarRotina(banco: Banco, id: string, edicao: RotinaEdicao, ago
       return recusa('dados_invalidos');
     }
 
+    const plano = nova.ligada ? planoDaAgenda(banco, nova) : null;
+    if (plano === false) return recusa('delegacao_indisponivel');
+    const ordem = plano ? JSON.stringify(plano.ordem) : null;
+    if (nova.ligada && atual.ligada && banco.prepare('SELECT ordem_canal FROM rotinas WHERE id = ?').get(id)?.ordem_canal !== ordem) {
+      return recusa('delegacao_indisponivel');
+    }
     const horarioMudou = CAMPOS_DO_HORARIO.some((campo) => nova[campo] !== atual[campo]);
     let proximo = atual.proximoDisparo;
     if (!nova.ligada) proximo = null;
     else if (horarioMudou || proximo === null) proximo = proximoDisparo(nova, agora);
     // Uma frequência que este servidor não calcula não liga: a rotina ficaria ligada sem nunca disparar.
     if (nova.ligada && proximo === null) return recusa('dados_invalidos');
+    banco.prepare('UPDATE rotinas SET ordem_canal = ? WHERE id = ?').run(ordem, id);
 
     banco
       .prepare(
@@ -286,7 +307,10 @@ export function dispararRotina(banco: Banco, rotinaId: string, origem: 'horario'
 
     let causa: string | null = null;
     const viva = banco
-      .prepare("SELECT 1 FROM tarefas WHERE rotina_id = ? AND arquivada_em IS NULL AND coluna IN ('pronta', 'rodando', 'revisao') LIMIT 1")
+      .prepare(`SELECT 1 FROM tarefas t WHERE t.rotina_id = ? AND (
+        (t.arquivada_em IS NULL AND t.coluna IN ('pronta', 'rodando', 'revisao'))
+        OR EXISTS (SELECT 1 FROM pedidos_canal p WHERE p.aguarda = t.id AND p.parado = 0 AND t.coluna = 'concluida')
+      ) LIMIT 1`)
       .get(rotina.id);
     if (viva !== undefined) causa = CAUSAS_DE_PULO.anteriorViva;
     else {
@@ -296,6 +320,12 @@ export function dispararRotina(banco: Banco, rotinaId: string, origem: 'horario'
       if (total >= LIMITES.tarefasAtivasPorAmbiente) causa = CAUSAS_DE_PULO.limiteDeTarefas;
     }
 
+    const plano = planoDaAgenda(banco, rotina);
+    const autorizada = banco.prepare('SELECT ordem_canal FROM rotinas WHERE id = ?').get(rotina.id)?.ordem_canal;
+    if (!causa && (plano === false || (rotina.ligada && autorizada !== (plano ? JSON.stringify(plano.ordem) : null)))) {
+      causa = CAUSAS_DE_PULO.delegacaoIndisponivel;
+    }
+    if (!causa && plano && canalCheio(banco, rotina.ambienteId)) causa = CAUSAS_DE_PULO.limiteDePedidos;
     let tarefa: TarefaInterna | null = null;
     if (causa === null) {
       const id = novoId();
@@ -306,6 +336,7 @@ export function dispararRotina(banco: Banco, rotinaId: string, origem: 'horario'
         )
         .run(id, rotina.ambienteId, rotina.botId, rotina.templateId, rotina.titulo, rotina.descricao, rotina.prioridade, agora, rotina.id, agora, agora);
       registrarPassagem(banco, { tarefaId: id, de: null, para: 'pronta', causa: CAUSAS.rotina }, agora);
+      if (plano) vincularRotinaAoCanal(banco, rotina.ambienteId, plano.ordem, plano.texto, id, agora);
       tarefa = obterTarefa(banco, id);
     }
 

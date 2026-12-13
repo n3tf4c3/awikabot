@@ -102,6 +102,7 @@ impl Janela {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         // A tela de rotinas mora no mesmo lugar: sai da frente.
         sessao.sair_da_tela_de_rotinas();
+        sessao.sair_da_tela_do_canal();
         let Lugar::Quadro(aberto) = &mut sessao.lugar else { return };
         if aberto.templates.is_some() {
             return;

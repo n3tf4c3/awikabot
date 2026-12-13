@@ -1,8 +1,14 @@
-import { MOTOR_PADRAO, type Bot, type BotEdicao, type BotEntrada, type ModoDeAcesso } from '@awikabot/core';
+import { MOTOR_PADRAO, type Bot, type Especialidade, type BotEdicao, type BotEntrada, type ModoDeAcesso } from '@awikabot/core';
 import type { Banco } from './banco';
 import { novoId } from './ids';
 
+import { especialidade } from './profissoes';
+
 interface LinhaBot {
+  funcao: string | null;
+  titulo: string;
+  versao: number;
+  proxima: string;
   id: string;
   nome: string;
   instrucoes: string;
@@ -18,6 +24,7 @@ interface LinhaBot {
 
 /** O bot como o servidor o guarda. `sessaoMotor` nunca sai pela API. */
 export interface BotInterno {
+  especialidade?: Especialidade;
   id: string;
   nome: string;
   instrucoes: string;
@@ -34,10 +41,12 @@ export interface BotInterno {
   atualizadoEm: number;
 }
 
-const COLUNAS = 'id, nome, instrucoes, modelo, motor, esforco, cor, acesso, sessao_motor, criado_em, atualizado_em';
+const COLUNAS = 'id, nome, instrucoes, modelo, motor, esforco, cor, acesso, sessao_motor, criado_em, atualizado_em, p.funcao, p.titulo, p.versao, p.proxima';
+const JUNCAO = 'FROM bots LEFT JOIN perfis_bot p ON p.bot_id = bots.id';
 
 function deLinha(linha: LinhaBot): BotInterno {
   return {
+    ...(linha.funcao ? { especialidade: especialidade(linha.funcao, linha.titulo, linha.proxima, linha.versao) } : {}),
     id: linha.id,
     nome: linha.nome,
     instrucoes: linha.instrucoes,
@@ -55,6 +64,7 @@ function deLinha(linha: LinhaBot): BotInterno {
 /** `tarefaAtiva` é a tarefa que o bot roda, se o turno ativo dele é de uma tarefa. */
 export function paraContrato(bot: BotInterno, turnoAtivo: boolean, tarefaAtiva: string | null = null): Bot {
   return {
+    ...(bot.especialidade ? { especialidade: bot.especialidade } : {}),
     id: bot.id,
     nome: bot.nome,
     instrucoes: bot.instrucoes,
@@ -71,12 +81,12 @@ export function paraContrato(bot: BotInterno, turnoAtivo: boolean, tarefaAtiva: 
 }
 
 export function listarBots(banco: Banco): BotInterno[] {
-  const linhas = banco.prepare(`SELECT ${COLUNAS} FROM bots ORDER BY criado_em, id`).all() as unknown as LinhaBot[];
+  const linhas = banco.prepare(`SELECT ${COLUNAS} ${JUNCAO} ORDER BY criado_em, id`).all() as unknown as LinhaBot[];
   return linhas.map(deLinha);
 }
 
 export function obterBot(banco: Banco, id: string): BotInterno | null {
-  const linha = banco.prepare(`SELECT ${COLUNAS} FROM bots WHERE id = ?`).get(id) as unknown as LinhaBot | undefined;
+  const linha = banco.prepare(`SELECT ${COLUNAS} ${JUNCAO} WHERE id = ?`).get(id) as unknown as LinhaBot | undefined;
   return linha ? deLinha(linha) : null;
 }
 

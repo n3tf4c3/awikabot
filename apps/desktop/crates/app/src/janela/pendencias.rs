@@ -19,6 +19,8 @@ use crate::tema;
 /// A tela da lista, quando aberta.
 pub(super) struct TelaDePendencias {
     rolagem: ScrollHandle,
+    geral: bool,
+    visiveis: std::collections::HashMap<awikabot_cliente::contrato::ColunaDaTarefa, usize>,
 }
 
 /// O texto da entrada na lateral e o título da tela.
@@ -47,15 +49,19 @@ impl Janela {
     /// O clique em "Precisa de você": a lista toma o lugar da conversa ou do quadro, que ficam como
     /// estavam por baixo, e fecha o formulário de bot, a tela "Motores" e o formulário do quadro.
     pub(super) fn abrir_pendencias(&mut self, cx: &mut Context<Self>) {
+        self.abrir_lista(false, cx);
+    }
+
+    fn abrir_lista(&mut self, geral: bool, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &self.tela else { return };
-        if sessao.pendencias.is_some() {
+        if sessao.pendencias.as_ref().is_some_and(|t| t.geral == geral) {
             return;
         }
         self.fechar_formulario(cx);
         self.fechar_motores(cx);
         self.fechar_formulario_do_quadro(cx);
         let Tela::Sessao(sessao) = &mut self.tela else { return };
-        sessao.pendencias = Some(TelaDePendencias { rolagem: ScrollHandle::new() });
+        sessao.pendencias = Some(TelaDePendencias { geral, visiveis: Default::default(), rolagem: ScrollHandle::new() });
         // A lista não tem campo: o teclado fica na janela, e o Esc a fecha.
         self.foco_pendente = Some(self.foco.clone());
         cx.notify();
@@ -73,11 +79,13 @@ impl Janela {
     /// do sistema. Fecha antes o que está por cima, a lista, a tela "Motores", o formulário do quadro
     /// e as telas de templates e de rotinas: com eles, o cartão não estaria à vista.
     pub(super) fn ir_ao_destino(&mut self, destino: Destino, cx: &mut Context<Self>) {
+        self.fechar_expo(cx);
         self.fechar_pendencias(cx);
         self.fechar_motores(cx);
         self.fechar_formulario_do_quadro(cx);
         self.fechar_templates(cx);
         self.fechar_rotinas(cx);
+        self.fechar_canal(cx);
         let Tela::Sessao(sessao) = &self.tela else { return };
         let credencial = sessao.credencial.clone();
         match destino {
@@ -88,6 +96,230 @@ impl Janela {
             Destino::Quadro { ambiente_id } => self.abrir_quadro(&credencial, ambiente_id, cx),
             Destino::Nenhum => {}
         }
+    }
+
+    pub(super) fn entrada_kanban(&self, sessao: &SessaoAberta, recolhida: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let ativa = sessao.pendencias.as_ref().is_some_and(|t| t.geral);
+        let resumo = sessao.quadro.resumo_do_kanban();
+        let entrada = div()
+            .id("kanban-geral")
+            .debug_selector(|| "kanban-geral".into())
+            .flex_none()
+            .cursor_pointer()
+            .when(ativa, |d| d.bg(tema::selecionado()).text_color(tema::texto_forte()))
+            .hover(|s| s.bg(tema::sob_o_mouse()))
+            .on_click(cx.listener(|j, _, _, cx| j.abrir_lista(true, cx)));
+        if recolhida {
+            return entrada
+                .size(px(40.))
+                .flex()
+                .justify_center()
+                .items_center()
+                .rounded_md()
+                .child("▥")
+                .tooltip(dica(format!("Kanban geral · {resumo}")));
+        }
+        entrada
+            .px_3()
+            .py_1p5()
+            .flex()
+            .flex_wrap()
+            .justify_between()
+            .items_center()
+            .gap_x_2()
+            .border_t_1()
+            .border_color(tema::divisoria())
+            .child(div().flex_none().child("Kanban geral"))
+            .child(texto_pequeno(resumo, tema::texto_secundario()).whitespace_normal().debug_selector(|| "contagem-kanban".into()))
+    }
+
+    fn kanban_geral(sessao: &SessaoAberta, tela: &TelaDePendencias, cx: &mut Context<Self>) -> gpui::Div {
+        let quadro = &sessao.quadro;
+        let grupos = quadro.colunas_do_kanban();
+        // Quando só uma coluna tem cartões, há espaço para mantê-los com a largura
+        // normal. Com várias, até seis precisam caber lado a lado na janela de 960.
+        const LARGURA_NORMAL: f32 = 192.;
+        let minimo_com_cartoes = if grupos.iter().filter(|(_, g)| !g.is_empty()).count() > 1 { 108. } else { LARGURA_NORMAL };
+        let colunas = grupos
+            .into_iter()
+            .enumerate()
+            .map(|(n, (coluna, grupos))| {
+                let total = grupos.len();
+                // Um servidor cheio pode reunir dezenas de milhares de tarefas.
+                const PAGINA: usize = 40;
+                let limite = tela.visiveis.get(&coluna).copied().unwrap_or(PAGINA);
+                let mais = (total > limite).then(|| {
+                    botao(("mais-kanban", n), "Mostrar mais", false).flex_none().on_click(cx.listener(move |j, _, _, cx| {
+                        if let Tela::Sessao(s) = &mut j.tela
+                            && let Some(t) = s.pendencias.as_mut().filter(|t| t.geral)
+                        {
+                            t.visiveis.insert(coluna, limite + PAGINA);
+                            cx.notify();
+                        }
+                    }))
+                });
+                let cartoes = grupos
+                    .into_iter()
+                    .take(limite)
+                    .enumerate()
+                    .map(|(i, grupo)| {
+                        let t = grupo.atual;
+                        let destino = Destino::Tarefa { tarefa_id: t.id.clone(), bot_id: t.bot_id.clone(), aprovacao_id: None };
+                        let ambiente = quadro.ambiente(&t.ambiente_id).map_or_else(|| "Ambiente indisponível".into(), |a| a.nome.clone());
+                        let bot = sessao.bots.iter().find(|b| b.id == t.bot_id);
+                        let nome = bot.map(super::desenho::nome_com_emblema);
+                        let cartao = quadro.cartao(t, nome.as_deref(), &sessao.aprovacoes);
+                        let cor = bot.map_or_else(tema::texto_secundario, super::cor_de);
+                        let numero = t.canal.as_ref().map(|c| {
+                            let codigo = awikabot_cliente::quadro::codigo_do_pedido(&c.pedido_id);
+                            texto_pequeno(format!("Pedido {codigo}"), tema::destaque()).font_weight(gpui::FontWeight::SEMIBOLD)
+                        });
+                        let anteriores = grupo.anteriores.iter().enumerate().map(|(j, anterior)| {
+                            let bot = sessao.bots.iter().find(|b| b.id == anterior.bot_id);
+                            let nome = bot.map(super::desenho::nome_com_emblema).unwrap_or_else(|| "Bot indisponível".into());
+                            let alvo =
+                                Destino::Tarefa { tarefa_id: anterior.id.clone(), bot_id: anterior.bot_id.clone(), aprovacao_id: None };
+                            let posicao = anterior.canal.as_ref().map_or(0, |c| c.etapa);
+                            div()
+                                .id(SharedString::from(format!("etapa-{}", anterior.id)))
+                                .debug_selector(move || format!("anterior-{n}-{i}-{j}"))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .rounded_sm()
+                                .hover(|s| s.bg(tema::selecionado()))
+                                .child(
+                                    texto_pequeno(format!("{posicao} · {nome}"), tema::texto_secundario())
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .line_clamp(2)
+                                        .text_ellipsis(),
+                                )
+                                .child(texto_pequeno("✓", tema::estado_ok()))
+                                .tooltip(dica(format!("Abrir etapa concluída · {nome}")))
+                                .on_click(cx.listener(move |janela, _, _, cx| {
+                                    cx.stop_propagation();
+                                    janela.ir_ao_destino(alvo.clone(), cx);
+                                }))
+                        });
+                        let responsavel = match &t.canal {
+                            Some(origem) => format!("{} · {}", origem.etapa, cartao.de_quem),
+                            None => cartao.de_quem,
+                        };
+                        div()
+                            .id(SharedString::from(format!("geral-{}", t.id)))
+                            .debug_selector(move || format!("geral-{n}-{i}"))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .rounded_md()
+                            .p_2()
+                            .bg(tema::elevado())
+                            .border_l_2()
+                            .border_color(cor)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(tema::sob_o_mouse()))
+                            .child(texto_pequeno(ambiente, tema::texto_secundario()).truncate())
+                            .children(numero)
+                            .child(div().whitespace_normal().text_color(tema::texto_forte()).child(grupo.titulo()))
+                            .children(anteriores)
+                            .child(
+                                texto_pequeno(responsavel.clone(), cor)
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .id("responsavel")
+                                    .tooltip(dica(responsavel)),
+                            )
+                            .children(cartao.selo.map(|s| texto_pequeno(s.rotulo().to_owned(), super::quadro::cor_do_selo(&s))))
+                            .on_click(cx.listener(move |j, _, _, cx| j.ir_ao_destino(destino.clone(), cx)))
+                    })
+                    .collect::<Vec<_>>();
+                // As colunas vazias cedem mais espaço do que as que têm cartões.
+                div()
+                    .flex_auto()
+                    .w(px(LARGURA_NORMAL))
+                    .min_w(px(if total == 0 { 92. } else { minimo_com_cartoes }))
+                    .when(total == 0, |mut d| {
+                        d.style().flex_shrink = Some(4.);
+                        d
+                    })
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .rounded_md()
+                    .bg(tema::painel())
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .p_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_color(tema::texto_forte())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(awikabot_cliente::quadro::rotulo_da_coluna(coluna)),
+                            )
+                            .child(texto_pequeno(total.to_string(), tema::texto_secundario())),
+                    )
+                    .child(
+                        div()
+                            .id(("coluna-geral", n))
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px_2()
+                            .pb_2()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .children(cartoes)
+                            .children(mais),
+                    )
+            })
+            .collect::<Vec<_>>();
+        let aviso = match sessao.carga_do_quadro {
+            Carga::Falhou => Some("Quadro incompleto. Tentando reconectar…"),
+            Carga::Carregando => Some("Carregando tarefas…"),
+            Carga::Pronta if quadro.tarefas().is_empty() => Some("Crie uma tarefa em um ambiente para vê-la aqui."),
+            Carga::Pronta => None,
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .p_3()
+                    .border_b_1()
+                    .border_color(tema::divisoria())
+                    .child(div().flex_1().text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child("Kanban geral"))
+                    .child(texto_pequeno("Todos os ambientes", tema::texto_secundario()))
+                    .child(botao("fechar-geral", "Fechar", false).on_click(cx.listener(|j, _, _, cx| j.fechar_pendencias(cx)))),
+            )
+            .children(aviso.map(|t| texto_pequeno(t, tema::estado_de_aviso()).px_3().pt_2()))
+            .child(
+                div()
+                    .id("colunas-gerais")
+                    .debug_selector(|| "colunas-gerais".into())
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap_2()
+                    .p_3()
+                    .overflow_x_scroll()
+                    .children(colunas),
+            )
     }
 
     // --- Desenho --------------------------------------------------------------------------
@@ -101,7 +333,7 @@ impl Janela {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let quantas = sessao.pendencias().len();
-        let aberta = sessao.pendencias.is_some();
+        let aberta = sessao.pendencias.as_ref().is_some_and(|t| !t.geral);
         let cor = if quantas > 0 { tema::estado_de_aviso() } else { tema::texto_secundario() };
         let contagem = div()
             .flex_none()
@@ -167,6 +399,9 @@ impl Janela {
 
     /// A tela da lista, no lugar da conversa ou do quadro.
     pub(super) fn desenhar_pendencias(&self, sessao: &SessaoAberta, tela: &TelaDePendencias, cx: &mut Context<Self>) -> gpui::Div {
+        if tela.geral {
+            return Self::kanban_geral(sessao, tela, cx);
+        }
         let linhas: Vec<_> =
             sessao.pendencias().into_iter().enumerate().map(|(indice, linha)| Self::desenhar_pendencia(linha, indice, cx)).collect();
         let vazia = linhas.is_empty().then(|| {

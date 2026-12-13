@@ -31,8 +31,8 @@ function ambiente(nome: string): string[] {
 }
 
 describe('compose do servidor', () => {
-  it('repassa ao servidor as três variáveis do juiz, só pelo nome', () => {
-    expect(ambiente('server')).toEqual(['AWIKA_JUIZ_MOTOR', 'AWIKA_JUIZ_MODELO', 'AWIKA_JUIZ_ESFORCO']);
+  it('repassa ao servidor a política do terminal e as três variáveis do juiz, só pelo nome', () => {
+    expect(ambiente('server')).toEqual(['AWIKA_JUIZ_MOTOR', 'AWIKA_JUIZ_MODELO', 'AWIKA_JUIZ_ESFORCO', 'AWIKA_TERMINAL']);
   });
 
   it('não entrega ao servidor o token do túnel, que mora no mesmo arquivo de ambiente', () => {

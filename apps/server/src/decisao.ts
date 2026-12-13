@@ -1,18 +1,17 @@
+import { EsquemaConfiguracaoDoCanal, EsquemaSugestaoDoCanal } from '@awikabot/core';
 import { z } from 'zod';
 
 /**
- * A decisão é uma pergunta fechada que o servidor faz: escolher entre opções, dar uma nota numa
- * escala ou dizer se uma afirmação é verdadeira. Quem responde é um decisor; quem não responde,
+ * A decisão é uma pergunta fechada que o servidor faz: escolher entre opções, sugerir uma equipe,
+ * dar uma nota ou avaliar uma afirmação. Quem responde é um decisor; quem não responde,
  * ou responde fora do esquema, deixa a pergunta subir um degrau da escada (`subirEscada`), que
  * termina na pessoa.
  *
  * Nada aqui resolve um pedido de aprovação. A decisão de uma aprovação só entra pela pessoa, com
  * token de aparelho (`POST /v1/aprovacoes/:id`); este módulo não conhece as aprovações.
  *
- * A pergunta não sai pela API: o esquema fica no servidor. Quem pergunta hoje é a revisão das
- * tarefas da esteira (`revisao.ts`), e o que chega aos apps é só o resultado: a coluna da tarefa e a
- * nota da passagem. Quando a decisão aparecer na conversa da equipe (etapa 7, passo 5), o que sair
- * vai para `packages/core`.
+ * A pergunta não sai pela API. O que chega aos apps é a coluna da tarefa e a nota da passagem na
+ * revisão, ou a lista de participantes sugerida pelo líder do canal, para a pessoa conferir.
  */
 
 export const LIMITES_DA_DECISAO = {
@@ -31,6 +30,12 @@ const Enunciado = z.string().trim().min(1).max(LIMITES_DA_DECISAO.enunciado);
 const Contexto = z.string().max(LIMITES_DA_DECISAO.contexto).default('');
 
 export const EsquemaPergunta = z.discriminatedUnion('tipo', [
+  z.object({
+    tipo: z.literal('equipe'),
+    enunciado: Enunciado,
+    contexto: Contexto,
+    membros: EsquemaConfiguracaoDoCanal.shape.membros,
+  }),
   z.object({
     tipo: z.literal('escolha'),
     enunciado: Enunciado,
@@ -56,12 +61,15 @@ export type Pergunta = z.infer<typeof EsquemaPergunta>;
 /** A pergunta como quem a faz escreve: o contexto pode faltar. */
 export type PerguntaEntrada = z.input<typeof EsquemaPergunta>;
 
-/** A opção escolhida, a nota ou a afirmação dada por verdadeira (`true`) ou falsa (`false`). */
-export type ValorDaResposta = string | number | boolean;
+/** A opção, a equipe em ordem, a nota ou o valor lógico de uma afirmação. */
+export type ValorDaResposta = string | string[] | number | boolean;
 
 /** O esquema do valor, como o motor o recebe (JSON Schema): só cabe o que a pergunta admite. */
 function esquemaDoValor(pergunta: Pergunta): Record<string, unknown> {
   switch (pergunta.tipo) {
+    case 'equipe':
+      // Tamanho e unicidade são conferidos no servidor, sem exigir esses recursos do motor.
+      return { type: 'array', items: { type: 'string', enum: pergunta.membros } };
     case 'escolha':
       return { type: 'string', enum: pergunta.opcoes.map((opcao) => opcao.id) };
     case 'nota':
@@ -84,16 +92,27 @@ export function esquemaDaResposta(pergunta: Pergunta): Record<string, unknown> {
   };
 }
 
+function conferidorDoValor(pergunta: Pergunta) {
+  switch (pergunta.tipo) {
+    case 'equipe':
+      // A lista vazia expressa que o líder não soube indicar alguém. Não é uma ordem executável.
+      return z.union([
+        z.tuple([]),
+        EsquemaSugestaoDoCanal.shape.ordem.refine((ids) => ids.every((id) => pergunta.membros.includes(id))),
+      ]);
+    case 'escolha':
+      return z.enum(pergunta.opcoes.map((opcao) => opcao.id) as [string, ...string[]]);
+    case 'nota':
+      return z.number().int().min(pergunta.minimo).max(pergunta.maximo);
+    case 'afirmacao':
+      return z.boolean();
+  }
+}
+
 /** O mesmo esquema, em zod, para conferir o que voltou. A confiança só vem de um decisor rápido. */
 function conferidorDaResposta(pergunta: Pergunta) {
-  const valor =
-    pergunta.tipo === 'escolha'
-      ? z.enum(pergunta.opcoes.map((opcao) => opcao.id) as [string, ...string[]])
-      : pergunta.tipo === 'nota'
-        ? z.number().int().min(pergunta.minimo).max(pergunta.maximo)
-        : z.boolean();
   return z.strictObject({
-    resposta: valor,
+    resposta: conferidorDoValor(pergunta),
     motivo: z.string().trim().min(1),
     confianca: z.number().min(0).max(1).nullable().optional(),
   });

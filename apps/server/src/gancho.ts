@@ -3,10 +3,12 @@ import { request } from 'node:http';
 import { Hono } from 'hono';
 import { ESPERA_APROVACAO_MS, LIMITES } from '@awikabot/core';
 import type { GestorDeAprovacoes } from './aprovacoes';
+import type { AcessosDosMotores } from './acessos';
 import { novoToken } from './ids';
-import { avaliarFerramenta, avaliarFerramentaDoDecisor, FERRAMENTA_DA_RESPOSTA } from './politica';
+import { avaliarFerramenta, avaliarFerramentaDoDecisor, exigeTerminal, FERRAMENTA_DA_RESPOSTA, TERMINAL_BLOQUEADO } from './politica';
 
 export interface TurnoDeBot {
+  funcao?: string;
   botId: string;
   mensagemId: string;
   /** Pasta de trabalho do turno, absoluta: a do bot, na conversa dele, ou a do ambiente, numa tarefa. */
@@ -30,9 +32,15 @@ export type TurnoRegistrado = TurnoDeBot | TurnoDeDecisor;
 /** Liga cada turno em curso a um token que só o gancho daquele turno conhece. */
 export class Ganchos {
   private readonly turnos = new Map<string, TurnoRegistrado>();
+  private readonly acessos: AcessosDosMotores | undefined;
+
+  constructor(acessos?: AcessosDosMotores) {
+    this.acessos = acessos;
+  }
 
   registrar(turno: TurnoDeBot): string {
     const token = novoToken();
+    this.acessos?.registrarTurno(token);
     this.turnos.set(token, turno);
     return token;
   }
@@ -43,12 +51,22 @@ export class Ganchos {
    */
   registrarDecisor(pastaDeLeitura: string | null = null): string {
     const token = novoToken();
+    this.acessos?.registrarTurno(token);
     this.turnos.set(token, { decisor: true, pastaDeLeitura });
     return token;
   }
 
   remover(token: string): void {
     this.turnos.delete(token);
+    this.acessos?.encerrarTurno(token);
+  }
+
+  terminalBloqueado(): boolean {
+    return this.acessos?.terminalBloqueado() ?? false;
+  }
+
+  reservarTerminal(token: string): boolean {
+    return this.turnos.has(token) && (this.acessos?.reservarTerminal(token) ?? true);
   }
 
   obter(token: string): TurnoRegistrado | undefined {
@@ -70,7 +88,8 @@ export function criarAppDoGancho(deps: { ganchos: Ganchos; aprovacoes: GestorDeA
   const app = new Hono();
 
   app.post('/gancho', async (c) => {
-    const turno = deps.ganchos.obter(c.req.header('x-awika-turno') ?? '');
+    const token = c.req.header('x-awika-turno') ?? '';
+    const turno = deps.ganchos.obter(token);
     if (!turno) return c.json<RespostaDoGancho>({ decisao: 'deny', motivo: 'turno desconhecido' }, 401);
 
     let pedido: Record<string, unknown>;
@@ -81,7 +100,8 @@ export function criarAppDoGancho(deps: { ganchos: Ganchos; aprovacoes: GestorDeA
     } catch {
       return c.json<RespostaDoGancho>({ decisao: 'deny', motivo: 'pedido ilegível' }, 400);
     }
-    const ferramenta = typeof pedido.tool_name === 'string' ? pedido.tool_name.slice(0, LIMITES.ferramenta) : '';
+    if (deps.ganchos.obter(token) !== turno) return c.json<RespostaDoGancho>({ decisao: 'deny', motivo: 'turno encerrado' }, 401);
+    const ferramenta = typeof pedido.tool_name === 'string' && pedido.tool_name.length <= LIMITES.ferramenta ? pedido.tool_name : '';
     if (ferramenta === '') return c.json<RespostaDoGancho>({ decisao: 'deny', motivo: 'ferramenta sem nome' }, 400);
     const entrada =
       typeof pedido.tool_input === 'object' && pedido.tool_input !== null ? (pedido.tool_input as Record<string, unknown>) : {};
@@ -95,9 +115,11 @@ export function criarAppDoGancho(deps: { ganchos: Ganchos; aprovacoes: GestorDeA
       );
     }
 
-    const veredito = avaliarFerramenta(ferramenta, entrada, turno.pasta);
+    const veredito = avaliarFerramenta(ferramenta, entrada, turno.pasta, turno.funcao);
     if (veredito.acao === 'permitir') return c.json<RespostaDoGancho>({ decisao: 'allow', motivo: 'leitura dentro da pasta do bot' });
     if (veredito.acao === 'negar') return c.json<RespostaDoGancho>({ decisao: 'deny', motivo: veredito.motivo });
+    const terminal = exigeTerminal(ferramenta);
+    if (terminal && deps.ganchos.terminalBloqueado()) return c.json<RespostaDoGancho>({ decisao: 'deny', motivo: TERMINAL_BLOQUEADO });
     if (deps.aprovacoes === null) return c.json<RespostaDoGancho>({ decisao: 'deny', motivo: 'sem pedidos de aprovação neste processo' });
 
     const decisao = await deps.aprovacoes.pedir({
@@ -107,6 +129,10 @@ export function criarAppDoGancho(deps: { ganchos: Ganchos; aprovacoes: GestorDeA
       resumo: veredito.resumo,
       tarefaId: turno.tarefaId ?? null,
     });
+    if (deps.ganchos.obter(token) !== turno) return c.json<RespostaDoGancho>({ decisao: 'deny', motivo: 'turno encerrado' });
+    if (decisao === 'aprovar' && terminal && !deps.ganchos.reservarTerminal(token)) {
+      return c.json<RespostaDoGancho>({ decisao: 'deny', motivo: TERMINAL_BLOQUEADO });
+    }
     return c.json<RespostaDoGancho>(
       decisao === 'aprovar'
         ? { decisao: 'allow', motivo: 'aprovado pela pessoa' }

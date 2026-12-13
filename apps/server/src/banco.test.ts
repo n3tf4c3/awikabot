@@ -351,6 +351,12 @@ describe('banco da versão atual a que falta um objeto do esquema', () => {
     ['o índice do histórico de uma rotina', 'DROP INDEX execucoes_por_rotina', ['execucoes_por_rotina']],
     ['o índice das tarefas de uma rotina', 'DROP INDEX tarefas_por_rotina', ['tarefas_por_rotina']],
     ['o índice das tarefas arquivadas', 'DROP INDEX tarefas_arquivadas_por_ambiente', ['tarefas_arquivadas_por_ambiente']],
+    ['os perfis dos bots', 'DROP TABLE perfis_bot', ['perfis_bot']],
+    ['a equipe do canal', 'DROP TABLE canais', ['canais']],
+    ['as etapas do canal', 'DROP TABLE etapas_canal', ['etapas_canal']],
+    ['os fluxos do canal', 'DROP TABLE fluxos_canal', ['fluxos_canal']],
+    ['os pedidos do canal', 'DROP TABLE pedidos_canal', ['pedidos_canal', 'pedidos_por_canal', 'repasses_pendentes']],
+    ['o índice de repasses', 'DROP INDEX repasses_pendentes', ['repasses_pendentes']],
   ])('sem %s, é recusado na abertura e diz o que falta', (_tipo, remover, nomes) => {
     const arquivo = path.join(pasta, `sem-${nomes[0]}.db`);
     using banco = abrirBanco(arquivo);

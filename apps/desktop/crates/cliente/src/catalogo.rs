@@ -1,7 +1,7 @@
 //! As listas do formulário do bot, montadas com o catálogo do servidor.
 //!
 //! É a mesma regra de `apps/mobile/src/lib/catalogo.ts`: "Auto" no topo dos modelos, "Outro" para
-//! digitar um modelo que a lista não tem, "Padrão" no topo dos esforços, e só os motores prontos
+//! digitar um modelo que a lista não tem, "Padrão" no topo dos esforços, e os motores prontos ou em prova
 //! da família dos agentes para criar. Sem catálogo (um servidor anterior à rota, ou fora do ar),
 //! o formulário segue com o "Auto", o "Outro" e o motor padrão.
 
@@ -63,14 +63,20 @@ pub fn motor_e_modelo(catalogo: Option<&Catalogo>, bot: &Bot) -> String {
     format!("{} · {modelo}", nome_do_motor(catalogo, &bot.motor))
 }
 
-/// Os motores em que dá para criar um bot. Sem nenhum pronto, só o motor padrão.
+/// Agentes prontos ou em prova neste servidor. Sem catálogo, só o padrão.
 pub fn motores_para_criar(catalogo: Option<&Catalogo>) -> Vec<Opcao> {
     let prontos: Vec<Opcao> = catalogo
         .map(|catalogo| catalogo.motores.as_slice())
         .unwrap_or_default()
         .iter()
-        .filter(|motor| motor.pronto && motor.familia == MotorDoCatalogoFamilia::Agente)
-        .map(|motor| Opcao::new(&motor.id, &motor.nome))
+        .filter(|motor| (motor.pronto || motor.em_prova == Some(true)) && motor.familia == MotorDoCatalogoFamilia::Agente)
+        .map(|motor| {
+            let mut opcao = Opcao::new(&motor.id, &motor.nome);
+            if !motor.pronto {
+                opcao.rotulo.push_str(" (em teste)");
+            }
+            opcao
+        })
         .collect();
     if prontos.is_empty() { vec![Opcao::new(MOTOR_PADRAO, &nome_do_motor(catalogo, MOTOR_PADRAO))] } else { prontos }
 }
@@ -145,6 +151,7 @@ mod testes {
             esforcos: esforcos.iter().map(|(id, nome)| EsforcoDoMotor { id: (*id).into(), nome: (*nome).into() }).collect(),
             papeis: vec![MotorDoCatalogoPapeis::Worker],
             pronto: true,
+            em_prova: None,
         }
     }
 
@@ -178,6 +185,7 @@ mod testes {
             cor: None,
             criado_em: 1,
             atualizado_em: 1,
+            especialidade: None,
             turno_ativo: false,
             tarefa_ativa: None,
         };

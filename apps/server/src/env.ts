@@ -21,6 +21,13 @@ function avisoPushValido(valor: string): boolean {
   }
 }
 
+const pastaDeAssinaturas = z.string().regex(/^\/[a-zA-Z0-9._/-]+$/).optional();
+export const CAMPO_ASSINATURAS = {
+  'claude-code': 'AWIKA_ASSINATURAS_CLAUDE',
+  codex: 'AWIKA_ASSINATURAS_CODEX',
+  antigravity: 'AWIKA_ASSINATURAS_ANTIGRAVITY',
+} as const satisfies Record<MotorReal, string>;
+
 const EsquemaEnv = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -36,6 +43,16 @@ const EsquemaEnv = z
      * O nome do valor padrão é de antes do motor por bot, e fica para não mudar a configuração de quem já roda.
      */
     AWIKA_MOTOR: z.enum(['claude-code', 'simulado']).default('claude-code'),
+    // Mesmo em "aprovacao", uma chave de motor no servidor bloqueia o terminal.
+    AWIKA_TERMINAL: z.enum(['aprovacao', 'bloqueado']).default('aprovacao'),
+    AWIKA_ISOLAMENTO: z.enum(['local', 'podman']).default('local'),
+    // Só as assinaturas das CLIs. Sessões, perfis e chaves de API continuam em AWIKA_DADOS.
+    AWIKA_ASSINATURAS: pastaDeAssinaturas,
+    [CAMPO_ASSINATURAS['claude-code']]: pastaDeAssinaturas,
+    [CAMPO_ASSINATURAS.codex]: pastaDeAssinaturas,
+    [CAMPO_ASSINATURAS.antigravity]: pastaDeAssinaturas,
+    AWIKA_IMAGEM_MOTOR: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
+    AWIKA_REDE_MOTOR: z.enum(['nenhuma', 'externa']).default('nenhuma'),
     AWIKA_CLAUDE_BIN: z.string().min(1).default('claude'),
     AWIKA_CODEX_BIN: z.string().min(1).default('codex'),
     AWIKA_AGY_BIN: z.string().min(1).default('agy'),
@@ -71,6 +88,16 @@ const EsquemaEnv = z
     AWIKA_JUIZ_ESFORCO: opcional,
   })
   // O motor simulado só existe para teste; em produção ele derruba a partida.
+  .refine((env) => (env.AWIKA_ISOLAMENTO === 'podman') === !!env.AWIKA_IMAGEM_MOTOR, { path: ['AWIKA_IMAGEM_MOTOR'] })
+  .refine((env) => env.AWIKA_ISOLAMENTO === 'local' || env.AWIKA_MOTOR !== 'simulado', { path: ['AWIKA_MOTOR'] })
+  .refine((env) => env.AWIKA_ISOLAMENTO === 'podman' || env.AWIKA_REDE_MOTOR === 'nenhuma', { path: ['AWIKA_REDE_MOTOR'] })
+  .superRefine((env, ctx) => {
+    if (env.AWIKA_ISOLAMENTO !== 'podman') {
+      for (const campo of ['AWIKA_ASSINATURAS', ...Object.values(CAMPO_ASSINATURAS)] as const) {
+        if (env[campo] !== undefined) ctx.addIssue({ code: 'custom', path: [campo], message: 'Requer Podman' });
+      }
+    }
+  })
   .refine((env) => !(env.NODE_ENV === 'production' && env.AWIKA_MOTOR === 'simulado'), { path: ['AWIKA_MOTOR'] })
   .refine((env) => env.AWIKA_PORTA !== env.AWIKA_PORTA_GANCHO, { path: ['AWIKA_PORTA_GANCHO'] })
   // Só um motor que o catálogo conhece pode estar em prova.
@@ -87,6 +114,15 @@ const EsquemaEnv = z
   );
 
 export type Env = z.infer<typeof EsquemaEnv>;
+
+/** Somente o que o Podman local precisa. Nem o login do motor nem o token do túnel. */
+export function ambienteDoPodman(origem: Record<string, string | undefined>): Record<string, string> {
+  const ambiente: Record<string, string> = { PATH: '/usr/bin:/bin' };
+  for (const nome of ['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'CONTAINERS_CONF', 'CONTAINERS_STORAGE_CONF']) {
+    if (origem[nome]) ambiente[nome] = origem[nome];
+  }
+  return ambiente;
+}
 
 /** Leva só os nomes das variáveis recusadas, nunca os valores. */
 export class EnvInvalida extends Error {

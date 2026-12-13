@@ -204,12 +204,37 @@ export function avaliarFerramentaDoDecisor(
   return { acao: 'negar', motivo: DECISOR_SEM_FERRAMENTA };
 }
 
+/** O terminal e ferramentas de efeito desconhecido precisam de um volume sem chaves. */
+export function exigeTerminal(ferramenta: string): boolean {
+  return !SO_LEITURA.has(ferramenta) && !DE_ESCRITA.has(ferramenta) && !SEM_EFEITO.has(ferramenta)
+    && ferramenta !== 'WebFetch' && ferramenta !== 'WebSearch';
+}
+
+export const TERMINAL_BLOQUEADO = 'Terminal indisponível neste servidor para proteger as credenciais. Use as ferramentas permitidas da sua função.';
+
+/** Mesmo limite usado na decisão. Continuam valendo os cartões e as restrições de caminho. */
+export function ferramentasDaProfissao(funcao: string): string[] {
+  return [...SO_LEITURA, ...DE_ESCRITA, 'Bash', 'WebFetch', 'WebSearch'].filter((nome) => ferramentaDaProfissao(funcao, nome));
+}
+
+function ferramentaDaProfissao(funcao: string, ferramenta: string): boolean {
+  if (funcao === 'agenda') return false;
+  if (SO_LEITURA.has(ferramenta)) return true;
+  if (DE_ESCRITA.has(ferramenta)) return funcao === 'redacao' || funcao === 'programacao';
+  if (ferramenta === 'Bash') return funcao === 'programacao';
+  if (ferramenta === 'WebFetch' || ferramenta === 'WebSearch') return funcao === 'pesquisa';
+  return false;
+}
+
 /**
  * Decide sem a pessoa o que é seguro decidir: leitura dentro da pasta do bot passa; leitura e
  * gravação fora dela, e gravação na configuração do motor, são negadas. Todo o resto, inclusive
  * ferramenta desconhecida, vai para a pessoa, desde que caiba inteiro no cartão.
  */
-export function avaliarFerramenta(ferramenta: string, entrada: Record<string, unknown>, pastaDoBot: string): Veredito {
+export function avaliarFerramenta(ferramenta: string, entrada: Record<string, unknown>, pastaDoBot: string, funcao?: string): Veredito {
+  if (funcao !== undefined && !ferramentaDaProfissao(funcao, ferramenta)) {
+    return { acao: 'negar', motivo: 'Esta ferramenta não pertence à função do bot. Encaminhe o trabalho ao responsável.' };
+  }
   if (SEM_EFEITO.has(ferramenta)) return { acao: 'permitir' };
 
   if (SO_LEITURA.has(ferramenta)) return leituraNaPasta(ferramenta, entrada, pastaDoBot);

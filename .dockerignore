@@ -17,6 +17,9 @@ backups
 **/credentials.json
 **/.credentials.json
 **/auth.json
+**/.gemini
+**/antigravity-oauth-token
+**/chave-antigravity
 # O que a compilação local deixa para trás.
 **/target
 **/.expo

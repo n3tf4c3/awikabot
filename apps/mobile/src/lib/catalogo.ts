@@ -25,14 +25,14 @@ export function nomeDoMotor(catalogo: Catalogo | null, id: string): string {
 }
 
 /**
- * Os motores em que dá para criar um bot: os prontos, da família dos agentes. Sem catálogo, ou
+ * Os agentes prontos ou em prova neste servidor. Sem catálogo, ou
  * com um catálogo sem nenhum assim, só o motor padrão, que é o que o servidor usa quando o
  * pedido não diz.
  */
 export function motoresParaCriar(catalogo: Catalogo | null): OpcaoDaLista[] {
-  const prontos = (catalogo?.motores ?? []).filter((motor) => motor.pronto && motor.familia === 'agente');
+  const prontos = (catalogo?.motores ?? []).filter((motor) => (motor.pronto || motor.emProva) && motor.familia === 'agente');
   if (prontos.length === 0) return [{ valor: MOTOR_PADRAO, rotulo: nomeDoMotor(catalogo, MOTOR_PADRAO) }];
-  return prontos.map((motor) => ({ valor: motor.id, rotulo: motor.nome }));
+  return prontos.map((motor) => ({ valor: motor.id, rotulo: motor.pronto ? motor.nome : `${motor.nome} (em teste)` }));
 }
 
 /** "Auto" e os modelos que o catálogo sugere para o motor, nessa ordem. "Outro" é um item à parte. */

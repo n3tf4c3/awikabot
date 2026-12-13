@@ -6,6 +6,15 @@ use awikabot_cliente::sessao::{Cofre, ErroDoCofre};
 /// Nome do item dentro do serviço. Um computador guarda uma sessão só.
 const ITEM: &str = "sessao";
 
+// No Windows, operações em paralelo, mesmo em serviços distintos, causaram
+// falhas intermitentes na autorização após a gravação. Protege só a chamada
+// nativa, sem segurar a trava durante uma consulta de rede ou um cartão.
+static ACESSO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn acesso_exclusivo() -> Result<std::sync::MutexGuard<'static, ()>, ErroDoCofre> {
+    ACESSO.lock().map_err(|_| ErroDoCofre("acesso ao cofre interrompido".into()))
+}
+
 pub struct CofreDoSistema {
     servico: String,
 }
@@ -44,6 +53,7 @@ fn erro(erro: keyring::Error) -> ErroDoCofre {
 
 impl Cofre for CofreDoSistema {
     fn ler(&self) -> Result<Option<String>, ErroDoCofre> {
+        let _acesso = acesso_exclusivo()?;
         match self.item()?.get_password() {
             Ok(valor) => Ok(Some(valor)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -52,10 +62,12 @@ impl Cofre for CofreDoSistema {
     }
 
     fn gravar(&self, valor: &str) -> Result<(), ErroDoCofre> {
+        let _acesso = acesso_exclusivo()?;
         self.item()?.set_password(valor).map_err(erro)
     }
 
     fn apagar(&self) -> Result<(), ErroDoCofre> {
+        let _acesso = acesso_exclusivo()?;
         match self.item()?.delete_credential() {
             // Apagar o que não existe já deixa o cofre como se queria.
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -67,6 +79,47 @@ impl Cofre for CofreDoSistema {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    #[cfg_attr(target_os = "macos", ignore = "o chaveiro pode pedir senha na CI")]
+    fn cofre_expo_reabre_no_sistema_e_sai_com_o_pareamento() {
+        use awikabot_cliente::{
+            expo::{Cartao, Estado, Permissao},
+            sessao,
+        };
+        struct Limpeza(CofreDoSistema);
+        impl Drop for Limpeza {
+            fn drop(&mut self) {
+                let _ = self.0.apagar();
+            }
+        }
+        let nome = format!(
+            "awikabot-expo-teste-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        );
+        let cofre = CofreDoSistema::com_servico(&nome);
+        assert!(cofre.ler().unwrap().is_none());
+        let limpeza = Limpeza(cofre);
+        let cofre = &limpeza.0;
+        let sessao = sessao::Sessao {
+            servidor: "https://exemplo.com".into(),
+            token: "aparelho".into(),
+            dispositivo: awikabot_cliente::contrato::Dispositivo { id: "abcdefgh12345678".into(), nome: "Teste".into(), criado_em: 1 },
+        };
+        sessao::guardar(cofre, &sessao).unwrap();
+        let bot = "abcdefgh12345678";
+        let mut painel = Cartao::abrir(cofre, &sessao.credencial(), bot).unwrap();
+        painel.conectar(cofre, "12345678-aaaa-cccc-bbbb-123456789abc", "marcador-ficticio").unwrap();
+        let op = painel.autorizar(cofre, bot, Permissao::AteRevogar).unwrap();
+        assert_eq!(op.executar_simulada(cofre), Ok(Estado::Concluida));
+        drop(painel);
+        let novo = CofreDoSistema::com_servico(&nome);
+        assert!(Cartao::abrir(&novo, &sessao.credencial(), bot).unwrap().recorrente());
+        assert_eq!(sessao::carregar(&novo), Some(sessao));
+        sessao::esquecer(&novo).unwrap();
+        assert!(cofre.ler().unwrap().is_none());
+    }
 
     /// Grava, lê e apaga um item de teste no cofre de verdade deste computador, num serviço com o
     /// número do processo no nome. O item é apagado no fim, passe ou falhe.

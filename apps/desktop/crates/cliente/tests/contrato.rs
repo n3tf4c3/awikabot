@@ -42,6 +42,9 @@ use awikabot_cliente::rotinas::{
 };
 use awikabot_cliente::servidor_de_teste::{RespostaFalsa, ServidorDeTeste, ServidorFalso, enviar_direto, obter_direto};
 
+#[path = "contrato/canal.rs"]
+mod canal;
+
 /// Espera o próximo sinal que satisfaz a condição, descartando os outros.
 fn esperar<T>(sinais: &Receiver<Sinal>, o_que: &str, mut condicao: impl FnMut(&Sinal) -> Option<T>) -> T {
     let limite = Instant::now() + Duration::from_secs(10);
@@ -96,6 +99,7 @@ fn cliente_em_rust_contra_o_servidor() {
         .criar_bot(
             &credencial,
             &BotEntrada {
+                perfil: None,
                 nome: "Scout".into(),
                 instrucoes: Some("Seja breve.".into()),
                 modelo: None,
@@ -226,6 +230,7 @@ impl Aparelho {
 
     fn criar_bot(&self, nome: &str) -> Bot {
         let entrada = BotEntrada {
+            perfil: None,
             nome: nome.into(),
             instrucoes: Some("Seja breve.".into()),
             modelo: None,
@@ -298,7 +303,8 @@ fn editar_bot_contra_o_servidor() {
     let campos = |bot: &Bot| (bot.nome.clone(), bot.instrucoes.clone(), bot.modelo.clone());
 
     // Só o nome: o resto fica como estava, e o evento do fluxo traz o bot como a resposta.
-    let so_o_nome = BotEdicao { nome: Some("Batedor".into()), instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None };
+    let so_o_nome =
+        BotEdicao { perfil: None, nome: Some("Batedor".into()), instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None };
     let renomeado = api.editar_bot(credencial, &bot.id, &so_o_nome).expect("editar o nome");
     assert_eq!(campos(&renomeado), ("Batedor".into(), "Seja breve.".into(), None));
     assert_eq!((renomeado.id.as_str(), renomeado.criado_em, renomeado.turno_ativo), (bot.id.as_str(), bot.criado_em, false));
@@ -307,6 +313,7 @@ fn editar_bot_contra_o_servidor() {
 
     // Instruções e modelo juntos.
     let com_modelo = BotEdicao {
+        perfil: None,
         nome: None,
         instrucoes: Some("Responda em uma linha.".into()),
         modelo: Some(Some("modelo-x".into())),
@@ -319,7 +326,7 @@ fn editar_bot_contra_o_servidor() {
     assert_eq!(aparelho.bot_salvo(), editado);
 
     // `Some(None)` vai como `null`: o bot volta ao modelo padrão do motor.
-    let sem_modelo = BotEdicao { nome: None, instrucoes: None, modelo: Some(None), esforco: None, cor: None, acesso: None };
+    let sem_modelo = BotEdicao { perfil: None, nome: None, instrucoes: None, modelo: Some(None), esforco: None, cor: None, acesso: None };
     let no_padrao = api.editar_bot(credencial, &bot.id, &sem_modelo).expect("tirar o modelo");
     assert_eq!(campos(&no_padrao), ("Batedor".into(), "Responda em uma linha.".into(), None));
     assert_eq!(aparelho.bot_salvo(), no_padrao);
@@ -346,18 +353,43 @@ fn editar_bot_contra_o_servidor() {
     let edicao = edicao_do_bot(&do_formulario, &validar_bot(&no_limite).expect("nome no limite")).expect("o nome mudou");
     assert_eq!(api.editar_bot(credencial, &bot.id, &edicao).expect("nome no limite").nome, "😀".repeat(60));
     assert!(validar_bot(&CamposBot { nome: "😀".repeat(61), ..no_limite }).is_err());
-    let acima = BotEdicao { nome: Some("😀".repeat(61)), instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None };
+    let acima =
+        BotEdicao { perfil: None, nome: Some("😀".repeat(61)), instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None };
     assert_eq!(api.editar_bot(credencial, &bot.id, &acima), Err(recusa(400, "dados_invalidos")));
 
     // Recusas: o que o servidor não aceita, e o que nem sai do cliente.
-    let opcao_de_linha_de_comando =
-        BotEdicao { nome: None, instrucoes: None, modelo: Some(Some("--flag".into())), esforco: None, cor: None, acesso: None };
+    let opcao_de_linha_de_comando = BotEdicao {
+        perfil: None,
+        nome: None,
+        instrucoes: None,
+        modelo: Some(Some("--flag".into())),
+        esforco: None,
+        cor: None,
+        acesso: None,
+    };
     assert_eq!(api.editar_bot(credencial, &bot.id, &opcao_de_linha_de_comando), Err(recusa(400, "dados_invalidos")));
-    let vazia = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None };
+    let vazia = BotEdicao { perfil: None, nome: None, instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None };
     assert_eq!(api.editar_bot(credencial, &bot.id, &vazia), Err(recusa(400, "dados_invalidos")));
     assert_eq!(api.editar_bot(credencial, ID_QUE_NAO_EXISTE, &so_o_nome), Err(recusa(404, "nao_encontrado")));
     assert_eq!(api.editar_bot(credencial, "../dispositivo", &so_o_nome), Err(ErroApi::IdInvalido));
     assert_eq!(api.editar_bot(&aparelho.token_errado(), &bot.id, &so_o_nome), Err(ErroApi::NaoAutenticado));
+}
+
+#[test]
+fn antigravity_em_prova_so_como_executor() {
+    let servidor = ServidorDeTeste::subir_com(&[("AWIKA_MOTORES_EM_PROVA", "antigravity")]);
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+    let catalogo = api.catalogo(credencial).expect("catálogo");
+    let motor = catalogo.motores.iter().find(|m| m.id == "antigravity").unwrap();
+    assert!(!motor.pronto);
+    assert_eq!(motor.papeis, [MotorDoCatalogoPapeis::Worker]);
+    let opcoes = motores_para_criar(Some(&catalogo));
+    assert_eq!(opcoes.len(), 3);
+    assert_eq!(opcoes[2].rotulo, "Antigravity (em teste)");
+    let campos = CamposBot { nome: "Teste".into(), motor: opcoes[2].valor.clone(), ..CamposBot::default() };
+    let bot = api.criar_bot(credencial, &validar_bot(&campos).expect("formulário válido")).expect("criar em prova");
+    assert_eq!(bot.motor, "antigravity");
 }
 
 #[test]
@@ -402,7 +434,16 @@ fn catalogo_e_motor_do_bot_contra_o_servidor() {
     let antigo = api
         .criar_bot(
             credencial,
-            &BotEntrada { nome: "Antigo".into(), instrucoes: None, modelo: None, motor: None, esforco: None, cor: None, acesso: None },
+            &BotEntrada {
+                perfil: None,
+                nome: "Antigo".into(),
+                instrucoes: None,
+                modelo: None,
+                motor: None,
+                esforco: None,
+                cor: None,
+                acesso: None,
+            },
         )
         .expect("criar sem motor");
     assert_eq!((antigo.motor.as_str(), antigo.esforco.as_deref()), (MOTOR_PADRAO, None));
@@ -415,13 +456,22 @@ fn catalogo_e_motor_do_bot_contra_o_servidor() {
     assert_eq!(api.criar_bot(credencial, &turbo), Err(recusa(400, "dados_invalidos")));
 
     // A edição muda o esforço e volta ao padrão com nulo; o motor fica o da criação.
-    let baixo = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: Some(Some("low".into())), cor: None, acesso: None };
+    let baixo =
+        BotEdicao { perfil: None, nome: None, instrucoes: None, modelo: None, esforco: Some(Some("low".into())), cor: None, acesso: None };
     assert_eq!(api.editar_bot(credencial, &bot.id, &baixo).expect("esforço baixo").esforco.as_deref(), Some("low"));
     aparelho.bot_salvo();
-    let padrao = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: Some(None), cor: None, acesso: None };
+    let padrao = BotEdicao { perfil: None, nome: None, instrucoes: None, modelo: None, esforco: Some(None), cor: None, acesso: None };
     let no_padrao = api.editar_bot(credencial, &bot.id, &padrao).expect("esforço padrão");
     assert_eq!((no_padrao.esforco.as_deref(), no_padrao.motor.as_str()), (None, MOTOR_PADRAO));
-    let invalido = BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: Some(Some("turbo".into())), cor: None, acesso: None };
+    let invalido = BotEdicao {
+        perfil: None,
+        nome: None,
+        instrucoes: None,
+        modelo: None,
+        esforco: Some(Some("turbo".into())),
+        cor: None,
+        acesso: None,
+    };
     assert_eq!(api.editar_bot(credencial, &bot.id, &invalido), Err(recusa(400, "dados_invalidos")));
 }
 
@@ -1242,7 +1292,7 @@ fn tarefa_criada_editada_movida_e_arquivada_pelo_cliente() {
     assert_eq!(tirada.coluna, Backlog);
 
     // Parada, a longa cai em Falhou. O fluxo contou cada passagem dela ao quadro.
-    api.parar_tarefa(credencial, &longa.id).expect("parar a longa");
+    api.parar_tarefa(credencial, &longa.id, rodando.tentativas).expect("parar a longa");
     mesa.receber_ate_a_coluna(&aparelho, &longa.id, Falhou);
     let falhou = mesa.quadro.tarefa(&longa.id).cloned().expect("a longa no quadro");
     assert_eq!((falhou.desfecho.as_deref(), falhou.tentativas), (Some("parada"), 1));
@@ -1451,6 +1501,34 @@ fn conversa_e_passagens_da_tarefa_pelo_cliente() {
 }
 
 #[test]
+fn parar_a_tentativa_vista_em_outro_aparelho_nao_para_a_seguinte() {
+    let servidor = ServidorDeTeste::subir();
+    let primeiro = Aparelho::parear(&servidor);
+    let segundo = Aparelho::parear(&servidor);
+    let (api, credencial) = (&primeiro.api, &primeiro.credencial);
+    let bot = primeiro.criar_bot("Scout");
+    let ambiente = api.criar_ambiente(credencial, &ambiente_chamado("Site")).expect("criar ambiente");
+    let entrada = tarefa_de(&bot, "Duas tentativas", "!demora aguarde");
+    let tarefa = api.criar_tarefa(credencial, &ambiente.id, &entrada).expect("criar tarefa");
+    let mut mesa = Mesa::aberta(&primeiro);
+    let primeira = api.mover_tarefa(credencial, &tarefa.id, PARA_A_FILA).expect("pôr na fila");
+    let vista = segundo.api.obter_tarefa(&segundo.credencial, &tarefa.id).expect("ler a primeira tentativa");
+    assert_eq!(vista.tentativas, 1);
+    api.parar_tarefa(credencial, &tarefa.id, primeira.tentativas).expect("parar a primeira");
+    mesa.receber_ate_a_coluna(&primeiro, &tarefa.id, ColunaDaTarefa::Falhou);
+
+    let atual = api.mover_tarefa(credencial, &tarefa.id, PARA_A_FILA).expect("tentar de novo");
+    assert_eq!((atual.coluna, atual.tentativas), (ColunaDaTarefa::Rodando, 2));
+    let atrasada = segundo.api.parar_tarefa(&segundo.credencial, &vista.id, vista.tentativas);
+    assert_eq!(atrasada, Err(recusa(409, "tentativa_desatualizada")));
+    assert_eq!(api.obter_tarefa(credencial, &tarefa.id), Ok(atual.clone()));
+    api.parar_tarefa(credencial, &tarefa.id, atual.tentativas).expect("parar a atual");
+    mesa.receber_ate_a_coluna(&primeiro, &tarefa.id, ColunaDaTarefa::Falhou);
+    let parada = api.obter_tarefa(credencial, &tarefa.id).expect("ler a tarefa parada");
+    assert_eq!((parada.tentativas, parada.desfecho.as_deref()), (2, Some("parada")));
+}
+
+#[test]
 fn parar_tarefa_pelo_cliente() {
     use ColunaDaTarefa::{Backlog, Concluida, Falhou, Pronta, Rodando};
 
@@ -1463,10 +1541,10 @@ fn parar_tarefa_pelo_cliente() {
     let mut mesa = Mesa::aberta(&aparelho);
 
     // Sem turno, não há o que parar.
-    assert_eq!(api.parar_tarefa(credencial, &tarefa.id), Err(recusa(409, "sem_turno_ativo")));
-    assert_eq!(api.parar_tarefa(credencial, ID_QUE_NAO_EXISTE), Err(recusa(404, "nao_encontrado")));
-    assert_eq!(api.parar_tarefa(credencial, "id-que-nao-e-id"), Err(ErroApi::IdInvalido));
-    assert_eq!(api.parar_tarefa(&aparelho.token_errado(), &tarefa.id), Err(ErroApi::NaoAutenticado));
+    assert_eq!(api.parar_tarefa(credencial, &tarefa.id, 1), Err(recusa(409, "sem_turno_ativo")));
+    assert_eq!(api.parar_tarefa(credencial, ID_QUE_NAO_EXISTE, 1), Err(recusa(404, "nao_encontrado")));
+    assert_eq!(api.parar_tarefa(credencial, "id-que-nao-e-id", 1), Err(ErroApi::IdInvalido));
+    assert_eq!(api.parar_tarefa(&aparelho.token_errado(), &tarefa.id, 1), Err(ErroApi::NaoAutenticado));
 
     // O botão do cartão no Backlog põe na fila, e a tarefa roda.
     let do_cartao = mesa.quadro.acoes(&tarefa).first().copied().expect("a ação do cartão");
@@ -1485,7 +1563,7 @@ fn parar_tarefa_pelo_cliente() {
 
     // O "Parar" da tarefa: o aceite marca que ela está parando, e quem a leva a Falhou é o fim do turno.
     assert!(mesa.quadro.comecar(&tarefa.id));
-    api.parar_tarefa(credencial, &tarefa.id).expect("parar a tarefa");
+    api.parar_tarefa(credencial, &tarefa.id, rodando.tentativas).expect("parar a tarefa");
     mesa.quadro.terminar(&tarefa.id);
     mesa.quadro.marcar_parando(&tarefa.id, rodando.tentativas);
     assert!(mesa.quadro.parando(&tarefa.id) && !mesa.quadro.em_curso(&tarefa.id));
@@ -1514,7 +1592,7 @@ fn parar_tarefa_pelo_cliente() {
     let passagens = api.listar_passagens(credencial, &tarefa.id).expect("passagens").passagens;
     assert_eq!(caminho(&passagens).last(), Some(&(4, Some(Rodando), Falhou, "turno_parado", true)));
     // Parada, a tentativa acabou: não há mais o que parar.
-    assert_eq!(api.parar_tarefa(credencial, &tarefa.id), Err(recusa(409, "sem_turno_ativo")));
+    assert_eq!(api.parar_tarefa(credencial, &tarefa.id, rodando.tentativas), Err(recusa(409, "sem_turno_ativo")));
 
     // "Mandar de novo", agora com um pedido curto: a mesma tarefa roda outra vez, na segunda tentativa.
     let encurtar = TarefaEdicao { descricao: Some(String::new()), ..EDICAO_VAZIA };
@@ -1575,7 +1653,16 @@ fn esteira_lida_e_retomada_pelo_cliente() {
 
     // Retomar o que já andava não avisa ninguém: até o evento seguinte, o do bot criado agora, o
     // fluxo não trouxe `esteira_mudou`.
-    let entrada = BotEntrada { nome: "Scout".into(), instrucoes: None, modelo: None, motor: None, esforco: None, acesso: None, cor: None };
+    let entrada = BotEntrada {
+        perfil: None,
+        nome: "Scout".into(),
+        instrucoes: None,
+        modelo: None,
+        motor: None,
+        esforco: None,
+        acesso: None,
+        cor: None,
+    };
     api.criar_bot(credencial, &entrada).expect("criar bot");
     let mut antes_do_bot = Vec::new();
     esperar(&aparelho.sinais, "evento do bot salvo", |sinal| {
@@ -2243,9 +2330,15 @@ fn a_entrega_que_o_juiz_reprova_duas_vezes_espera_a_pessoa_e_o_cliente_a_aprova(
     assert_eq!(aprovar, MovimentoDaTarefaPara::Concluida);
     let no_pedido = mesa.quadro.revisao_da_tarefa(&tarefa.id);
     let outro = Aparelho::parear(&servidor);
+    let edicao = TarefaEdicao { titulo: Some("Pedido novo".into()), descricao: Some("Outra entrega".into()), ..EDICAO_VAZIA };
+    assert_eq!(outro.api.editar_tarefa(&outro.credencial, &tarefa.id, &edicao), Err(recusa(409, "pedido_da_entrega_bloqueado")));
+    assert_eq!(api.obter_tarefa(credencial, &tarefa.id), Ok(parada.clone()));
     assert_eq!(outro.api.aprovar_entrega(&outro.credencial, &tarefa.id, 1), Err(recusa(409, "entrega_desatualizada")));
     assert_eq!(api.mover_tarefa(credencial, &tarefa.id, aprovar), Err(recusa(409, "entrega_desatualizada")));
     let aprovada = api.aprovar_entrega(credencial, &tarefa.id, parada.tentativas).expect("aprovar a entrega");
+    assert_eq!(aprovada.titulo, parada.titulo);
+    assert_eq!(aprovada.descricao, parada.descricao);
+    assert_eq!(outro.api.editar_tarefa(&outro.credencial, &tarefa.id, &edicao), Err(recusa(409, "pedido_da_entrega_bloqueado")));
     assert_eq!((aprovada.coluna, aprovada.desfecho.as_deref(), aprovada.tentativas), (Concluida, Some("completa"), 2));
     // Quem aprova é a pessoa, sem turno nenhum: a conta não muda.
     assert_eq!(aprovada.gasto, parada.gasto);
@@ -2364,7 +2457,7 @@ fn enquanto_o_juiz_decide_o_servidor_recusa_a_pessoa_e_o_cliente_nao_oferece_aca
     }
     // Nada mudou: a tarefa segue com o juiz, e não há turno dela para parar.
     assert_eq!(api.obter_tarefa(credencial, &tarefa.id), Ok(com_o_juiz));
-    assert_eq!(api.parar_tarefa(credencial, &tarefa.id), Err(recusa(409, "sem_turno_ativo")));
+    assert_eq!(api.parar_tarefa(credencial, &tarefa.id, 1), Err(recusa(409, "sem_turno_ativo")));
 }
 
 /// A lista que o app calcula, como tipo e ids, na mesma forma da rota.
@@ -2421,7 +2514,7 @@ fn a_lista_calculada_pelo_desktop_e_a_mesma_da_rota_do_servidor() {
         "o pedido da conversa",
         |evento| matches!(evento, Evento::AprovacaoPedida { aprovacao } if aprovacao.bot_id == atlas.id),
     );
-    api.mover_tarefa(credencial, &com_pedido.id, PARA_A_FILA).expect("pôr na fila");
+    let com_pedido = api.mover_tarefa(credencial, &com_pedido.id, PARA_A_FILA).expect("pôr na fila");
     mesa.receber_ate(
         &aparelho,
         "o pedido da tarefa",
@@ -2448,7 +2541,7 @@ fn a_lista_calculada_pelo_desktop_e_a_mesma_da_rota_do_servidor() {
         "o pedido da conversa resolvido",
         |evento| matches!(evento, Evento::AprovacaoResolvida { aprovacao } if aprovacao.id == da_conversa.id),
     );
-    api.parar_tarefa(credencial, &com_pedido.id).expect("parar a tarefa com o pedido");
+    api.parar_tarefa(credencial, &com_pedido.id, com_pedido.tentativas).expect("parar a tarefa com o pedido");
     mesa.receber_ate(
         &aparelho,
         "o pedido da tarefa expirado",
@@ -2473,6 +2566,48 @@ fn a_lista_calculada_pelo_desktop_e_a_mesma_da_rota_do_servidor() {
 
 fn agora_ms() -> u64 {
     u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("relógio").as_millis()).expect("cabe")
+}
+
+#[test]
+fn apagar_rotina_desvincula_so_as_tarefas_dela_nos_dois_aparelhos_sem_buscar_outra_foto() {
+    let servidor = ServidorDeTeste::subir();
+    let autor = Aparelho::parear(&servidor);
+    let leitor = Aparelho::parear(&servidor);
+    let (api, c) = (&autor.api, &autor.credencial);
+    let ambiente = api.criar_ambiente(c, &ambiente_chamado("Boletim")).unwrap();
+    let entrada = validar_rotina(&CamposRotina {
+        titulo: "Boletim".into(),
+        ambiente_id: ambiente.id.clone(),
+        bot_id: autor.criar_bot("Editor").id,
+        ..CamposRotina::default()
+    })
+    .unwrap();
+    let rotina = api.criar_rotina(c, &entrada).unwrap();
+    let outra = api.criar_rotina(c, &entrada).unwrap();
+    let mut a = Mesa::aberta(&autor);
+    let mut b = Mesa::aberta(&leitor);
+    for id in [&rotina.id, &outra.id, &rotina.id] {
+        let tarefa = api.rodar_rotina(c, id).unwrap().tarefa_id.expect("o disparo criou uma tarefa");
+        for (mesa, aparelho) in [(&mut a, &autor), (&mut b, &leitor)] {
+            mesa.receber_ate_a_coluna(aparelho, &tarefa, ColunaDaTarefa::Concluida);
+            assert_eq!(mesa.quadro.tarefa(&tarefa).unwrap().rotina_id.as_ref(), Some(id));
+        }
+    }
+
+    api.apagar_rotina(c, &rotina.id).unwrap();
+    a.quadro.tirar_rotina(&rotina.id);
+    b.receber_ate(&leitor, "exclusão pelo outro desktop", |e| matches!(e, Evento::RotinaApagada { rotina_id } if rotina_id == &rotina.id));
+    let atuais = api.listar_tarefas(c, &ambiente.id, false).unwrap().tarefas;
+    assert_eq!(atuais.len(), 3);
+    assert_eq!(atuais.iter().filter(|t| t.rotina_id.is_none()).count(), 2);
+    assert_eq!(atuais.iter().filter(|t| t.rotina_id.as_ref() == Some(&outra.id)).count(), 1);
+    for mesa in [b, a] {
+        assert_eq!(mesa.quadro.rotina(&rotina.id), None);
+        assert_eq!(mesa.quadro.rotina(&outra.id).unwrap().id, outra.id);
+        for tarefa in &atuais {
+            assert_eq!(mesa.quadro.tarefa(&tarefa.id), Some(tarefa), "a exclusão deve bastar para atualizar o quadro");
+        }
+    }
 }
 
 #[test]

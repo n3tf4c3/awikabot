@@ -1,5 +1,7 @@
 //! O formulário de criar ou editar um bot, aberto no lugar da conversa.
 
+mod profissao;
+
 use awikabot_cliente::api::{Credencial, ErroApi};
 use awikabot_cliente::catalogo::{
     Opcao, ROTULO_OUTRO_MODELO, modelo_marcado, motores_para_criar, nome_do_motor, opcoes_de_esforco, opcoes_de_modelo,
@@ -19,6 +21,7 @@ use crate::tema;
 pub(super) struct Formulario {
     /// O bot em edição; `None` quando é um bot novo.
     pub(super) bot: Option<Bot>,
+    profissao: profissao::Editor,
     pub(super) nome: Entity<CampoDeTexto>,
     pub(super) modelo: Entity<CampoDeTexto>,
     pub(super) instrucoes: Entity<CampoDeTexto>,
@@ -68,6 +71,7 @@ impl Janela {
         sessao.motores = None;
         sessao.pendencias = None;
         sessao.formulario = Some(Formulario {
+            profissao: profissao::Editor::novo(cx),
             bot,
             nome,
             modelo,
@@ -82,6 +86,7 @@ impl Janela {
             _assinaturas: assinaturas,
         });
         self.carregar_catalogo(&credencial, cx);
+        self.carregar_profissoes(cx);
         cx.notify();
     }
 
@@ -204,7 +209,7 @@ impl Janela {
             acesso: formulario.acesso.clone(),
         };
         formulario.aviso = None;
-        let entrada = match validar_bot(&campos) {
+        let mut entrada = match validar_bot(&campos) {
             Ok(entrada) => entrada,
             Err(erros) => {
                 // O teclado vai para o primeiro campo a corrigir.
@@ -221,6 +226,14 @@ impl Janela {
                 return;
             }
         };
+        match formulario.profissao.alteracao(cx) {
+            Ok(perfil) => entrada.perfil = perfil,
+            Err(aviso) => {
+                formulario.aviso = Some(aviso.into());
+                cx.notify();
+                return;
+            }
+        }
         formulario.erros = ErrosBot::default();
         let credencial = sessao.credencial.clone();
         let (do_pedido, da_resposta) = (credencial.clone(), credencial);
@@ -420,6 +433,7 @@ impl Janela {
                         .flex_col()
                         .gap_3()
                         .child(campo_do_formulario("Nome", &formulario.nome, None, formulario.erros.nome.as_ref()))
+                        .child(self.desenhar_profissao(formulario, cx))
                         .child(motor)
                         .child(div().flex().flex_col().gap_1().child(rotulo_do_campo("Modelo")).child(lista_de_modelos))
                         .child(campo_do_formulario(
@@ -436,25 +450,36 @@ impl Janela {
                             &formulario.instrucoes,
                             Some("Enter quebra a linha. Para salvar, use o botão, ou Enter no nome ou no modelo."),
                             formulario.erros.instrucoes.as_ref(),
-                        ))
-                        .children(aviso)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    botao("salvar-bot", if formulario.ocupado { "Salvando…" } else { "Salvar" }, true)
-                                        .debug_selector(|| "salvar-bot".into())
-                                        .on_click(cx.listener(|janela, _, _, cx| janela.salvar_bot(cx))),
-                                )
-                                .child(
-                                    botao("cancelar-bot", "Cancelar", false)
-                                        .debug_selector(|| "cancelar-bot".into())
-                                        .on_click(cx.listener(|janela, _, _, cx| janela.fechar_formulario(cx))),
-                                ),
-                        ),
+                        )),
                 ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(tema::divisoria())
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(aviso)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                botao("salvar-bot", if formulario.ocupado { "Salvando…" } else { "Salvar" }, true)
+                                    .debug_selector(|| "salvar-bot".into())
+                                    .on_click(cx.listener(|janela, _, _, cx| janela.salvar_bot(cx))),
+                            )
+                            .child(
+                                botao("cancelar-bot", "Cancelar", false)
+                                    .debug_selector(|| "cancelar-bot".into())
+                                    .on_click(cx.listener(|janela, _, _, cx| janela.fechar_formulario(cx))),
+                            ),
+                    ),
             )
     }
 }

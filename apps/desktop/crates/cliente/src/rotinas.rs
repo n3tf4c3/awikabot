@@ -356,6 +356,10 @@ pub fn linha_da_execucao(execucao: &ExecucaoDeRotina, agora: u64) -> String {
         ("criada", _) => "a tarefa foi criada".to_owned(),
         ("pulada", Some("anterior_viva")) => "pulou: a tarefa anterior ainda não tinha terminado".to_owned(),
         ("pulada", Some("limite_de_tarefas")) => "pulou: o ambiente estava no limite de tarefas".to_owned(),
+        ("pulada", Some("delegacao_indisponivel")) => {
+            "pulou porque a equipe mudou ou falta um responsável. Confira o canal e religue a rotina.".to_owned()
+        }
+        ("pulada", Some("limite_de_pedidos")) => "pulou porque o canal estava cheio".to_owned(),
         ("pulada", Some(causa)) => format!("pulou: {causa}"),
         ("pulada", None) => "pulou".to_owned(),
         ("perdida", _) => "perdida: o horário passou com o servidor fora do ar".to_owned(),

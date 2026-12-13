@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
@@ -19,6 +20,21 @@ it('os scripts de backup e de restauração do host passam nos casos de deploy/t
   expect(saida).toMatch(/^Passaram os \d+ casos\.$/m);
   expect(saida).not.toContain('FALHOU');
   expect(execucao.status).toBe(0);
+});
+
+// A CI gera o bundle antes da suíte. O servidor isolado usa a CLI do host,
+// Python e as travas de diretório do Linux, sem Docker e sem chamar os motores.
+it.runIf(process.platform === 'linux')('backup diário e restauração das sessões isoladas', { timeout: 120_000 }, () => {
+  const servidor = fileURLToPath(new URL('../dist/server.mjs', import.meta.url));
+  if (!existsSync(servidor)) {
+    const cwd = fileURLToPath(new URL('../', import.meta.url));
+    const build = spawnSync(process.execPath, ['build.mjs'], { cwd, encoding: 'utf8' });
+    expect(build.status, build.stderr).toBe(0);
+  }
+  const roteiro = fileURLToPath(new URL('../../../deploy/testes/testar-isolado.py', import.meta.url));
+  const teste = spawnSync('python3', ['-I', roteiro], { encoding: 'utf8' });
+  expect(teste.status, teste.error?.message ?? teste.stderr).toBe(0);
+  expect(teste.stderr).toMatch(/Ran [1-9]\d* tests/);
 });
 
 // O código chega ao host por `git archive`, que copia o modo gravado no índice. O agendamento e

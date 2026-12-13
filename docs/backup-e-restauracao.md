@@ -4,7 +4,24 @@ Para quem vai mexer em `deploy/backup.sh`, `deploy/backup-diario.sh`, `deploy/pu
 
 Mudou o `backup.sh`, o `restaurar.sh` ou o `backup-diario.sh`, roda `sh deploy/testes/testar.sh`; mudou o `puxar-backups.ps1`, roda `deploy/testes/testar-puxar.ps1`. O que ainda não foi provado está em [`limitacoes.md`](limitacoes.md).
 
-## Backup
+## Sessões isoladas no Linux
+
+O servidor [com Podman por turno](isolamento-motores.md) roda direto no host. Execute os scripts com a conta do servidor, Node 24 no `PATH`, Python 3.11 ou mais novo e o bundle da mesma versão em `apps/server/dist/server.mjs` (`pnpm server:build`). Use um sistema de arquivos Linux local com links físicos, `flock` e `renameat2`. A pasta de dados precisa existir, ter caminho absoluto, sem links, e estar fora de `/data`. Mantenha o destino dos backups fora dela.
+
+Na linha do agendamento, indique `nome=podman:/caminho/absoluto` para cada instância isolada. A mesma linha aceita instâncias do Compose com `nome=arquivo-de-ambiente`. O exemplo usa variáveis do operador.
+
+```sh
+sh deploy/backup-diario.sh --batimento "$SINAL" "$COPIAS" "$DESTINATARIOS" "ensaio=podman:$AWIKA_DADOS"
+```
+
+O caminho isolado usa a mesma cifra, retenção, cópia externa e batimento do diário. Para uma cópia avulsa use `sh deploy/backup.sh --isolado "$AWIKA_DADOS" "$COPIAS"`. Essa cópia é um tar em claro e deve permanecer no host. Somente o arquivo cifrado e as somas saem do host.
+
+- O helper `deploy/backup-isolado.py` chama o comando `backup` do servidor e inclui apenas `awikabot.db`, `trabalho/` quando existe e `sessoes-isoladas/`. Mantém a separação por motor, acesso, bot e conversa ou tarefa. Inclui as sessões do Claude Code, do Codex e do Antigravity. A cópia e a restauração recusam nomes de perfil e de credencial do Google (`.gemini`, `antigravity-oauth-token`, `chave-antigravity`) mesmo dentro da árvore de sessões ou de trabalho. Os perfis em `especialistas/` são reconstruídos do banco na partida. As raízes de login e de chaves ficam fora da seleção. Um segredo digitado em mensagem ou copiado para o trabalho pode estar nos dados. Proteja a pasta e o tar.
+- Programe a cópia em horário de pouca atividade. O servidor pode continuar ligado. O script recusa um turno em andamento na cópia do banco, uma origem que muda entre as leituras das pastas, links, arquivos especiais e entradas com nomes de login. A recusa pede uma nova rodada e preserva o batimento anterior. A conferência por metadados não equivale a um instantâneo atômico do sistema de arquivos. A soma informada pelo servidor tem de coincidir com a do banco dentro do tar.
+- Para restaurar, pare o servidor e prepare um diretório de dados limpo no mesmo caminho absoluto, com os logins provisionados separadamente ou ainda por configurar. Use o tar local ou uma cópia decifrada em ambiente de recuperação e o respectivo `.tar.sha256` ao lado. Execute `sh deploy/restaurar.sh --isolado "$AWIKA_DADOS" "$ARQUIVO_TAR"`. O hash é obrigatório nesse modo. O script recusa arquivos do formato Compose e entradas fora do escopo. A trava é no diretório de dados e permanece tomada até o fim. A extração é feita à parte, com conferência do banco, revogação de aparelhos e desligamento das rotinas antes da troca. A troca recusa destinos existentes e põe o banco por último. Após a partida, pareie novamente e escolha quais rotinas religar.
+- Em Linux, rode `python3 -I deploy/testes/testar-isolado.py` após o build. O teste usa o bundle real e um substituto do age com dados fictícios. Também entra na suíte do servidor pelo `deploy.test.ts`. A prova de decifrar com age real é separada.
+
+## Backup do Compose
 
 - **O backup só ganha o nome final depois de conferido**: no `deploy/backup.sh`, o empacotador diz com que código o tar terminou, porque o código 1 do Compose não é o "arquivo mudou durante a leitura" do tar. O arquivo que chegou ao host é lido até o fim, tem de terminar com a marca de fim do tar e de trazer cada pasta que existe no volume, e o banco de dentro dele tem de ter o sha256 que o comando `backup` informou. A consulta às pastas do volume responde uma linha por pasta e a marca do fim: uma falha dela não passa por pasta ausente. Se um passo falha, não fica arquivo nem `.sha256`. Mudou o `backup.sh` ou o `restaurar.sh`, roda `sh deploy/testes/testar.sh`, que os exercita com um `docker` de mentira, um defeito por vez; a suíte do servidor o chama (`deploy.test.ts`).
 - **Duas execuções do backup não mexem uma na outra**: o comando `backup` copia e confere o banco numa pasta só daquela execução, ao lado do destino, e dá o nome final por link, que falha se o destino já existe; a que perde é recusada sem apagar nada (`backup.ts`). No `backup.sh`, a cópia no volume leva o número do processo no nome, o que fica pela metade mora numa pasta só da execução, dentro do destino, e o nome final também nunca troca um arquivo que existe. A limpeza de cada execução só apaga o que ela criou.
@@ -20,7 +37,7 @@ Mudou o `backup.sh`, o `restaurar.sh` ou o `backup-diario.sh`, roda `sh deploy/t
   - **Testes:** mudou o `backup-diario.sh`, roda `sh deploy/testes/testar.sh`; mudou o `puxar-backups.ps1`, roda `deploy/testes/testar-puxar.ps1`.
   - **Uma troca da versão no host:** ela traz o `backup-diario.sh` junto, e o agendamento chama o script de dentro da pasta do código.
 
-## Restauração
+## Restauração do Compose
 
 - **Restaurar revoga todos os aparelhos**: o backup traz os aparelhos como estavam no dia da cópia, e não há registro das revogações fora do banco. O `restaurar.sh` roda `revogar-todos` sobre o banco extraído, ainda na pasta à parte: o banco só chega ao lugar já sem aparelho ativo, e cada aparelho pareia de novo. Se a revogação falha, nada vai para o lugar. Quem restaura um banco à mão roda o `revogar-todos` antes de subir o servidor.
 - **Restaurar desliga todas as rotinas**: um banco restaurado num ambiente descartável dispararia as rotinas de produção, com o motor de verdade. Logo depois do `revogar-todos`, sobre o mesmo banco extraído, o `restaurar.sh` roda `desligar-rotinas`: cada rotina fica desligada e sem próximo horário, e o histórico fica. Se o desligamento falha, nada vai para o lugar. Quem restaura um banco à mão roda também o `desligar-rotinas` antes de subir o servidor, e quem liga cada rotina de novo é a pessoa, pelo app.

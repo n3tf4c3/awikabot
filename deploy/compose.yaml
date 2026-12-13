@@ -45,10 +45,12 @@ services:
     # Só o nome, sem valor: a variável vai ao servidor como estiver no ambiente do compose. A que
     # não está definida não chega ao contêiner, e vale o padrão do servidor. Vazia, ela chega
     # vazia: no modelo e no esforço é o mesmo que ausente, e no motor derruba a partida.
+    # AWIKA_TERMINAL=bloqueado fecha o terminal também em servidores só com assinatura.
     environment:
       - AWIKA_JUIZ_MOTOR
       - AWIKA_JUIZ_MODELO
       - AWIKA_JUIZ_ESFORCO
+      - AWIKA_TERMINAL
     read_only: true
     tmpfs:
       - /tmp

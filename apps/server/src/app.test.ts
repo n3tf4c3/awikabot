@@ -196,7 +196,8 @@ describe('saúde', () => {
     expect(await erroDe(resposta)).toBe('banco_indisponivel');
   });
 
-  it.each(['dispositivos', 'codigos_pareamento', 'bots', 'mensagens', 'aprovacoes', 'templates', 'ambientes', 'tarefas', 'tarefa_passagens'])(
+  it.each(['dispositivos', 'codigos_pareamento', 'bots', 'mensagens', 'aprovacoes', 'templates', 'ambientes', 'tarefas', 'tarefa_passagens',
+    'canais', 'pedidos_canal', 'etapas_canal', 'fluxos_canal', 'perfis_bot'])(
     'responde 503 quando falta a tabela %s, e ok com ela vazia',
     async (tabela) => {
       ambiente.banco.exec(`DELETE FROM aprovacoes; DELETE FROM mensagens; DELETE FROM ${tabela}`);
@@ -359,6 +360,9 @@ describe('autenticação', () => {
       ['GET', '/v1/bots/abcdefgh12345678/mensagens'],
       ['POST', '/v1/bots/abcdefgh12345678/turnos'],
       ['POST', '/v1/bots/abcdefgh12345678/turnos/atual/parar'],
+      ['GET', '/v1/profissoes'],
+      ['GET', '/v1/bots/abcdefgh12345678/perfil'],
+      ['POST', '/v1/ambientes/abcdefgh12345678/canal/distribuir'],
       ['GET', '/v1/templates'],
       ['POST', '/v1/templates'],
       ['PATCH', '/v1/templates/abcdefgh12345678'],
@@ -367,6 +371,13 @@ describe('autenticação', () => {
       ['POST', '/v1/ambientes'],
       ['PATCH', '/v1/ambientes/abcdefgh12345678'],
       ['DELETE', '/v1/ambientes/abcdefgh12345678'],
+      ['GET', '/v1/ambientes/abcdefgh12345678/canal'],
+      ['POST', '/v1/ambientes/abcdefgh12345678/canal'],
+      ['POST', '/v1/ambientes/abcdefgh12345678/canal/pedidos'],
+      ['POST', '/v1/ambientes/abcdefgh12345678/canal/repassar'],
+      ['POST', '/v1/ambientes/abcdefgh12345678/canal/fluxos'],
+      ['POST', '/v1/ambientes/abcdefgh12345678/canal/parar'],
+      ['POST', '/v1/ambientes/abcdefgh12345678/canal/sugerir'],
       ['GET', '/v1/ambientes/abcdefgh12345678/tarefas'],
       ['GET', '/v1/ambientes/abcdefgh12345678/tarefas/arquivadas'],
       ['POST', '/v1/ambientes/abcdefgh12345678/tarefas'],
@@ -549,6 +560,7 @@ describe('catálogo (F2)', () => {
     // O Antigravity aparece no catálogo como não pronto: os apps não o oferecem.
     const antigravity = catalogo.motores.find((motor) => motor.id === 'antigravity');
     expect(antigravity).toMatchObject({ familia: 'agente', pronto: false, papeis: ['worker'] });
+    expect(antigravity).not.toHaveProperty('emProva');
     expect(antigravity?.esforcos.map((esforco) => esforco.id)).toEqual(['low', 'medium', 'high']);
     // O motor simulado é só de teste: nunca aparece para a pessoa escolher.
     expect(catalogo.motores.map((motor) => motor.id)).not.toContain('simulado');
@@ -557,6 +569,19 @@ describe('catálogo (F2)', () => {
 
 describe('acesso dos motores', () => {
   const CHAVE = 'sk-ant-chave-de-teste-0123456789';
+
+  it('não grava uma chave por cima de um turno autorizado a usar o terminal', async () => {
+    const acesso = ambiente.acessos;
+    expect(acesso.reservarTerminal('turno-do-teste')).toBe(true);
+    try {
+      const resposta = await ambiente.pedir(`/v1/motores/${MOTOR_PADRAO}/chave`, { token, metodo: 'PUT', corpo: { chave: CHAVE } });
+      expect(resposta.status).toBe(409);
+      expect(await resposta.json()).toEqual({ erro: 'terminal_em_uso' });
+      expect(acesso.acesso(MOTOR_PADRAO)?.chaveGuardada).toBe(false);
+    } finally {
+      acesso.encerrarTurno('turno-do-teste');
+    }
+  });
 
   it('lista os motores de agente com o acesso de cada um, pela assinatura até alguém escolher', async () => {
     const resposta = await ambiente.pedir('/v1/motores/acessos', { token });

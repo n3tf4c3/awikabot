@@ -4,6 +4,8 @@ import type { Mensagem } from '@awikabot/core';
 import type { GestorDeAprovacoes } from './aprovacoes';
 import { emTransacao, type Banco } from './banco';
 import { gravarSessaoMotor, obterBot, paraContrato, type BotInterno } from './bots';
+import { memoriaDaRevisao } from './canais';
+import { contextoProfissional } from './profissoes';
 import { concluirMensagem, gravarParcial, inserirMensagem } from './conversa';
 import type { Barramento } from './eventos';
 import type { Ganchos } from './gancho';
@@ -58,7 +60,7 @@ interface TarefaDoTurno {
 interface Ativo {
   turno: TurnoEmCurso;
   mensagemId: string;
-  tarefa: TarefaDoTurno | null;
+  tarefa: (TarefaDoTurno & { tentativa: number }) | null;
 }
 
 /**
@@ -292,7 +294,8 @@ export class GestorDeTurnos {
     });
 
     const ligacao = this.ligacao;
-    const token = ligacao?.ganchos.registrar({ botId: bot.id, mensagemId: resposta.id, pasta, tarefaId }) ?? null;
+    const funcao = bot.especialidade?.funcao;
+    const token = ligacao?.ganchos.registrar({ ...(funcao && { funcao }), botId: bot.id, mensagemId: resposta.id, pasta, tarefaId }) ?? null;
 
     this.parciais.set(resposta.id, '');
     // A duração do turno é do servidor: começa aqui, antes de o motor subir, e termina quando o
@@ -300,7 +303,21 @@ export class GestorDeTurnos {
     const inicio = this.relogio();
     let turno: TurnoEmCurso;
     try {
-      turno = this.motor({
+      // Uma retomada já inclui o contexto da sessão. Alterar o perfil descarta as sessões no mesmo commit.
+      const sessao = funcao === 'revisao' && tarefaId ? null : origem.sessao;
+      const local = funcao === 'agenda' && tarefa?.canal;
+      const recebido = tarefaId && funcao === 'revisao' ? memoriaDaRevisao(this.banco, tarefaId) : null;
+      const uso = tarefa?.canal ? 'canal' : tarefaId ? 'tarefa' : 'conversa';
+      const contexto = !local && !sessao && funcao && contextoProfissional(this.banco, bot.id, uso, recebido);
+      turno = local ? {
+        parar: () => {},
+        fim: Promise.resolve({
+          estado: 'completa', texto: 'Etapa da agenda liberada.',
+          sessao: null, uso: { tokensEntrada: 0, tokensSaida: 0, custoUsd: 0 },
+        }),
+      } : this.motor({
+        escopo: { botId: bot.id, tarefaId, somenteLeitura: funcao === 'revisao' },
+        ...(contexto && { contextoPrivado: contexto }),
         motor: bot.motor,
         acesso: bot.acesso,
         pasta,
@@ -308,7 +325,8 @@ export class GestorDeTurnos {
         instrucoes: origem.instrucoes,
         modelo: bot.modelo,
         esforco: bot.esforco,
-        sessao: origem.sessao,
+        // A revisão termina aqui. Uma tentativa posterior não herda o trecho compartilhado.
+        sessao,
         gancho: ligacao && token ? { comando: ligacao.comando, porta: ligacao.porta, token } : null,
         aoTexto: (trecho) => {
           const anterior = this.parciais.get(resposta.id) ?? '';
@@ -329,7 +347,11 @@ export class GestorDeTurnos {
       console.error(`turnos: o motor não iniciou: ${erro instanceof Error ? erro.message : 'erro desconhecido'}`);
       turno = { parar: () => {}, fim: Promise.resolve({ estado: 'falhou', texto: MOTOR_NAO_INICIOU, sessao: origem.sessao }) };
     }
-    this.ativos.set(bot.id, { turno, mensagemId: resposta.id, tarefa: origem.tarefa });
+    this.ativos.set(bot.id, {
+      turno,
+      mensagemId: resposta.id,
+      tarefa: tarefa && { id: tarefa.id, ambienteId: tarefa.ambienteId, tentativa: tarefa.tentativas },
+    });
     if (tarefa === null) {
       this.barramento.publicar({ tipo: 'turno_iniciado', botId: bot.id, mensagemId: resposta.id });
     } else {
@@ -364,15 +386,16 @@ export class GestorDeTurnos {
     return false;
   }
 
-  /** Para a tentativa em curso de uma tarefa. O fim do turno é que a leva a Falhou. */
-  pararTarefa(tarefaId: string): boolean {
+  /** Só para a tentativa vista pela pessoa. O fim do turno é que leva a tarefa a Falhou. */
+  pararTarefa(tarefaId: string, tentativa: number): 'sem_turno_ativo' | 'tentativa_desatualizada' | null {
     for (const ativo of this.ativos.values()) {
       if (ativo.tarefa?.id === tarefaId) {
+        if (ativo.tarefa.tentativa !== tentativa) return 'tentativa_desatualizada';
         ativo.turno.parar();
-        return true;
+        return null;
       }
     }
-    return false;
+    return 'sem_turno_ativo';
   }
 
   /**

@@ -2,14 +2,13 @@
 //! somou e, só quando o motor informou, o custo e os tokens. Sem GPUI: a janela desenha o que sai
 //! daqui, sem fazer conta nenhuma.
 //!
-//! A conta é uma só por tarefa, e soma as tentativas e os turnos do juiz que a revisaram. Nulo quer
+//! A conta é uma só por tarefa, e soma as tentativas e os turnos de revisão. Nulo quer
 //! dizer que nenhum turno informou, e zero, que o motor disse zero: a tela nunca troca um pelo outro.
 
 use crate::contrato::{GastoDaTarefa, Tarefa};
 
-/// O rótulo da conta. Diz que as revisões do juiz estão dentro, porque quem lê "2 tentativas"
-/// esperaria só o gasto das duas.
-pub const ROTULO_DA_CONTA: &str = "Conta, com as revisões do juiz";
+/// A soma inclui as revisões, sem distinguir o juiz de um bot revisor.
+pub const ROTULO_DA_CONTA: &str = "Conta da tarefa, incluindo revisões";
 
 /// A tarefa que já começou a rodar e de que o servidor ainda não mediu nada: a primeira tentativa
 /// em andamento, a tentativa que uma queda interrompeu, ou um servidor anterior à conta.
@@ -128,6 +127,11 @@ mod testes {
     use crate::contrato::ColunaDaTarefa;
 
     #[test]
+    fn o_rotulo_da_conta_inclui_revisoes_sem_atribuir_autoria() {
+        assert_eq!(ROTULO_DA_CONTA, "Conta da tarefa, incluindo revisões");
+    }
+
+    #[test]
     fn a_duracao_sai_em_horas_minutos_e_segundos_sem_arredondar_para_cima() {
         let casos: [(u64, &str); 16] = [
             (0, "0 s"),
@@ -208,6 +212,7 @@ mod testes {
             arquivada_em: None,
             criada_em: 1,
             atualizada_em: 1,
+            canal: None,
             rotina_id: None,
         }
     }

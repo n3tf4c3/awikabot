@@ -543,8 +543,7 @@ impl Janela {
         let abertura = sessao.aberturas_de_tarefa;
         let mut aberta = TarefaAberta::nova(abertura, tarefa_id, None);
         aberta.mostrar_pedido = aprovacao_id.map(str::to_owned);
-        sessao.lugar =
-            Lugar::Quadro(Box::new(QuadroAberto { ambiente_id, tarefa: Some(aberta), arquivadas: None, templates: None, rotinas: None }));
+        sessao.lugar = Lugar::Quadro(Box::new(QuadroAberto { tarefa: Some(aberta), ..QuadroAberto::novo(ambiente_id) }));
         self.buscar_tarefa_aberta(credencial, abertura, tarefa_id, cx);
     }
 
@@ -703,12 +702,7 @@ impl Janela {
         } else {
             let tarefa_id = tarefa.id.clone();
             let tentativa = tarefa.tentativas;
-            base.on_click(cx.listener(move |janela, _, _, cx| {
-                let Tela::Sessao(atual) = &janela.tela else { return };
-                if atual.quadro.tarefa(&tarefa_id).is_some_and(|t| t.tentativas == tentativa) {
-                    janela.agir_na_tarefa(&tarefa_id, acao, cx);
-                }
-            }))
+            base.on_click(cx.listener(move |janela, _, _, cx| janela.acionar_botao_da_tarefa(&tarefa_id, tentativa, acao, cx)))
         }
     }
 
@@ -742,6 +736,9 @@ impl Janela {
             .selo
             .map(|selo| texto_pequeno(selo.rotulo().to_owned(), cor_do_selo(&selo)).flex_none().debug_selector(|| "selo-da-tarefa".into()));
         let mut dados = vec![cartao.de_quem];
+        if let Some(origem) = &tarefa.canal {
+            dados.push(format!("Pedido {} · etapa {}", awikabot_cliente::quadro::codigo_do_pedido(&origem.pedido_id), origem.etapa));
+        }
         dados.extend(dados_da_tarefa(tarefa));
         let conta = conta_da_tarefa(tarefa).map(desenhar_conta);
         let revisao = revisao_na_tela_com_revisor(tarefa, &aberta.passagens, &sessao.bots).map(desenhar_revisao);

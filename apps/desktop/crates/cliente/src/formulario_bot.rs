@@ -193,6 +193,7 @@ pub fn validar_bot(campos: &CamposBot) -> Result<BotEntrada, ErrosBot> {
         return Err(erros);
     }
     Ok(BotEntrada {
+        perfil: None,
         nome: nome.to_owned(),
         instrucoes: Some(campos.instrucoes.clone()),
         modelo: (!modelo.is_empty()).then(|| modelo.to_owned()),
@@ -211,6 +212,7 @@ pub fn validar_bot(campos: &CamposBot) -> Result<BotEntrada, ErrosBot> {
 pub fn edicao_do_bot(bot: &Bot, entrada: &BotEntrada) -> Option<BotEdicao> {
     let instrucoes = entrada.instrucoes.as_deref().unwrap_or_default();
     let edicao = BotEdicao {
+        perfil: entrada.perfil.clone(),
         nome: (entrada.nome != bot.nome).then(|| entrada.nome.clone()),
         instrucoes: (instrucoes != bot.instrucoes).then(|| instrucoes.to_owned()),
         modelo: (entrada.modelo != bot.modelo).then(|| entrada.modelo.clone()),
@@ -218,7 +220,8 @@ pub fn edicao_do_bot(bot: &Bot, entrada: &BotEntrada) -> Option<BotEdicao> {
         cor: (entrada.cor != cor_conhecida(bot.cor.as_deref())).then_some(entrada.cor),
         acesso: (entrada.acesso != bot.acesso).then_some(entrada.acesso),
     };
-    (edicao != BotEdicao { nome: None, instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None }).then_some(edicao)
+    (edicao != BotEdicao { perfil: None, nome: None, instrucoes: None, modelo: None, esforco: None, cor: None, acesso: None })
+        .then_some(edicao)
 }
 
 #[cfg(test)]
@@ -239,6 +242,7 @@ mod testes {
             acesso: None,
             criado_em: 1,
             atualizado_em: 2,
+            especialidade: None,
             turno_ativo: false,
             tarefa_ativa: None,
         }
@@ -250,6 +254,7 @@ mod testes {
 
     fn entrada(nome: &str, instrucoes: &str, modelo: Option<&str>) -> BotEntrada {
         BotEntrada {
+            perfil: None,
             nome: nome.into(),
             instrucoes: Some(instrucoes.into()),
             modelo: modelo.map(str::to_owned),
@@ -363,6 +368,7 @@ mod testes {
             match (&caso.entrada, &caso.erros) {
                 (Some(esperada), None) => {
                     let esperada = BotEntrada {
+                        perfil: None,
                         nome: esperada.nome.montar(),
                         instrucoes: Some(esperada.instrucoes.montar()),
                         modelo: esperada.modelo.as_ref().map(Texto::montar),
@@ -486,6 +492,7 @@ mod testes {
 
     fn edicao(nome: Option<&str>, instrucoes: Option<&str>, modelo: Option<Option<&str>>) -> BotEdicao {
         BotEdicao {
+            perfil: None,
             nome: nome.map(str::to_owned),
             instrucoes: instrucoes.map(str::to_owned),
             modelo: modelo.map(|modelo| modelo.map(str::to_owned)),

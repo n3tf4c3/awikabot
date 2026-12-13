@@ -166,7 +166,7 @@ fn tarefa_criada_e_movida_por_outro_aparelho_aparece_muda_de_coluna_e_mostra_o_s
     let longa = por_tarefa_na_fila(&credencial, &ambiente, &bot, "Tarefa longa", Some("!demora um instante".into()));
     esperar(&mut cx, &janela, "a tarefa longa rodando", |janela| selo_no_app(janela, &longa.id) == Some(Selo::Rodando));
     assert!(na_tela(&mut cx, "tarefa-rodando-0") && na_tela(&mut cx, "selo-rodando-0"));
-    Api::new().parar_tarefa(&credencial, &longa.id).expect("parar de outro aparelho");
+    Api::new().parar_tarefa(&credencial, &longa.id, longa.tentativas).expect("parar de outro aparelho");
     esperar(&mut cx, &janela, "a tarefa longa em Falhou", |janela| coluna_no_app(janela, &longa.id) == Some(ColunaDaTarefa::Falhou));
     janela.read_with(&cx, |janela, _| assert_eq!(selo_no_app(janela, &longa.id), Some(Selo::Desfecho("parada".into()))));
     assert!(na_tela(&mut cx, "tarefa-falhou-0") && na_tela(&mut cx, "selo-falhou-0"));
@@ -771,7 +771,7 @@ fn a_edicao_manda_so_o_que_mudou_e_o_bot_da_tarefa_que_ja_rodou_fica_travado(cx:
     janela.read_with(&cx, |janela, _| assert!(sem_formulario(janela)));
 
     // Parada, ela já rodou uma vez: o formulário mostra o bot sem lista, e ele não muda.
-    Api::new().parar_tarefa(&credencial, &rodou.id).expect("parar de outro aparelho");
+    Api::new().parar_tarefa(&credencial, &rodou.id, rodou.tentativas).expect("parar de outro aparelho");
     esperar(&mut cx, &janela, "a tarefa em Falhou", |janela| coluna_no_app(janela, &rodou.id) == Some(ColunaDaTarefa::Falhou));
     editar(&mut cx, &rodou);
     assert!(na_tela(&mut cx, "tarefa-bot-travado") && !na_tela(&mut cx, "tarefa-bot-0") && !na_tela(&mut cx, "tarefa-bot-1"));
@@ -1464,6 +1464,41 @@ fn com_um_pedido_a_caminho_sobre_a_tarefa_o_segundo_nao_sai_e_o_parar_aceito_vir
     janela.update(&mut cx, |janela, cx| janela.agir_na_tarefa(TAREFA_DOIS, Acao::Parar, cx));
     cx.run_until_parked();
     assert_eq!(pedidos_de(TAREFA_DOIS), 1);
+}
+
+#[gpui::test]
+fn parar_com_a_tentativa_antiga_renova_o_quadro_sem_parar_a_nova(cx: &mut TestAppContext) {
+    let mudou = Arc::new(AtomicBool::new(false));
+    let da_foto = mudou.clone();
+    let falso = servidor_com_pedidos(
+        fluxo_parado,
+        move |caminho| {
+            let mut tarefa = tarefa_de_mentira(TAREFA_UM, "rodando");
+            if da_foto.load(Ordering::SeqCst) {
+                tarefa = tarefa.replace(r#""tentativas":1"#, r#""tentativas":2"#);
+            }
+            foto_de_mentira(caminho, &[ambiente_de_mentira(AMBIENTE_UM, "Loja")], &[tarefa], true)
+        },
+        move |_, caminho| {
+            caminho.ends_with("/parar").then(|| {
+                mudou.store(true, Ordering::SeqCst);
+                recusa_de_mentira("tentativa_desatualizada")
+            })
+        },
+    );
+    let (janela, mut cx) = abrir_o_quadro_no_falso(&falso, cx);
+    clicar(&mut cx, "acao-rodando-0");
+    esperar(&mut cx, &janela, "a foto da segunda tentativa", |janela| {
+        aberta(janela).and_then(|sessao| sessao.quadro.tarefa(TAREFA_UM)).is_some_and(|t| t.tentativas == 2)
+    });
+    janela.update(&mut cx, |janela, cx| {
+        assert_eq!(aviso_do_quadro(janela).as_deref(), Some("Outra tentativa começou. Confira a tarefa antes de parar."));
+        // Um clique no botão antigo também não pode mandar a parada da tentativa nova.
+        janela.acionar_botao_da_tarefa(TAREFA_UM, 1, Acao::Parar, cx);
+        let quadro = &aberta(janela).unwrap().quadro;
+        assert!(!quadro.parando(TAREFA_UM) && !quadro.em_curso(TAREFA_UM));
+    });
+    assert_eq!(chegaram(&falso, &format!("POST /v1/tarefas/{TAREFA_UM}/parar ")), 1);
 }
 
 #[gpui::test]
@@ -4370,6 +4405,7 @@ fn a_recusa_do_servidor_vira_frase_no_formulario_de_template_e_a_do_token_desfaz
     esperar(&mut cx, &janela, "de volta ao pareamento", |janela| aberta(janela).is_none());
 }
 
+mod canal;
 mod pendencias;
 
 // --- A tela de rotinas ------------------------------------------------------------------
@@ -4674,6 +4710,44 @@ fn esc_fecha_uma_camada_de_cada_vez_na_tela_de_rotinas_que_divide_o_lugar_com_a_
     janela.read_with(&cx, |janela, _| assert!(no_quadro(janela).is_none() && tela_de_rotinas(janela).is_none()));
     clicar(&mut cx, "ambiente-0");
     janela.read_with(&cx, |janela, _| assert!(tela_de_rotinas(janela).is_none()));
+}
+
+#[gpui::test]
+fn apagar_rotina_desvincula_a_tarefa_nas_duas_janelas_sem_reabrir_o_quadro(cx: &mut TestAppContext) {
+    let (servidor, sessao, bot, ambiente, primeira, mut a) = abrir_com_quadro(cx);
+    let outro = parear_pela_api(&servidor, "Segundo desktop");
+    let (segunda, mut b) = abrir(&cofre_com(&outro), cx);
+    esperar(&mut b, &segunda, "o segundo quadro conectado", |j| {
+        aberta(j).is_some_and(|s| s.quadro.ambiente(&ambiente.id).is_some() && s.conexao == Some(Conexao::Conectada))
+    });
+    clicar(&mut b, "ambiente-0");
+    let entrada =
+        validar_rotina(&CamposRotina { titulo: "Boletim".into(), ambiente_id: ambiente.id, bot_id: bot.id, ..CamposRotina::default() })
+            .unwrap();
+    let api = Api::new();
+    let c = sessao.credencial();
+    let rotina = api.criar_rotina(&c, &entrada).unwrap();
+    let tarefa = api.rodar_rotina(&c, &rotina.id).unwrap().tarefa_id.unwrap();
+    for (ctx, janela) in [(&mut a, &primeira), (&mut b, &segunda)] {
+        esperar(ctx, janela, "a tarefa concluída nos dois quadros", |j| {
+            coluna_no_app(j, &tarefa) == Some(ColunaDaTarefa::Concluida) && rotinas_no_app(j).len() == 1
+        });
+        janela.read_with(ctx, |j, _| assert_eq!(aberta(j).unwrap().quadro.tarefa(&tarefa).unwrap().rotina_id.as_ref(), Some(&rotina.id)));
+        clicar(ctx, "rotinas");
+        clicar(ctx, "rotina-0");
+        esperar(ctx, janela, "a execução da rotina", |j| execucoes_na_tela(j) == Some(1));
+    }
+    rolar_o_formulario_da_rotina_ao_fim(&mut a);
+    clicar(&mut a, "apagar-rotina");
+    for (ctx, janela, aviso) in [(&mut a, &primeira, None), (&mut b, &segunda, Some(AVISO_DE_ROTINA_APAGADA))] {
+        esperar(ctx, janela, "a rotina saiu da lista", |j| na_lista_de_rotinas(j) && rotinas_no_app(j).is_empty());
+        janela.read_with(ctx, |j, _| {
+            assert_eq!(aviso_do_quadro(j).as_deref(), aviso);
+            let atual = aberta(j).unwrap().quadro.tarefa(&tarefa).unwrap();
+            assert_eq!(atual.coluna, ColunaDaTarefa::Concluida);
+            assert_eq!(atual.rotina_id, None, "a tarefa continua, sem referência à rotina apagada");
+        });
+    }
 }
 
 #[gpui::test]
