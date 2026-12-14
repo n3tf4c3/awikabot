@@ -420,7 +420,8 @@ export function criarMotorAntigravity(opcoes: {
         console.error(`motor antigravity: saiu com código ${codigo}, turno ${fimDoTurno ?? 'não terminado'}; motivo: ${classe}`);
         if (texto === '') acrescentar(`O Antigravity não respondeu: ${classe}.`);
         // A sessão que não foi achada não volta a ser usada; as outras ficam, para tentar de novo.
-        ok({ estado: 'falhou', texto, sessao: classe === 'sessão do motor não encontrada' ? null : sessao });
+        ok({ estado: 'falhou', texto, sessao: classe === 'sessão do motor não encontrada' ? null : sessao,
+          ...(classe === 'motor sem login válido' && { loginRecusado: true }) });
       };
       filho.on('error', (erro) => {
         console.error(`motor antigravity: não iniciou: ${erro.message}`);

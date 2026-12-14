@@ -181,6 +181,8 @@ export const EsquemaAcessoDoMotor = z.object({
   chaveGuardada: z.boolean(),
   /** O login da assinatura no servidor. `desconhecida`: o servidor não sabe conferir o deste motor. */
   assinatura: z.enum(['conectada', 'ausente', 'desconhecida']),
+  /** Evidência mais recente deste perfil no servidor. Ausente quando só se sabe se o arquivo existe. */
+  estadoLogin: z.enum(['verificando', 'usado', 'recusado', 'indisponivel', 'expirando', 'vencido']).optional(),
 });
 export type AcessoDoMotor = z.infer<typeof EsquemaAcessoDoMotor>;
 

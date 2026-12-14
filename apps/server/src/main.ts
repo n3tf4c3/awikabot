@@ -6,6 +6,8 @@ import { serve } from '@hono/node-server';
 import { EsquemaBotEntrada, MOTOR_PADRAO } from '@awikabot/core';
 import pacote from '../package.json' with { type: 'json' };
 import { AcessosDosMotores } from './acessos';
+import { assinaturasIsoladas, type Assinaturas } from './assinaturas';
+import { manterAssinatura } from './manter-assinatura';
 import { Agenda } from './agenda';
 import { criarApp } from './app';
 import { expirarPendentesNaPartida, GestorDeAprovacoes } from './aprovacoes';
@@ -16,7 +18,7 @@ import { marcarInterrompidas } from './conversa';
 import { criarCodigo, LimitadorDeTentativas, listarDispositivos, revogar, revogarTodos } from './dispositivos';
 import { ambienteDoMotor, ambienteDoPodman, EnvInvalida, lerEnv, lerEnvDoGancho, lerPastaDoBot, type Env } from './env';
 import { executarIsolado } from './executor-isolado';
-import { opcoesIsoladas, raizDaAssinatura, type Isolamento } from './isolamento';
+import { opcoesIsoladas, perfilDoMotor, raizDaAssinatura, type Isolamento } from './isolamento';
 import { criarMotorIsolado } from './motor-isolado';
 import { Esteira } from './esteira';
 import { Barramento } from './eventos';
@@ -93,11 +95,19 @@ function criarMotores(env: Env, somente?: string): Motor {
  * O acesso de cada motor, escolhido pelo app: a assinatura ou uma chave de API, guardadas em
  * `acessos/`, fora do banco e do backup.
  */
-function criarAcessos(env: Env, opcoes: Isolamento | null): AcessosDosMotores {
+function criarAcessos(env: Env, opcoes: Isolamento | null, assinaturas?: Assinaturas): AcessosDosMotores {
   const isolado = opcoes !== null;
   const dados = path.resolve(env.AWIKA_DADOS);
   return new AcessosDosMotores({
     sessoesIsoladas: isolado,
+    perfilIsolado: opcoes ? motor => {
+      try {
+        perfilDoMotor(opcoes, motor);
+        return { assinatura: 'conectada', estadoLogin: assinaturas?.estado(motor) };
+      } catch (erro) {
+        return { assinatura: (erro as NodeJS.ErrnoException).code === 'ENOENT' ? 'ausente' : 'desconhecida' };
+      }
+    } : undefined,
     bloquearTerminal: isolado || env.AWIKA_TERMINAL === 'bloqueado',
     pasta: path.join(dados, 'acessos'),
     catalogo: CATALOGO,
@@ -117,14 +127,16 @@ function criarAcessos(env: Env, opcoes: Isolamento | null): AcessosDosMotores {
 /** Os motores com o acesso aplicado a cada turno: o do bot, se ele escolheu um, ou o do motor, que é também o do juiz. */
 function criarMotoresComAcesso(env: Env) {
   const opcoes = env.AWIKA_ISOLAMENTO === 'podman' ? opcoesIsoladas(env, process.platform, process.getuid?.()) : null;
-  const acessos = criarAcessos(env, opcoes);
-  const base = opcoes ? despacharIsolado(env, opcoes) : criarMotores(env);
+  const assinaturas = opcoes?.renovar ? assinaturasIsoladas(opcoes, ambienteDoPodman(process.env)) : undefined;
+  const acessos = criarAcessos(env, opcoes, assinaturas);
+  const base = opcoes ? despacharIsolado(env, opcoes, assinaturas) : criarMotores(env);
   const motor = comAcesso(base, (motor, acesso) => acessos.ajusteDoTurno(motor, acesso));
   return { acessos, motor };
 }
 
-function despacharIsolado(env: Env, opcoes: Isolamento): Motor {
-  const motor = criarMotorIsolado(opcoes, ambienteDoPodman(process.env));
+function despacharIsolado(env: Env, opcoes: Isolamento, assinaturas?: Assinaturas): Motor {
+  const isolado = criarMotorIsolado(opcoes, ambienteDoPodman(process.env));
+  const motor = assinaturas?.proteger(isolado) ?? isolado;
   return despacharPorMotor({
     [MOTOR_PADRAO]: motor,
     [MOTOR_CODEX]: motor,
@@ -465,7 +477,16 @@ function conferirArquivoDoBanco(arquivo: string | undefined): void {
 }
 
 const [comando = 'servir', argumento] = process.argv.slice(2);
-if (comando === 'turno-isolado') {
+if (comando === 'manter-assinatura') {
+  try {
+    const env = lerEnvOuSair();
+    if (env.AWIKA_GANCHO !== 'gerenciado' || env.AWIKA_ISOLAMENTO !== 'local' || env.AWIKA_DADOS !== '/data' ||
+        (argumento !== MOTOR_PADRAO && argumento !== MOTOR_CODEX && argumento !== MOTOR_ANTIGRAVITY)) process.exit(1);
+    console.log(await manterAssinatura(argumento, ambienteDoMotor(process.env, argumento)));
+  } catch {
+    process.exit(1);
+  }
+} else if (comando === 'turno-isolado') {
   try {
     const env = lerEnvOuSair();
     if (env.AWIKA_MOTOR !== 'claude-code' || env.AWIKA_GANCHO !== 'gerenciado' || env.AWIKA_ISOLAMENTO !== 'local') process.exit(1);

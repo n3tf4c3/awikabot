@@ -1,5 +1,7 @@
 # Servidor: regras da área
 
+A [renovação antes do uso](isolamento-motores.md#renovação-automática-antes-do-uso) é opcional no Podman. Com `AWIKA_RENOVAR_ASSINATURAS=sim`, o servidor coordena uma consulta por motor e usa o comando interno `manter-assinatura` da imagem. O valor padrão `nao` mantém a manutenção manual.
+
 Para quem vai mexer em `apps/server` (rotas, banco, turnos, fluxo de eventos, ambiente, saúde, comandos), no `Dockerfile` ou no compose. As invariantes que valem para qualquer tarefa estão no [`AGENTS.md`](../AGENTS.md); aqui fica o que é só desta área e o texto completo das regras que lá aparecem resumidas.
 
 Regras vizinhas: a política de aprovação está em [`aprovacoes.md`](aprovacoes.md), os motores em [`motores.md`](motores.md), o aviso push em [`aviso-push.md`](aviso-push.md), o backup e a restauração em [`backup-e-restauracao.md`](backup-e-restauracao.md) e o túnel em [`tunel.md`](tunel.md).

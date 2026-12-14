@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::api::ErroApi;
 use crate::chave_do_motor::{MINIMO, validar_chave};
-use crate::contrato::{AcessoDoMotor, AcessoDoMotorAssinatura, ModoDeAcesso, limites};
+use crate::contrato::{AcessoDoMotor, AcessoDoMotorAssinatura, AcessoDoMotorEstadoLogin, ModoDeAcesso, limites};
 
 /// O motor cujas conversas dependem do acesso: o servidor guarda as do Codex numa pasta para cada
 /// acesso, e trocá-lo faz os bots dele sem acesso próprio começarem uma conversa nova com o modelo.
@@ -37,12 +37,26 @@ pub fn rotulo_do_modo(modo: ModoDeAcesso) -> &'static str {
 }
 
 /// A situação do login da assinatura no servidor, como a tela a diz.
-pub fn rotulo_da_assinatura(assinatura: AcessoDoMotorAssinatura) -> &'static str {
-    match assinatura {
-        AcessoDoMotorAssinatura::Conectada => "conectada",
+pub fn rotulo_da_assinatura(acesso: &AcessoDoMotor) -> &'static str {
+    use AcessoDoMotorEstadoLogin::*;
+    match acesso.assinatura {
+        AcessoDoMotorAssinatura::Conectada => match acesso.estado_login {
+            None => "login salvo, uso ainda não confirmado",
+            Some(Verificando) => "verificando o login…",
+            Some(Usado) => "login usado com sucesso",
+            Some(Recusado) => "login recusado. Confira a conta no servidor.",
+            Some(Indisponivel) => "verificação indisponível. Confira a rede e o perfil.",
+            Some(Expirando) => "login perto do fim. Renove no servidor.",
+            Some(Vencido) => "prazo do login atingido. Entre de novo no servidor.",
+        },
         AcessoDoMotorAssinatura::Ausente => "sem login no servidor",
         AcessoDoMotorAssinatura::Desconhecida => "o servidor não sabe conferir",
     }
+}
+
+pub fn alerta_da_assinatura(acesso: &AcessoDoMotor) -> bool {
+    use AcessoDoMotorEstadoLogin::*;
+    matches!(acesso.estado_login, Some(Recusado | Indisponivel | Expirando | Vencido))
 }
 
 /// O que a tela sabe da lista de motores.
@@ -104,6 +118,7 @@ pub struct Depois {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Motores {
     lista: Lista,
+    buscando: bool,
     /// Sobe a cada resposta de pedido aplicada à lista: uma busca pedida antes dela é mais velha.
     revisao: u64,
     em_curso: HashMap<String, Operacao>,
@@ -114,7 +129,14 @@ pub struct Motores {
 
 impl Default for Motores {
     fn default() -> Self {
-        Self { lista: Lista::Carregando, revisao: 0, em_curso: HashMap::new(), avisos: HashMap::new(), aviso_da_tela: None }
+        Self {
+            lista: Lista::Carregando,
+            buscando: false,
+            revisao: 0,
+            em_curso: HashMap::new(),
+            avisos: HashMap::new(),
+            aviso_da_tela: None,
+        }
     }
 }
 
@@ -221,9 +243,14 @@ impl Motores {
         self.aviso_da_tela.as_deref()
     }
 
+    pub fn buscando(&self) -> bool {
+        self.buscando
+    }
+
     /// Começa uma busca da lista e devolve a revisão de agora, que a resposta traz de volta. A tela
     /// que ainda não tinha a lista volta a dizer que carrega.
     pub fn buscar(&mut self) -> u64 {
+        self.buscando = true;
         if !matches!(self.lista, Lista::Pronta(_)) {
             self.lista = Lista::Carregando;
         }
@@ -234,6 +261,7 @@ impl Motores {
     /// A resposta de `GET /v1/motores/acessos`. Devolve `true` se ela é mais velha que a resposta de
     /// um pedido já aplicada: a lista fica como está, e quem chamou busca de novo.
     pub fn aplicar_busca(&mut self, resposta: Result<Vec<AcessoDoMotor>, ErroApi>, revisao_no_pedido: u64) -> bool {
+        self.buscando = false;
         match resposta {
             Ok(acessos) if self.revisao == revisao_no_pedido => {
                 self.lista = Lista::Pronta(acessos);
@@ -337,6 +365,7 @@ mod testes {
             modo,
             chave_guardada,
             assinatura: AcessoDoMotorAssinatura::Conectada,
+            estado_login: None,
         }
     }
 
@@ -610,9 +639,30 @@ mod testes {
     fn os_rotulos_da_tela() {
         assert_eq!(rotulo_do_modo(ModoDeAcesso::Assinatura), "Assinatura");
         assert_eq!(rotulo_do_modo(ModoDeAcesso::Chave), "Chave de API");
-        assert_eq!(rotulo_da_assinatura(AcessoDoMotorAssinatura::Conectada), "conectada");
-        assert_eq!(rotulo_da_assinatura(AcessoDoMotorAssinatura::Ausente), "sem login no servidor");
-        assert_eq!(rotulo_da_assinatura(AcessoDoMotorAssinatura::Desconhecida), "o servidor não sabe conferir");
+        let mut motor = acesso("claude-code", "Claude Code", ModoDeAcesso::Assinatura, false);
+        assert_eq!(rotulo_da_assinatura(&motor), "login salvo, uso ainda não confirmado");
+        motor.assinatura = AcessoDoMotorAssinatura::Ausente;
+        assert_eq!(rotulo_da_assinatura(&motor), "sem login no servidor");
+        motor.assinatura = AcessoDoMotorAssinatura::Desconhecida;
+        assert_eq!(rotulo_da_assinatura(&motor), "o servidor não sabe conferir");
         assert_eq!(Operacao::GuardarChave.rotulo_em_curso(), "Guardando…");
+    }
+
+    #[test]
+    fn diferencia_uso_de_recusa_indisponibilidade_e_prazo() {
+        use AcessoDoMotorEstadoLogin::*;
+        let mut motor = acesso("claude-code", "Claude Code", ModoDeAcesso::Assinatura, false);
+        for (estado, aviso, trecho) in [
+            (Verificando, false, "verificando"),
+            (Usado, false, "com sucesso"),
+            (Recusado, true, "recusado"),
+            (Indisponivel, true, "rede"),
+            (Expirando, true, "perto do fim"),
+            (Vencido, true, "prazo"),
+        ] {
+            motor.estado_login = Some(estado);
+            assert_eq!(alerta_da_assinatura(&motor), aviso);
+            assert!(rotulo_da_assinatura(&motor).contains(trecho));
+        }
     }
 }

@@ -323,6 +323,9 @@ describe('classificação da falha do motor para o log', () => {
   it.each([
     ['No conversation found with session ID: abc', 'sessão do motor não encontrada'],
     ['Invalid API key · Please run /login', 'motor sem login válido'],
+    ['Login reached its time limit', 'motor sem login válido'],
+    ['Login expired', 'motor sem login válido'],
+    ['OAuth refresh failed: getaddrinfo EAI_AGAIN', 'não classificado'],
     ['Claude usage limit reached. Your limit will reset at 3pm', 'limite de uso do motor'],
     ['', 'sem saída de erro'],
     ['a pessoa escreveu: minha senha é 1234', 'não classificado'],

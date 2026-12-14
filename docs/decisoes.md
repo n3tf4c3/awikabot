@@ -4,6 +4,7 @@ O padrão é o da skill `bootstrap-monorepo`. Aqui fica só o que desvia dele, c
 
 | Decisão | Padrão | Motivo |
 |---|---|---|
+| [Manutenção da assinatura no Podman](isolamento-motores.md#renovação-automática-antes-do-uso) | Manutenção manual com a instância parada | A CLI pode precisar substituir o arquivo ao renová-lo. Um contêiner privado por motor faz a consulta sob demanda, sem iniciar conversa. O turno conserva o login em leitura e uma falha nunca reexecuta a tarefa. |
 | [Antigravity pelo ACP oficial](motores.md#antigravity) a partir de 12/12/2026 | Prova anterior restrita à chave do Gemini | O Google admite interfaces de terceiros para o agente sem modificação. Mantemos o login individual com a CLI, a chave como opção e a validação no Pi como condição de produção. |
 | [Conector do Expo no desktop](cofre-integracoes.md) | O servidor executa as ferramentas dos bots | Um comando autorizado no contêiner atual alcança o volume do servidor. O desktop consulta o provedor com o cofre do sistema e só envia o estado por escolha da pessoa. A separação exige um executor isolado do usuário do computador. |
 | `apps/server` no lugar de `apps/web` | Next.js na Vercel com Neon | O servidor precisa manter processos de agente vivos e arquivos locais no Orange Pi, o que uma plataforma serverless não faz. |
