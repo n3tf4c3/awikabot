@@ -49,6 +49,8 @@ pub mod limites {
     pub const ROTINAS: usize = 50;
     pub const EXECUCOES_POR_ROTINA: usize = 100;
     pub const FUSO: usize = 64;
+    pub const DESTINO_GOOGLE: usize = 240;
+    pub const PARAMETROS_GOOGLE: usize = 20;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -249,6 +251,8 @@ pub struct Bot {
     pub turno_ativo: bool,
     #[serde(default)]
     pub tarefa_ativa: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servicos_google: Option<Vec<ServicoGoogle>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -593,6 +597,132 @@ pub struct ListaExecucoes {
     pub execucoes: Vec<ExecucaoDeRotina>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ServicoGoogle {
+    #[serde(rename = "gmail")]
+    Gmail,
+    #[serde(rename = "calendar")]
+    Calendar,
+    #[serde(rename = "drive")]
+    Drive,
+    #[serde(rename = "docs")]
+    Docs,
+    #[serde(rename = "slides")]
+    Slides,
+    #[serde(rename = "sheets")]
+    Sheets,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstadoServicoGoogle {
+    pub servico: ServicoGoogle,
+    pub nome: String,
+    pub leitura_concedida: bool,
+    pub escrita_concedida: bool,
+    pub escopo_leitura: String,
+    pub escopo_escrita: String,
+    pub descricao_leitura: String,
+    pub descricao_escrita: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegracaoGoogle {
+    pub conectada: bool,
+    pub oauth_configurado: bool,
+    pub versao_conexao: u64,
+    pub conta_rotulo: Option<String>,
+    pub conectada_em: Option<u64>,
+    pub servicos_conectados: u64,
+    pub servicos: Vec<EstadoServicoGoogle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RespostaInicioOAuthGoogle {
+    pub url_autorizacao: String,
+    pub estado: String,
+    pub escopos_solicitados: Vec<String>,
+    pub expira_em: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesconexaoGoogle {
+    pub desconectada: bool,
+    pub revogacao_remota: bool,
+    pub aprovacoes_expiradas: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissaoGoogleDoBot {
+    pub servico: ServicoGoogle,
+    pub leitura: bool,
+    pub escrita: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissoesGoogleDoBot {
+    pub bot_id: String,
+    pub permissoes: Vec<PermissaoGoogleDoBot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AprovacaoGoogleEstado {
+    #[serde(rename = "pendente")]
+    Pendente,
+    #[serde(rename = "aprovada")]
+    Aprovada,
+    #[serde(rename = "negada")]
+    Negada,
+    #[serde(rename = "consumida")]
+    Consumida,
+    #[serde(rename = "expirada")]
+    Expirada,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AprovacaoGoogle {
+    pub id: String,
+    pub bot_id: String,
+    pub versao_conexao: u64,
+    pub servico: ServicoGoogle,
+    pub operacao: String,
+    pub destino: String,
+    pub resumo: String,
+    pub estado: AprovacaoGoogleEstado,
+    pub criada_em: u64,
+    pub expira_em: u64,
+    pub resolvida_em: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListaAprovacoesGoogle {
+    pub aprovacoes: Vec<AprovacaoGoogle>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ResultadoOperacaoGoogleEstado {
+    #[serde(rename = "executada")]
+    Executada,
+    #[serde(rename = "aguardando_aprovacao")]
+    AguardandoAprovacao,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultadoOperacaoGoogle {
+    pub estado: ResultadoOperacaoGoogleEstado,
+    pub resumo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aprovacao: Option<AprovacaoGoogle>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tipo")]
 pub enum Evento {
@@ -624,6 +754,14 @@ pub enum Evento {
     #[serde(rename = "aprovacao_resolvida", rename_all = "camelCase")]
     AprovacaoResolvida {
         aprovacao: Aprovacao,
+    },
+    #[serde(rename = "google_aprovacao_pedida", rename_all = "camelCase")]
+    GoogleAprovacaoPedida {
+        aprovacao: AprovacaoGoogle,
+    },
+    #[serde(rename = "google_aprovacao_resolvida", rename_all = "camelCase")]
+    GoogleAprovacaoResolvida {
+        aprovacao: AprovacaoGoogle,
     },
     #[serde(rename = "template_salvo", rename_all = "camelCase")]
     TemplateSalvo {
@@ -1035,4 +1173,69 @@ impl std::fmt::Debug for ChaveDoMotor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChaveDoMotor").field("chave", &format_args!("<oculto>")).finish()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SolicitacaoServicoGoogle {
+    pub servico: ServicoGoogle,
+    pub leitura: bool,
+    pub escrita: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InicioOAuthGoogle {
+    pub servicos: Vec<SolicitacaoServicoGoogle>,
+    pub redirect_uri: String,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConclusaoOAuthGoogle {
+    pub codigo: String,
+    pub estado: String,
+}
+
+/// Leva um segredo: o texto de depuração diz os campos e nunca o valor deles.
+impl std::fmt::Debug for ConclusaoOAuthGoogle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConclusaoOAuthGoogle").field("codigo", &format_args!("<oculto>")).field("estado", &format_args!("<oculto>")).finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AtualizarPermissoesGoogleDoBot {
+    pub permissoes: Vec<SolicitacaoServicoGoogle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParametroGoogle {
+    pub chave: String,
+    pub valor: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OperacaoGoogleModo {
+    #[serde(rename = "leitura")]
+    Leitura,
+    #[serde(rename = "escrita")]
+    Escrita,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperacaoGoogle {
+    pub servico: ServicoGoogle,
+    pub modo: OperacaoGoogleModo,
+    pub operacao: String,
+    pub destino: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumo_acao: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aprovacao_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parametros: Option<Vec<ParametroGoogle>>,
 }

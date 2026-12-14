@@ -2802,6 +2802,7 @@ mod testes {
             especialidade: None,
             turno_ativo: false,
             tarefa_ativa: None,
+            servicos_google: None,
         };
         let mut bot = Bot { turno_ativo: true, tarefa_ativa: Some("outra".into()), ..bot };
         assert_eq!(revisao_na_tela_com_revisor(&t, &[], std::slice::from_ref(&bot)), Some(RevisaoNaTela::AguardaParecer));

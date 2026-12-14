@@ -299,6 +299,46 @@ const MIGRACOES: string[] = [
   ALTER TABLE pedidos_canal ADD COLUMN compartilhamento TEXT;
   ALTER TABLE rotinas ADD COLUMN ordem_canal TEXT;
   `,
+  // Plano de controle da integração Google: metadados da conexão (sem tokens, que moram só em
+  // `<AWIKA_DADOS>/acessos/google`), permissões por bot/serviço (padrão desligado) e aprovações
+  // explícitas para ações externas de escrita.
+  `
+  CREATE TABLE integracao_google (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    versao_conexao INTEGER NOT NULL DEFAULT 0 CHECK (versao_conexao >= 0),
+    conectada INTEGER NOT NULL DEFAULT 0 CHECK (conectada IN (0, 1)),
+    conta_rotulo TEXT,
+    escopos_concedidos TEXT NOT NULL DEFAULT '[]',
+    conectada_em INTEGER,
+    atualizada_em INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE bot_permissoes_google (
+    bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    servico TEXT NOT NULL CHECK (servico IN ('gmail', 'calendar', 'drive', 'docs', 'slides', 'sheets')),
+    leitura INTEGER NOT NULL DEFAULT 0 CHECK (leitura IN (0, 1)),
+    escrita INTEGER NOT NULL DEFAULT 0 CHECK (escrita IN (0, 1)),
+    atualizada_em INTEGER NOT NULL,
+    PRIMARY KEY (bot_id, servico)
+  ) STRICT;
+
+  CREATE TABLE google_aprovacoes (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    versao_conexao INTEGER NOT NULL,
+    servico TEXT NOT NULL CHECK (servico IN ('gmail', 'calendar', 'drive', 'docs', 'slides', 'sheets')),
+    operacao TEXT NOT NULL,
+    destino TEXT NOT NULL,
+    resumo TEXT NOT NULL,
+    estado TEXT NOT NULL CHECK (estado IN ('pendente', 'aprovada', 'negada', 'consumida', 'expirada')),
+    criada_em INTEGER NOT NULL,
+    expira_em INTEGER NOT NULL,
+    resolvida_em INTEGER,
+    resolvida_por TEXT REFERENCES dispositivos (id)
+  ) STRICT;
+
+  CREATE INDEX google_aprovacoes_pendentes ON google_aprovacoes (estado, criada_em);
+  `,
 ];
 
 /** A versão do esquema que este servidor grava: o `user_version` depois de todas as migrações. */
@@ -338,6 +378,9 @@ const OBJETOS_DO_ESQUEMA: readonly { tipo: 'table' | 'index'; nome: string }[] =
   { tipo: 'table', nome: 'etapas_canal' },
   { tipo: 'table', nome: 'fluxos_canal' },
   { tipo: 'table', nome: 'perfis_bot' },
+  { tipo: 'table', nome: 'integracao_google' },
+  { tipo: 'table', nome: 'bot_permissoes_google' },
+  { tipo: 'table', nome: 'google_aprovacoes' },
   { tipo: 'index', nome: 'pedidos_por_canal' },
   { tipo: 'index', nome: 'repasses_pendentes' },
   { tipo: 'index', nome: 'aprovacoes_pendentes' },
@@ -350,6 +393,7 @@ const OBJETOS_DO_ESQUEMA: readonly { tipo: 'table' | 'index'; nome: string }[] =
   { tipo: 'index', nome: 'execucoes_por_rotina' },
   { tipo: 'index', nome: 'tarefas_por_rotina' },
   { tipo: 'index', nome: 'tarefas_arquivadas_por_ambiente' },
+  { tipo: 'index', nome: 'google_aprovacoes_pendentes' },
 ];
 
 /**

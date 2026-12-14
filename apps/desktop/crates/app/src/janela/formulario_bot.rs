@@ -67,8 +67,9 @@ impl Janela {
         self.foco_pendente = Some(nome.focus_handle(cx));
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         let credencial = sessao.credencial.clone();
-        // O formulário toma o lugar da tela "Motores", se ela estava aberta.
+        // O formulário toma o lugar da tela "Motores" e "Integrações Google", se abertas.
         sessao.motores = None;
+        sessao.google = None;
         sessao.pendencias = None;
         sessao.formulario = Some(Formulario {
             profissao: profissao::Editor::novo(cx),

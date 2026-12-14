@@ -3,6 +3,7 @@ import fcntl
 import hashlib
 import io
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -225,6 +226,65 @@ class Isolado(unittest.TestCase):
         assinar(ruim)
         self.restaurar(ruim)
         self.assertEqual(list(self.destino.iterdir()), [])
+
+    def test_migrar_compose_e_restaurar_isolado(self):
+        compose_dir = self.raiz / "compose"
+        compose_dir.mkdir()
+        db_origem = compose_dir / BANCO
+        shutil.copyfile(self.origem / BANCO, db_origem)
+        with closing(sqlite3.connect(db_origem)) as db:
+            db.executescript("""
+                INSERT INTO dispositivos (id,nome,token_hash,criado_em) VALUES ('disp1','PC','hash1',1);
+                INSERT INTO bots (id,nome,instrucoes,motor,sessao_motor,criado_em,atualizado_em)
+                  VALUES ('botclaude0000001','Claude','', 'claude-code', '11111111-1111-1111-1111-111111111111', 1, 1);
+                INSERT INTO bots (id,nome,instrucoes,motor,sessao_motor,criado_em,atualizado_em)
+                  VALUES ('botcodex00000001','Codex','', 'codex', '22222222-2222-2222-2222-222222222222', 1, 1);
+                INSERT INTO ambientes (id,nome,criado_em,atualizado_em) VALUES ('amb0000000000001','Proj',1,1);
+                INSERT INTO tarefas (id,ambiente_id,bot_id,titulo,descricao,prioridade,coluna,sessao_motor,criada_em,atualizada_em)
+                  VALUES ('tar0000000000001','amb0000000000001','botclaude0000001','T','',1,'concluida','33333333-3333-3333-3333-333333333333',1,1);
+                INSERT INTO rotinas (id,ambiente_id,bot_id,titulo,descricao,prioridade,frequencia,
+                  hora,minuto,fuso,ligada,proximo_disparo,criada_em,atualizada_em)
+                  VALUES ('rot1','amb0000000000001','botclaude0000001','R','',1,'todo_dia',8,0,'UTC',1,12345,1,1);
+            """)
+        arvore = compose_dir / "arvore"
+        gravar(arvore / "trabalho/amb-amb0000000000001/nota.txt", "trabalho-ok")
+        gravar(arvore / "claude/projects/-data-trabalho-botclaude0000001/11111111-1111-1111-1111-111111111111.jsonl", "conv-claude")
+        gravar(arvore / "claude/projects/-data-trabalho-amb-amb0000000000001/33333333-3333-3333-3333-333333333333.jsonl", "tar-claude")
+        gravar(arvore / "claude/projects/-data-decisor/99999999-9999-9999-9999-999999999999.jsonl", "juiz-orfao")
+        gravar(arvore / "codex/sessions/2026/12/14/rollout-2026-12-14-22222222-2222-2222-2222-222222222222.jsonl", "conv-codex")
+        shutil.copyfile(db_origem, arvore / BANCO)
+
+        compose_tar = compose_dir / "compose.tar"
+        with tarfile.open(compose_tar, "w:") as tar:
+            for nome in (BANCO, "trabalho", "claude/projects", "codex/sessions"):
+                tar.add(arvore / nome, arcname=nome)
+        assinar(compose_tar)
+
+        migrado_tar = compose_dir / "migrado.tar"
+        self.rodar("migrar-isolado.sh", compose_tar, migrado_tar, f"--dados={self.destino}", sucesso=True)
+        self.assertTrue(migrado_tar.is_file())
+        self.assertTrue(Path(str(migrado_tar) + ".sha256").is_file())
+
+        # Restaura o tar migrado usando o fluxo real de restaurar.sh --isolado.
+        self.restaurar(migrado_tar, True)
+        slug_conv = re.sub(r"[^a-zA-Z0-9-]", "-", str(self.destino / "trabalho/botclaude0000001"))
+        slug_tar = re.sub(r"[^a-zA-Z0-9-]", "-", str(self.destino / "trabalho/amb-amb0000000000001"))
+        self.assertEqual(
+            (self.destino / "sessoes-isoladas/claude-code/assinatura/botclaude0000001/conversa" / slug_conv / "11111111-1111-1111-1111-111111111111.jsonl").read_text(),
+            "conv-claude",
+        )
+        self.assertEqual(
+            (self.destino / "sessoes-isoladas/claude-code/assinatura/botclaude0000001/tar0000000000001" / slug_tar / "33333333-3333-3333-3333-333333333333.jsonl").read_text(),
+            "tar-claude",
+        )
+        self.assertEqual(
+            (self.destino / "sessoes-isoladas/codex/assinatura/botcodex00000001/conversa/2026/12/14/rollout-2026-12-14-22222222-2222-2222-2222-222222222222.jsonl").read_text(),
+            "conv-codex",
+        )
+        self.assertEqual((self.destino / "trabalho/amb-amb0000000000001/nota.txt").read_text(), "trabalho-ok")
+        with closing(sqlite3.connect(self.destino / BANCO)) as db:
+            self.assertIsNotNone(db.execute("SELECT revogado_em FROM dispositivos").fetchone()[0])
+            self.assertEqual(db.execute("SELECT ligada, proximo_disparo FROM rotinas").fetchone(), (0, None))
 
 
 if __name__ == "__main__":

@@ -33,6 +33,7 @@ import { CATALOGO } from './catalogo';
 import { criarCodigo, enderecosDeAviso, LimitadorDeTentativas } from './dispositivos';
 import { Esteira } from './esteira';
 import { Barramento } from './eventos';
+import { GestorIntegracaoGoogle } from './google';
 import { criarAppDoGancho, Ganchos } from './gancho';
 import { criarJuiz } from './juiz';
 import { comAcesso } from './motor';
@@ -77,7 +78,12 @@ const esteira = new Esteira({
     }),
 });
 fila.esteira = esteira;
-const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, agenda: { agora: Date.now, reprogramar: () => undefined }, aprovacoes, limitador: new LimitadorDeTentativas(), acessos, intervaloPingMs: 50, motoresEmProva: ['antigravity'] });
+const google = new GestorIntegracaoGoogle({
+  banco,
+  pastaCredenciais: path.join(pasta, 'acessos', 'google'),
+  clientId: 'cliente-google-celular',
+});
+const app = criarApp({ versao: '9.9.9-teste', banco, barramento, turnos, esteira, agenda: { agora: Date.now, reprogramar: () => undefined }, aprovacoes, limitador: new LimitadorDeTentativas(), acessos, google, intervaloPingMs: 50, motoresEmProva: ['antigravity'] });
 
 const buscar: Buscar = (url, pedido) => fetch(url, pedido);
 const buscarFluxo: BuscarFluxo = (url, pedido) => fetch(url, pedido) as unknown as ReturnType<BuscarFluxo>;
@@ -704,6 +710,53 @@ describe('cliente do app contra o servidor', () => {
       nome: 'Amostra', motor: lista[2]!.valor, modelo: null, esforco: null, acesso: 'assinatura', instrucoes: '', cor: 'lavanda',
     });
     expect(bot.motor).toBe('antigravity');
+  });
+
+  it('o celular consulta a integração Google, inicia OAuth PKCE e salva permissões por bot', async () => {
+    const estado = await api.integracaoGoogle();
+    expect(estado.conectada).toBe(false);
+    expect(estado.oauthConfigurado).toBe(true);
+    expect(estado.servicos).toHaveLength(6);
+
+    const inicio = await api.iniciarOAuthGoogle({
+      servicos: [
+        { servico: 'calendar', leitura: true, escrita: false },
+        { servico: 'gmail', leitura: false, escrita: true },
+      ],
+      redirectUri: 'http://127.0.0.1:43210/google/callback',
+    });
+    expect(inicio.urlAutorizacao).toContain('code_challenge_method=S256');
+    expect(inicio.escoposSolicitados).toHaveLength(2);
+
+    const bot = await api.criarBot({
+      nome: 'Agenda Celular',
+      motor: 'claude-code',
+      modelo: null,
+      esforco: null,
+      acesso: 'assinatura',
+      instrucoes: '',
+      cor: 'lavanda',
+    });
+    const iniciais = await api.permissoesGoogleDoBot(bot.id);
+    expect(iniciais.permissoes.every((p) => !p.leitura && !p.escrita)).toBe(true);
+
+    const salvas = await api.atualizarPermissoesGoogleDoBot(bot.id, {
+      permissoes: [
+        { servico: 'calendar', leitura: true, escrita: false },
+        { servico: 'gmail', leitura: false, escrita: true },
+      ],
+    });
+    expect(salvas.permissoes.find((p) => p.servico === 'calendar')?.leitura).toBe(true);
+    expect(salvas.permissoes.find((p) => p.servico === 'gmail')?.escrita).toBe(true);
+
+    const bots = (await api.listarBots()).bots;
+    expect(bots.find((b) => b.id === bot.id)?.servicosGoogle).toEqual(['gmail', 'calendar']);
+
+    const aprovacoesGoogle = await api.listarAprovacoesGoogle();
+    expect(aprovacoesGoogle.aprovacoes).toEqual([]);
+
+    const desc = await api.desconectarGoogle();
+    expect(desc.desconectada).toBe(true);
   });
 
   it('desparear revoga o token: a API e o fluxo passam a ser recusados', async () => {

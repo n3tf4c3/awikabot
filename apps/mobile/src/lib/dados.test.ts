@@ -377,4 +377,28 @@ describe('redutorDados: aprovações', () => {
     ]);
     expect(estado.conversas[BOT_A]).toBe(comConversa.conversas[BOT_A]);
   });
+
+  it('mantém aprovações externas Google ao vivo pelos eventos sem mexer na conversa', () => {
+    const pedida = {
+      id: 'gaprov0000000001',
+      botId: BOT_A,
+      versaoConexao: 2,
+      servico: 'gmail' as const,
+      operacao: 'enviar',
+      destino: 'equipe@exemplo.test',
+      resumo: 'Enviar relatório',
+      estado: 'pendente' as const,
+      criadaEm: 100,
+      expiraEm: 900_000,
+      resolvidaEm: null,
+    };
+    const comPedido = aplicar(comConversa, [evento({ tipo: 'google_aprovacao_pedida', aprovacao: pedida })]);
+    expect(comPedido.aprovacoesGoogle).toEqual([pedida]);
+    expect(comPedido.conversas[BOT_A]).toBe(comConversa.conversas[BOT_A]);
+
+    const resolvido = aplicar(comPedido, [
+      evento({ tipo: 'google_aprovacao_resolvida', aprovacao: { ...pedida, estado: 'aprovada', resolvidaEm: 200 } }),
+    ]);
+    expect(resolvido.aprovacoesGoogle).toEqual([]);
+  });
 });

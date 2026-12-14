@@ -7,7 +7,7 @@
 //! que chega só acrescenta o bot que o app não conhecia, não tira nem troca nada, e a busca é
 //! refeita.
 
-use crate::contrato::Bot;
+use crate::contrato::{Bot, ServicoGoogle};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListaDeBots {
@@ -44,6 +44,14 @@ impl ListaDeBots {
     pub fn marcar_turno(&mut self, bot_id: &str, ativo: bool) {
         if let Some(bot) = self.bots.iter_mut().find(|bot| bot.id == bot_id) {
             bot.turno_ativo = ativo;
+        }
+        self.revisao += 1;
+    }
+
+    /// Atualiza os serviços Google ativos de um bot logo após salvar as permissões.
+    pub fn definir_servicos_google(&mut self, bot_id: &str, servicos: Option<Vec<ServicoGoogle>>) {
+        if let Some(bot) = self.bots.iter_mut().find(|bot| bot.id == bot_id) {
+            bot.servicos_google = servicos;
         }
         self.revisao += 1;
     }
@@ -85,6 +93,7 @@ mod testes {
             especialidade: None,
             turno_ativo: false,
             tarefa_ativa: None,
+            servicos_google: None,
         }
     }
 

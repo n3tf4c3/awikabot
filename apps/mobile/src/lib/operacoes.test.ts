@@ -76,6 +76,14 @@ function montar(parcial: Partial<Api> = {}) {
     revogarDispositivo: naoUsada('revogarDispositivo'),
     registrarAviso: naoUsada('registrarAviso'),
     esquecerAviso: naoUsada('esquecerAviso'),
+    integracaoGoogle: naoUsada('integracaoGoogle'),
+    iniciarOAuthGoogle: naoUsada('iniciarOAuthGoogle'),
+    concluirOAuthGoogle: naoUsada('concluirOAuthGoogle'),
+    desconectarGoogle: naoUsada('desconectarGoogle'),
+    permissoesGoogleDoBot: naoUsada('permissoesGoogleDoBot'),
+    atualizarPermissoesGoogleDoBot: naoUsada('atualizarPermissoesGoogleDoBot'),
+    listarAprovacoesGoogle: naoUsada('listarAprovacoesGoogle'),
+    decidirAprovacaoGoogle: naoUsada('decidirAprovacaoGoogle'),
     ...parcial,
   };
   const armazem = criarArmazemDados();

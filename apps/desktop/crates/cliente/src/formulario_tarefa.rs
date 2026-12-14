@@ -566,6 +566,7 @@ mod testes {
             especialidade: None,
             turno_ativo: false,
             tarefa_ativa: None,
+            servicos_google: None,
         };
         let por_bot = Template { revisao: "bot".into(), revisor_bot_id: Some(BOT.into()), ..template() };
         assert_eq!(revisao_na_lista_com_bots(&por_bot, &[bot]).as_deref(), Some("revisão por Revisor Claude"));

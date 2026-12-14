@@ -286,6 +286,7 @@ mod testes {
             especialidade: None,
             turno_ativo,
             tarefa_ativa: None,
+            servicos_google: None,
         }
     }
 

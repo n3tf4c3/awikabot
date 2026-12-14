@@ -891,6 +891,16 @@ impl Janela {
                                     .child(identificacao.clone())
                                     .tooltip(dica(identificacao)),
                             )
+                            .when_some(
+                                awikabot_cliente::google::resumo_dos_servicos_do_bot(bot.servicos_google.as_deref()),
+                                |cabecalho, servicos| {
+                                    cabecalho.child(
+                                        texto_pequeno(servicos, tema::legenda(faixa))
+                                            .debug_selector(|| "bot-servicos-google".into())
+                                            .truncate(),
+                                    )
+                                },
+                            )
                             .when_some(situacao, |cabecalho, estado| {
                                 cabecalho.child(
                                     div()
@@ -902,6 +912,14 @@ impl Janela {
                                 )
                             }),
                     )
+                    .child({
+                        let pendentes = sessao.aprovacoes_google.len();
+                        let rotulo = if pendentes == 0 { "Google".to_owned() } else { format!("Google ({pendentes})") };
+                        botao("abrir-integracoes-google", rotulo, pendentes > 0)
+                            .flex_none()
+                            .debug_selector(|| "abrir-integracoes-google".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.abrir_google(cx)))
+                    })
                     .child({
                         let pediu = sessao.conversa.mensagens.last().is_some_and(|m| {
                             m.papel == MensagemPapel::Bot && m.estado == MensagemEstado::Completa && m.texto.trim() == "[expo:status]"

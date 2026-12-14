@@ -2760,3 +2760,307 @@ fn o_clique_no_aviso_do_sistema_abre_a_conversa_e_nao_poe_o_teclado_em_botao_de_
         "o pedido continua pendente no servidor"
     );
 }
+
+// --- Integrações Google -------------------------------------------------------
+
+#[gpui::test]
+fn integracoes_google_mostra_previa_oauth_salva_permissoes_e_sinaliza_no_cabecalho(cx: &mut TestAppContext) {
+    use awikabot_cliente::contrato::ServicoGoogle;
+
+    cx.executor().allow_parking();
+    let servidor = ServidorDeTeste::subir_com(&[("AWIKA_GOOGLE_CLIENT_ID", "cliente-google-gpui-teste")]);
+    let guardada = parear_pela_api(&servidor, "Computador de teste");
+    let bot = criar_bot_pela_api(&guardada, "Scout");
+    let (janela, mut cx) = abrir(&cofre_com(&guardada), cx);
+    esperar(&mut cx, &janela, "sessão conectada com o bot", pronta_com_bot);
+    cx.simulate_resize(gpui::size(px(1000.), px(1600.)));
+    assert!(!na_tela(&mut cx, "bot-servicos-google"), "bot começa sem serviços Google ativos");
+
+    // Abre a partir da tela "Motores" e fecha pelo Esc.
+    clicar(&mut cx, "motores");
+    esperar(&mut cx, &janela, "motores carregados", motores_carregados);
+    clicar(&mut cx, "motores-integracoes-google");
+    esperar(&mut cx, &janela, "integração Google carregada", |janela| {
+        aberta(janela).and_then(|s| s.google.as_ref()).is_some_and(|t| {
+            matches!(t.estado.carga(), awikabot_cliente::google::CargaGoogle::Pronta(_)) && !t.estado.carregando_permissoes()
+        })
+    });
+    assert!(!na_tela(&mut cx, "enviar"), "a tela Google toma o lugar da conversa");
+    cx.simulate_keystrokes("escape");
+    assert!(na_tela(&mut cx, "enviar"), "Esc fecha a tela Google");
+
+    // Reabre pelo botão "Google" no cabeçalho da conversa.
+    clicar(&mut cx, "abrir-integracoes-google");
+    esperar(&mut cx, &janela, "permissões carregadas", |janela| {
+        aberta(janela).and_then(|s| s.google.as_ref()).is_some_and(|t| {
+            matches!(t.estado.carga(), awikabot_cliente::google::CargaGoogle::Pronta(_)) && !t.estado.carregando_permissoes()
+        })
+    });
+
+    // Prévia de escopos antes do consentimento e início do fluxo OAuth PKCE.
+    assert!(!na_tela(&mut cx, "google-previa-escopos"));
+    clicar(&mut cx, "google-oauth-leitura-calendar");
+    clicar(&mut cx, "google-oauth-escrita-gmail");
+    assert!(na_tela(&mut cx, "google-previa-escopos"), "mostra exatamente o que será solicitado antes de abrir o navegador");
+    clicar(&mut cx, "google-iniciar-oauth");
+    esperar(&mut cx, &janela, "OAuth preparado no servidor", |janela| {
+        aberta(janela).and_then(|s| s.google.as_ref()).is_some_and(|t| t.estado.oauth_em_andamento().is_some())
+    });
+    assert!(na_tela(&mut cx, "google-oauth-pendente"));
+    assert!(na_tela(&mut cx, "google-abrir-navegador"));
+    assert!(na_tela(&mut cx, "google-codigo-oauth"));
+    clicar(&mut cx, "google-cancelar-oauth");
+    assert!(!na_tela(&mut cx, "google-oauth-pendente"));
+
+    // Permissões separadas por bot e por serviço: salva e sinaliza no cabeçalho do bot.
+    clicar(&mut cx, "google-bot-leitura-calendar");
+    clicar(&mut cx, "google-bot-escrita-gmail");
+    clicar(&mut cx, "google-salvar-permissoes");
+    esperar(&mut cx, &janela, "permissões salvas", |janela| {
+        aberta(janela).and_then(|s| s.google.as_ref()).is_some_and(|t| !t.estado.salvando_permissoes() && t.estado.aviso().is_some())
+    });
+    let no_servidor = Api::new().permissoes_google_do_bot(&guardada.credencial(), &bot.id).expect("permissões no servidor");
+    assert!(no_servidor.permissoes.iter().any(|p| p.servico == ServicoGoogle::Calendar && p.leitura && !p.escrita));
+    assert!(no_servidor.permissoes.iter().any(|p| p.servico == ServicoGoogle::Gmail && !p.leitura && p.escrita));
+
+    clicar(&mut cx, "fechar-google");
+    assert!(na_tela(&mut cx, "enviar"));
+    assert!(na_tela(&mut cx, "bot-servicos-google"), "o cabeçalho da conversa sinaliza os serviços Google do bot");
+}
+
+#[gpui::test]
+fn integracoes_google_aprova_acao_externa_e_desconecta_contra_servidor_falso(cx: &mut TestAppContext) {
+    use std::sync::atomic::AtomicBool;
+
+    let conectada = Arc::new(AtomicBool::new(true));
+    let conectada_srv = conectada.clone();
+    let servidor = ServidorFalso::subir(move |_, recebido| {
+        let mut partes = recebido.linha.split(' ');
+        let (metodo, caminho) = (partes.next().unwrap_or_default(), partes.next().unwrap_or_default());
+        if caminho.starts_with("/v1/eventos") {
+            RespostaFalsa::fluxo("id: p-1\nevent: ping\ndata: \n\n").segurando(Duration::from_secs(30))
+        } else if metodo == "GET" && caminho == "/v1/integracoes/google" {
+            let ativa = conectada_srv.load(std::sync::atomic::Ordering::SeqCst);
+            let corpo = format!(
+                r#"{{"conectada":{ativa},"oauthConfigurado":true,"versaoConexao":2,"contaRotulo":{},"conectadaEm":{},"servicosConectados":{},"servicos":[
+                    {{"servico":"gmail","nome":"Gmail","leituraConcedida":{ativa},"escritaConcedida":{ativa},"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Enviar"}},
+                    {{"servico":"calendar","nome":"Google Agenda","leituraConcedida":{ativa},"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Criar"}},
+                    {{"servico":"drive","nome":"Google Drive","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"}},
+                    {{"servico":"docs","nome":"Google Docs","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"}},
+                    {{"servico":"slides","nome":"Google Slides","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"}},
+                    {{"servico":"sheets","nome":"Google Sheets","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"}}
+                ]}}"#,
+                if ativa { r#""conta@exemplo.test""# } else { "null" },
+                if ativa { "1700000000000" } else { "null" },
+                if ativa { 2 } else { 0 }
+            );
+            RespostaFalsa::json(200, &corpo)
+        } else if metodo == "DELETE" && caminho == "/v1/integracoes/google" {
+            conectada_srv.store(false, std::sync::atomic::Ordering::SeqCst);
+            RespostaFalsa::json(200, r#"{"desconectada":true,"revogacaoRemota":true,"aprovacoesExpiradas":0}"#)
+        } else if metodo == "GET" && caminho == "/v1/integracoes/google/aprovacoes" {
+            RespostaFalsa::json(
+                200,
+                r#"{"aprovacoes":[{"id":"gaprov0000000001","botId":"botbotbotbotbot1","versaoConexao":2,"servico":"gmail","operacao":"gmail.enviar_email","destino":"equipe@exemplo.test","resumo":"Enviar resumo semanal","estado":"pendente","criadaEm":10,"expiraEm":9999999999999,"resolvidaEm":null}]}"#,
+            )
+        } else if metodo == "POST" && caminho == "/v1/integracoes/google/aprovacoes/gaprov0000000001" {
+            RespostaFalsa::json(
+                200,
+                r#"{"id":"gaprov0000000001","botId":"botbotbotbotbot1","versaoConexao":2,"servico":"gmail","operacao":"gmail.enviar_email","destino":"equipe@exemplo.test","resumo":"Enviar resumo semanal","estado":"aprovada","criadaEm":10,"expiraEm":9999999999999,"resolvidaEm":20}"#,
+            )
+        } else if metodo == "GET" && caminho == "/v1/bots/botbotbotbotbot1/integracoes/google" {
+            RespostaFalsa::json(
+                200,
+                r#"{"botId":"botbotbotbotbot1","permissoes":[
+                    {"servico":"gmail","leitura":true,"escrita":true},
+                    {"servico":"calendar","leitura":true,"escrita":false},
+                    {"servico":"drive","leitura":false,"escrita":false},
+                    {"servico":"docs","leitura":false,"escrita":false},
+                    {"servico":"slides","leitura":false,"escrita":false},
+                    {"servico":"sheets","leitura":false,"escrita":false}
+                ]}"#,
+            )
+        } else if caminho == "/v1/aprovacoes" {
+            RespostaFalsa::json(200, r#"{"aprovacoes":[]}"#)
+        } else if caminho.contains("/mensagens") {
+            RespostaFalsa::json(200, r#"{"mensagens":[],"temMais":false}"#)
+        } else if caminho == "/v1/bots" {
+            RespostaFalsa::json(
+                200,
+                r#"{"bots":[{"id":"botbotbotbotbot1","nome":"Scout","instrucoes":"","modelo":null,"motor":"claude-code","esforco":null,"criadoEm":1,"atualizadoEm":1,"turnoAtivo":false,"servicosGoogle":["gmail","calendar"]}]}"#,
+            )
+        } else {
+            RespostaFalsa::json(404, r#"{"erro":"nao_encontrado"}"#)
+        }
+    });
+
+    let (janela, mut cx) = abrir_no_falso(&servidor, cx);
+    cx.simulate_resize(gpui::size(px(1000.), px(1600.)));
+    assert!(na_tela(&mut cx, "bot-servicos-google"));
+    clicar(&mut cx, "abrir-integracoes-google");
+    esperar(&mut cx, &janela, "conta conectada e aprovação pendente", |janela| {
+        aberta(janela).and_then(|s| s.google.as_ref()).is_some_and(|t| {
+            matches!(t.estado.carga(), awikabot_cliente::google::CargaGoogle::Pronta(i) if i.conectada) && !t.estado.aprovacoes().is_empty()
+        })
+    });
+    assert!(na_tela(&mut cx, "google-desconectar"));
+    assert!(na_tela(&mut cx, "google-aprovacoes"));
+
+    // Aprova a ação externa Google pelo botão do cartão.
+    clicar(&mut cx, "google-aprovar-0");
+    esperar(&mut cx, &janela, "aprovação Google decidida", |janela| {
+        aberta(janela).and_then(|s| s.google.as_ref()).is_some_and(|t| t.estado.aprovacoes().is_empty())
+    });
+    assert!(!na_tela(&mut cx, "google-aprovacoes"));
+
+    // Desconecta a conta Google imediatamente.
+    clicar(&mut cx, "google-desconectar");
+    esperar(&mut cx, &janela, "conta Google desconectada", |janela| {
+        aberta(janela)
+            .and_then(|s| s.google.as_ref())
+            .is_some_and(|t| matches!(t.estado.carga(), awikabot_cliente::google::CargaGoogle::Pronta(i) if !i.conectada))
+    });
+    assert!(!na_tela(&mut cx, "google-desconectar"));
+
+    let linhas: Vec<String> = servidor.pedidos().into_iter().map(|p| p.linha).collect();
+    assert!(linhas.iter().any(|l| l.starts_with("POST /v1/integracoes/google/aprovacoes/gaprov0000000001 ")));
+    assert!(linhas.iter().any(|l| l.starts_with("DELETE /v1/integracoes/google ")));
+}
+
+#[gpui::test]
+fn integracoes_google_mostra_aviso_em_servidor_anterior(cx: &mut TestAppContext) {
+    let servidor = servidor_com_motores(|_, _| RespostaFalsa::json(404, r#"{"erro":"nao_encontrado"}"#));
+    let (janela, mut cx) = abrir_no_falso(&servidor, cx);
+    clicar(&mut cx, "abrir-integracoes-google");
+    esperar(&mut cx, &janela, "aviso de servidor anterior", |janela| {
+        aberta(janela)
+            .and_then(|s| s.google.as_ref())
+            .is_some_and(|t| matches!(t.estado.carga(), awikabot_cliente::google::CargaGoogle::ServidorAnterior))
+    });
+    assert!(na_tela(&mut cx, "google-servidor-anterior"));
+    cx.simulate_keystrokes("escape");
+    assert!(na_tela(&mut cx, "enviar"));
+}
+
+#[gpui::test]
+fn integracoes_google_conclui_oauth_automaticamente_pelo_loopback_e_avisa_aprovacao_ao_vivo(cx: &mut TestAppContext) {
+    use std::io::{Read, Write};
+
+    let estado_oauth = "estado-loopback-gpui-01";
+
+    let evento_sse = concat!(
+        "id: e-1\n",
+        "event: evento\n",
+        "data: {\"tipo\":\"google_aprovacao_pedida\",\"aprovacao\":{\"id\":\"gaprov9999999999\",\"botId\":\"botbotbotbotbot1\",\"versaoConexao\":2,\"servico\":\"gmail\",\"operacao\":\"enviar\",\"destino\":\"sigiloso@exemplo.test\",\"resumo\":\"Corpo confidencial\",\"estado\":\"pendente\",\"criadaEm\":10,\"expiraEm\":9999999999999,\"resolvidaEm\":null}}\n\n"
+    );
+
+    let servidor = ServidorFalso::subir(move |_, recebido| {
+        let mut partes = recebido.linha.split(' ');
+        let (metodo, caminho) = (partes.next().unwrap_or_default(), partes.next().unwrap_or_default());
+        if caminho.starts_with("/v1/eventos") {
+            RespostaFalsa::fluxo(evento_sse).segurando(Duration::from_secs(30))
+        } else if metodo == "GET" && caminho == "/v1/integracoes/google" {
+            RespostaFalsa::json(
+                200,
+                r#"{"conectada":false,"oauthConfigurado":true,"versaoConexao":0,"contaRotulo":null,"conectadaEm":null,"servicosConectados":0,"servicos":[
+                    {"servico":"gmail","nome":"Gmail","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Enviar"},
+                    {"servico":"calendar","nome":"Google Agenda","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Criar"},
+                    {"servico":"drive","nome":"Google Drive","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"},
+                    {"servico":"docs","nome":"Google Docs","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"},
+                    {"servico":"slides","nome":"Google Slides","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"},
+                    {"servico":"sheets","nome":"Google Sheets","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"}
+                ]}"#,
+            )
+        } else if metodo == "POST" && caminho == "/v1/integracoes/google/oauth/iniciar" {
+            RespostaFalsa::json(
+                201,
+                &format!(
+                    r#"{{"urlAutorizacao":"https://accounts.google.com/o/oauth2/v2/auth?state={estado_oauth}","estado":"{estado_oauth}","escoposSolicitados":["s:r"],"expiraEm":9999999999999}}"#
+                ),
+            )
+        } else if metodo == "POST" && caminho == "/v1/integracoes/google/oauth/concluir" {
+            RespostaFalsa::json(
+                200,
+                r#"{"conectada":true,"oauthConfigurado":true,"versaoConexao":1,"contaRotulo":"auto@exemplo.test","conectadaEm":1700000000000,"servicosConectados":1,"servicos":[
+                    {"servico":"gmail","nome":"Gmail","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Enviar"},
+                    {"servico":"calendar","nome":"Google Agenda","leituraConcedida":true,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Criar"},
+                    {"servico":"drive","nome":"Google Drive","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"},
+                    {"servico":"docs","nome":"Google Docs","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"},
+                    {"servico":"slides","nome":"Google Slides","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"},
+                    {"servico":"sheets","nome":"Google Sheets","leituraConcedida":false,"escritaConcedida":false,"escopoLeitura":"s:r","escopoEscrita":"s:w","descricaoLeitura":"Ler","descricaoEscrita":"Gravar"}
+                ]}"#,
+            )
+        } else if metodo == "GET" && caminho == "/v1/integracoes/google/aprovacoes" {
+            RespostaFalsa::json(200, r#"{"aprovacoes":[]}"#)
+        } else if metodo == "GET" && caminho == "/v1/bots/botbotbotbotbot1/integracoes/google" {
+            RespostaFalsa::json(
+                200,
+                r#"{"botId":"botbotbotbotbot1","permissoes":[
+                    {"servico":"gmail","leitura":false,"escrita":false},
+                    {"servico":"calendar","leitura":false,"escrita":false},
+                    {"servico":"drive","leitura":false,"escrita":false},
+                    {"servico":"docs","leitura":false,"escrita":false},
+                    {"servico":"slides","leitura":false,"escrita":false},
+                    {"servico":"sheets","leitura":false,"escrita":false}
+                ]}"#,
+            )
+        } else if caminho == "/v1/aprovacoes" {
+            RespostaFalsa::json(200, r#"{"aprovacoes":[]}"#)
+        } else if caminho.contains("/mensagens") {
+            RespostaFalsa::json(200, r#"{"mensagens":[],"temMais":false}"#)
+        } else if caminho == "/v1/bots" {
+            RespostaFalsa::json(
+                200,
+                r#"{"bots":[{"id":"botbotbotbotbot1","nome":"Scout","instrucoes":"","modelo":null,"motor":"claude-code","esforco":null,"criadoEm":1,"atualizadoEm":1,"turnoAtivo":false}]}"#,
+            )
+        } else {
+            RespostaFalsa::json(404, r#"{"erro":"nao_encontrado"}"#)
+        }
+    });
+
+    cx.executor().allow_parking();
+    let guardada = Sessao { servidor: servidor.base.clone(), ..sessao_sem_servidor() };
+    let (janela, mut cx) = abrir(&cofre_com(&guardada), cx);
+    cx.deactivate_window();
+    esperar(&mut cx, &janela, "aprovação Google recebida por evento ao vivo", |janela| {
+        aberta(janela).is_some_and(|s| s.aprovacoes_google.len() == 1)
+    });
+
+    // O aviso do sistema nunca carrega destino nem resumo; clicar nele abre a tela Google.
+    let aviso = cx.shown_system_notifications().into_iter().find(|n| n.tag.as_ref() == "google:gaprov9999999999").expect("aviso Google");
+    assert!(!aviso.title.contains("sigiloso") && !aviso.body.contains("confidencial"));
+    cx.simulate_resize(gpui::size(px(1000.), px(1600.)));
+    cx.simulate_system_notification_response(SystemNotificationResponse { tag: aviso.tag.clone(), action_id: None });
+    esperar(&mut cx, &janela, "tela Google aberta pelo aviso", |janela| {
+        aberta(janela)
+            .and_then(|s| s.google.as_ref())
+            .is_some_and(|t| matches!(t.estado.carga(), awikabot_cliente::google::CargaGoogle::Pronta(_)))
+    });
+
+    // Inicia OAuth: o app abre um loopback efêmero e conclui a conexão automaticamente ao receber o retorno.
+    clicar(&mut cx, "google-oauth-leitura-calendar");
+    clicar(&mut cx, "google-iniciar-oauth");
+    esperar(&mut cx, &janela, "OAuth pendente com loopback pronto", |janela| {
+        aberta(janela).and_then(|s| s.google.as_ref()).is_some_and(|t| t.estado.oauth_em_andamento().is_some())
+    });
+    let redirect = janela
+        .read_with(&cx, |janela, _| aberta(janela).and_then(|s| s.google.as_ref()).and_then(|t| t.redirect_loopback.clone()))
+        .expect("redirect loopback ativo");
+    assert!(redirect.starts_with("http://127.0.0.1:") && redirect.ends_with("/google/callback"));
+    let endereco = redirect.strip_prefix("http://").unwrap().split('/').next().unwrap().to_owned();
+    let mut stream = std::net::TcpStream::connect(&endereco).expect("conectar ao receptor loopback");
+    let req = format!(
+        "GET /google/callback?code=cod-auto-loopback&state={estado_oauth} HTTP/1.1\r\nHost: {endereco}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).expect("enviar callback");
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).expect("ler resposta html");
+    assert!(resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(!resp.contains("cod-auto-loopback"));
+
+    esperar(&mut cx, &janela, "conta Google conectada automaticamente", |janela| {
+        aberta(janela)
+            .and_then(|s| s.google.as_ref())
+            .is_some_and(|t| matches!(t.estado.carga(), awikabot_cliente::google::CargaGoogle::Pronta(i) if i.conectada))
+    });
+}

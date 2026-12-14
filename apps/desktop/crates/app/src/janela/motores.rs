@@ -51,6 +51,7 @@ impl Janela {
         }
         sessao.formulario = None;
         sessao.pendencias = None;
+        sessao.google = None;
         sessao.aberturas_dos_motores += 1;
         sessao.motores = Some(TelaDeMotores { abertura: sessao.aberturas_dos_motores, estado: Motores::default(), chaves: Vec::new() });
         let credencial = sessao.credencial.clone();
@@ -359,6 +360,11 @@ impl Janela {
                     .border_b_1()
                     .border_color(tema::divisoria())
                     .child(div().flex_1().text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child("Motores"))
+                    .child(
+                        botao("motores-integracoes-google", "Integrações Google", false)
+                            .debug_selector(|| "motores-integracoes-google".into())
+                            .on_click(cx.listener(|janela, _, _, cx| janela.abrir_google(cx))),
+                    )
                     .when(matches!(tela.estado.lista(), Lista::Pronta(_)), |linha| {
                         if tela.estado.buscando() {
                             linha.child(texto_pequeno("Atualizando…", tema::texto_secundario()))

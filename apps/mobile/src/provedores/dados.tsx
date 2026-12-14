@@ -47,6 +47,12 @@ export function ProvedorDados({ sessao, children }: { sessao: Sessao | null; chi
     const { armazem, operacoes, recargaDeAprovacoes, recargaDePendencias } = dados;
     const daSessao = dados.sessao;
     if (daSessao === null) return;
+    const carregarAprovacoesGoogle = (): void => {
+      api
+        .listarAprovacoesGoogle()
+        .then((lista) => armazem.despachar({ tipo: 'aprovacoes_google_carregadas', aprovacoes: lista.aprovacoes }))
+        .catch(() => {});
+    };
     const fluxo = iniciarFluxoEventos({
       buscar: fetch,
       url: `${daSessao.servidor}/v1/eventos`,
@@ -59,6 +65,7 @@ export function ProvedorDados({ sessao, children }: { sessao: Sessao | null; chi
           operacoes.carregarBots().catch(() => {});
           recargaDeAprovacoes.pedir();
           recargaDePendencias.pedir();
+          carregarAprovacoesGoogle();
         }
         // A fila que para não diz desde quando: a lista do servidor diz.
         if (evento.tipo === 'esteira_mudou' && !evento.andando) recargaDePendencias.pedir();
@@ -73,6 +80,7 @@ export function ProvedorDados({ sessao, children }: { sessao: Sessao | null; chi
     // continua tentando: o pedido que já existia não volta por evento, só por esta lista.
     recargaDeAprovacoes.pedir();
     recargaDePendencias.pedir();
+    carregarAprovacoesGoogle();
     // Em segundo plano o sistema suspende o app e a conexão morre calada. O fluxo fecha ao sair
     // e, na volta, reconecta do ponto em que parou; `inactive` é passagem e não mexe em nada.
     if (AppState.currentState === 'background') fluxo.pausar();

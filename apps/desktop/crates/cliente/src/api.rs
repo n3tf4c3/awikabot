@@ -18,6 +18,7 @@ use crate::contrato::{
 use crate::formulario_bot::motor_valido;
 
 mod canal;
+mod google;
 
 /// Quanto o pedido que guarda a chave de um motor pode levar. Para o Codex, o servidor roda o
 /// `codex login` antes de responder, e dá a ele até 30 segundos.

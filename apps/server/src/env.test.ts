@@ -25,6 +25,8 @@ describe('lerEnv', () => {
       AWIKA_JUIZ_MOTOR: 'claude-code',
       AWIKA_JUIZ_MODELO: null,
       AWIKA_JUIZ_ESFORCO: null,
+      AWIKA_GOOGLE_CLIENT_ID: null,
+      AWIKA_GOOGLE_CLIENT_SECRET: null,
     });
   });
 
@@ -152,6 +154,8 @@ describe('ambienteDoMotor', () => {
       AWIKA_JUIZ_MODELO: 'gpt-6.2-sol',
       AWIKA_JUIZ_ESFORCO: 'high',
       AWIKA_TURNO_TOKEN: 'de-outro-turno',
+      AWIKA_GOOGLE_CLIENT_ID: 'cliente-oauth-google',
+      AWIKA_GOOGLE_CLIENT_SECRET: 'segredo-oauth-google',
       EXPO_ACCESS_TOKEN: 'segredo-de-push',
       DATABASE_URL: 'segredo',
       NODE_OPTIONS: '--require ./x.js',
@@ -181,6 +185,8 @@ describe('ambienteDoMotor', () => {
       AGY_CLI_DISABLE_AUTO_UPDATE: '1',
       AWIKA_CODEX_BIN: 'codex',
       AWIKA_AGY_BIN: 'agy',
+      AWIKA_GOOGLE_CLIENT_ID: 'cliente-oauth',
+      AWIKA_GOOGLE_CLIENT_SECRET: 'segredo-oauth',
     };
     expect(ambienteDoMotor(origem, 'claude-code')).toEqual({ PATH: '/usr/bin', CLAUDE_CONFIG_DIR: '/data/claude', ANTHROPIC_API_KEY: 'chave-do-claude' });
     expect(ambienteDoMotor(origem, 'codex')).toEqual({ PATH: '/usr/bin', CODEX_HOME: '/data/codex', OPENAI_API_KEY: 'chave-do-codex' });

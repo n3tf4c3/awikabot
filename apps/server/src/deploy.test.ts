@@ -42,7 +42,7 @@ it.runIf(process.platform === 'linux')('backup diário e restauração das sess�
 // a troca de versão os deixa parados com "Permission denied". Foi o que parou o backup diário do
 // host em 04/12 e 05/12/2026, depois de uma troca de versão. O teste pergunta ao índice, e não ao
 // disco, porque no Windows o disco não guarda esse bit.
-it.each(['deploy/backup.sh', 'deploy/restaurar.sh', 'deploy/backup-diario.sh'])(
+it.each(['deploy/backup.sh', 'deploy/restaurar.sh', 'deploy/backup-diario.sh', 'deploy/migrar-isolado.sh'])(
   '%s é executável no índice do Git, para chegar executável ao host',
   (caminho) => {
     const raiz = fileURLToPath(new URL('../../../', import.meta.url));

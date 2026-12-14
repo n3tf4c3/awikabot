@@ -68,6 +68,7 @@ impl Janela {
         }
         self.fechar_formulario(cx);
         self.fechar_motores(cx);
+        self.fechar_google(cx);
         self.fechar_formulario_do_quadro(cx);
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         if geral {
@@ -95,6 +96,7 @@ impl Janela {
         self.fechar_expo(cx);
         self.fechar_pendencias(cx);
         self.fechar_motores(cx);
+        self.fechar_google(cx);
         self.fechar_formulario_do_quadro(cx);
         self.fechar_templates(cx);
         self.fechar_rotinas(cx);
