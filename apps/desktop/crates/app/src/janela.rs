@@ -1476,7 +1476,7 @@ impl Janela {
         let Tela::Sessao(sessao) = &mut self.tela else { return };
         if sessao.expo.is_some() {
             self.fechar_expo(cx);
-        } else if sessao.pendencias.as_mut().is_some_and(|p| p.detalhe.take().is_some()) {
+        } else if sessao.pendencias.as_mut().is_some_and(|p| p.nova_para.take().is_some() || p.detalhe.take().is_some()) {
             cx.notify();
         } else if sessao.pendencias.is_some() {
             self.fechar_pendencias(cx);

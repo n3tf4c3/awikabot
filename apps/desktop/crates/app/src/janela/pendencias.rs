@@ -14,6 +14,7 @@ use gpui::{Context, ScrollHandle, SharedString, div, prelude::*, px};
 
 use super::desenho::dica;
 use super::quadro::arraste::{self, Vista};
+use super::quadro::delegar;
 use super::{Janela, SessaoAberta, Tela, botao, texto_pequeno};
 use crate::desenho::{Icone, icone};
 use crate::tema;
@@ -23,6 +24,7 @@ pub(super) struct TelaDePendencias {
     rolagem: ScrollHandle,
     geral: bool,
     pub(super) detalhe: Option<String>,
+    pub(super) nova_para: Option<String>,
     visiveis: std::collections::HashMap<awikabot_cliente::contrato::ColunaDaTarefa, usize>,
 }
 
@@ -71,7 +73,8 @@ impl Janela {
         if geral {
             sessao.aviso_do_quadro = None;
         }
-        sessao.pendencias = Some(TelaDePendencias { geral, detalhe: None, visiveis: Default::default(), rolagem: ScrollHandle::new() });
+        sessao.pendencias =
+            Some(TelaDePendencias { geral, detalhe: None, nova_para: None, visiveis: Default::default(), rolagem: ScrollHandle::new() });
         // A lista não tem campo: o teclado fica na janela, e o Esc a fecha.
         self.foco_pendente = Some(self.foco.clone());
         cx.notify();
@@ -300,6 +303,7 @@ impl Janela {
             && tela.geral
         {
             tela.detalhe = id;
+            tela.nova_para = None;
             cx.notify();
         }
     }
@@ -448,6 +452,7 @@ impl Janela {
                             )
                             .children(cartao.selo.map(|s| texto_pequeno(s.rotulo().to_owned(), super::quadro::cor_do_selo(&s))))
                             .on_click(cx.listener(move |j, _, _, cx| j.ir_ao_destino(destino.clone(), cx)));
+                        let item = delegar::destino(item, sessao, t, cx);
                         arraste::cartao(item, sessao, t, Vista::Geral)
                     })
                     .collect::<Vec<_>>();
@@ -480,7 +485,8 @@ impl Janela {
                             .flex_col()
                             .gap_2()
                             .children(cartoes)
-                            .children(mais),
+                            .children(mais)
+                            .children(delegar::nova_tarefa(sessao, coluna, cx)),
                     );
                 arraste::coluna(base, sessao, coluna, Vista::Geral, cx)
             })
@@ -517,6 +523,7 @@ impl Janela {
                     .child(texto_pequeno("Todos os ambientes", tema::texto_secundario()))
                     .child(botao("fechar-geral", "Fechar", false).on_click(cx.listener(|j, _, _, cx| j.fechar_pendencias(cx)))),
             )
+            .children(tela.nova_para.as_deref().and_then(|id| delegar::escolher_ambiente(sessao, id, cx)))
             .children(aviso.map(|t| texto_pequeno(t, tema::estado_de_aviso()).px_3().pt_2()))
             .children(sessao.aviso_do_quadro.clone().map(|t| texto_pequeno(t, tema::estado_de_erro()).px_3().pt_2()))
             .child(

@@ -245,7 +245,7 @@ impl Janela {
                 |s| s.rotulo().to_owned(),
             );
             let legenda = if escolhido { tema::legenda(fundo) } else { tema::legenda(tema::painel()) };
-            div()
+            let linha = div()
                 .id(("bot", indice))
                 .debug_selector(move || format!("bot-{indice}"))
                 .mx_2()
@@ -283,7 +283,8 @@ impl Janela {
                                 .child(texto_pequeno(rotulo, legenda).min_w_0().truncate()),
                         ),
                 )
-                .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_na_lista(&credencial, id.clone(), cx)))
+                .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_na_lista(&credencial, id.clone(), cx)));
+            super::quadro::delegar::origem(linha, sessao, bot, cx)
         });
 
         div()
@@ -416,7 +417,7 @@ impl Janela {
                     .border_2()
                     .border_color(tema::painel())
             });
-            div()
+            let linha = div()
                 .id(("bot", indice))
                 .debug_selector(move || format!("bot-{indice}"))
                 .relative()
@@ -432,7 +433,8 @@ impl Janela {
                 .child(avatar_do_bot(("flutua", indice), bot, situacao, 35.))
                 .children(marca)
                 .tooltip(dica(nome))
-                .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_na_lista(&credencial, id.clone(), cx)))
+                .on_click(cx.listener(move |janela, _, _, cx| janela.escolher_na_lista(&credencial, id.clone(), cx)));
+            super::quadro::delegar::origem(linha, sessao, bot, cx)
         });
 
         div()
