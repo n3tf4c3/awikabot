@@ -10,15 +10,12 @@ import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { FUNDO, desenhar, png } from '../../../scripts/icone.mjs';
+import { ESCALA_NO_ANDROID, FUNDO, desenhar, png } from '../../../scripts/icone.mjs';
 
 const LADO = 1024;
 // No iOS o fundo vai até a borda e o sistema recorta os cantos: a letra cresce o mesmo tanto que
 // o quadrado cresceu para chegar à borda.
 const ESCALA_NO_IOS = 1 / 0.94;
-// No Android o aparelho mostra só os dois terços do meio de cada camada, recortados do jeito
-// dele. A letra encolhe para caber no círculo seguro, que tem 66 dos 108 pontos da camada.
-const ESCALA_NO_ANDROID = 0.72;
 const BRANCO = [0xff, 0xff, 0xff];
 
 const arquivos = [

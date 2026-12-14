@@ -1,4 +1,4 @@
-// node --test scripts/desktop.test.mjs. Cada caso monta seu próprio checkout descartável.
+// node --test scripts/desktop.test.mjs. Os testes que escrevem usam um checkout descartável.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -7,6 +7,41 @@ import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { pathToFileURL, URL } from 'node:url';
+
+import { ESCALA_NA_BARRA, ESCALA_NO_ANDROID, desenhar, png } from './icone.mjs';
+
+test('o ícone do Windows mantém dois olhos separados na bandeja e na barra de tarefas', () => {
+  const ico = readFileSync(new URL('../apps/desktop/crates/app/recursos/awikabot.ico', import.meta.url));
+  for (const lado of [16, 20, 24, 32, 40, 48]) {
+    const entradas = Array.from({ length: ico.readUInt16LE(4) }, (_, i) => 6 + 16 * i);
+    const entrada = entradas.find((i) => ico[i] === lado && ico[i + 1] === lado);
+    assert.ok(entrada, `falta o ícone de ${lado} px`);
+    // Nos tamanhos pequenos o .ico guarda um bitmap BGRA de baixo para cima.
+    const meio = ico.readUInt32LE(entrada + 12) + 40 + (lado / 2 - 1) * lado * 4;
+    const faixa = Array.from({ length: lado }, (_, x) => {
+      const [b, g, r, a] = ico.subarray(meio + x * 4, meio + x * 4 + 4);
+      return a > 192 && Math.min(r, g, b) > 170 ? 'o' : '.';
+    }).join('');
+    assert.match(faixa, /^\.+o+\.+o+\.+$/, `olhos em ${lado} px`);
+  }
+});
+
+test('o desenho ampliado cabe na barra do Mac e no recorte adaptativo do Android', () => {
+  const barra = desenhar(36, { quadro: 'nenhum', escala: ESCALA_NA_BARRA, umaCor: [0, 0, 0] });
+  const arquivo = new URL('../apps/desktop/crates/app/recursos/barra-de-menus.png', import.meta.url);
+  assert.deepEqual(readFileSync(arquivo), png(36, 36, barra));
+  for (let i = 0; i < 36 * 36; i++) {
+    if (barra[4 * i + 3]) assert.ok(i >= 36 && i < 35 * 36 && i % 36 !== 0 && i % 36 !== 35);
+  }
+  // A área segura tem 66 pontos de diâmetro em uma grade de 108.
+  const lado = 432;
+  const frente = desenhar(lado, { quadro: 'nenhum', escala: ESCALA_NO_ANDROID });
+  let raio = 0;
+  for (let i = 0; i < lado * lado; i++) {
+    if (frente[4 * i + 3]) raio = Math.max(raio, Math.hypot(i % lado + 0.5 - lado / 2, Math.floor(i / lado) + 0.5 - lado / 2));
+  }
+  assert.ok(raio > 0 && raio <= lado * 33 / 108, `raio de ${raio} px`);
+});
 
 function preparar(t) {
   const raiz = mkdtempSync(join(tmpdir(), 'awikabot-cargo-'));
