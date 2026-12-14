@@ -17,7 +17,7 @@ import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { desenhar, png } from '../../../../scripts/icone.mjs';
+import { ESCALA_NA_BARRA, desenhar, png } from '../../../../scripts/icone.mjs';
 
 // A parte da imagem que o desenho ocupa. Pela grade dos ícones de app do macOS, o quadrado tem 824
 // de 1024 pontos; no desenho do desktop ele ocupa 0,94 do lado, e o resto é a borda transparente.
@@ -76,7 +76,7 @@ console.log(`awikabot.icns gravado, com ${IMAGENS.length} imagens`);
 // densidade. Só a letra, maior que no ícone do app, preta e com transparência: o macOS usa só a
 // transparência e pinta na cor da barra.
 const LADO_NA_BARRA = 36;
-const naBarra = desenhar(LADO_NA_BARRA, { quadro: 'nenhum', escala: 1.35, umaCor: [0, 0, 0] });
+const naBarra = desenhar(LADO_NA_BARRA, { quadro: 'nenhum', escala: ESCALA_NA_BARRA, umaCor: [0, 0, 0] });
 const destinoDaBarra = join(pasta, '..', '..', 'crates', 'app', 'recursos', 'barra-de-menus.png');
 writeFileSync(destinoDaBarra, png(LADO_NA_BARRA, LADO_NA_BARRA, naBarra));
 console.log('barra-de-menus.png gravado');
