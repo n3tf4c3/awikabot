@@ -1,5 +1,7 @@
 # Desktop: base, cliente, janela e conversa
 
+Em **Motores**, o botão **Atualizar** refaz somente a leitura dos acessos. A busca preserva os campos de chave dos motores que continuam na lista. O cliente chama de login salvo a indicação `conectada` recebida sem evidência de uso, inclusive em servidores antigos. Com [manutenção no Podman](isolamento-motores.md#renovação-automática-antes-do-uso), `estadoLogin` diferencia consulta em andamento, uso confirmado, recusa, indisponibilidade e prazo do Claude. A tela destaca os avisos. A conferência da CLI acontece quando uma assinatura é usada.
+
 Para quem vai mexer em `apps/desktop`. As invariantes que valem para qualquer tarefa estão no [`AGENTS.md`](../AGENTS.md); aqui fica o que é só desta área e o texto completo das regras que lá aparecem resumidas.
 
 O resto do desktop tem doc próprio:

@@ -78,6 +78,9 @@ impl Janela {
     /// mais velha que ela: não desfaz o que a resposta trouxe, e é refeita.
     fn buscar_acessos(&mut self, credencial: &Credencial, cx: &mut Context<Self>) {
         let Some(tela) = self.sessao_de(credencial).and_then(|sessao| sessao.motores.as_mut()) else { return };
+        if tela.estado.buscando() {
+            return;
+        }
         let (abertura, revisao) = (tela.abertura, tela.estado.buscar());
         let (do_pedido, da_resposta) = (credencial.clone(), credencial.clone());
         self.em_segundo_plano(
@@ -125,7 +128,7 @@ impl Janela {
         }
     }
 
-    /// "Tentar de novo", quando a busca da lista falhou.
+    /// Atualiza os estados já conhecidos pelo servidor sem iniciar login nem renovar a assinatura.
     fn buscar_acessos_de_novo(&mut self, cx: &mut Context<Self>) {
         let Tela::Sessao(sessao) = &self.tela else { return };
         let credencial = sessao.credencial.clone();
@@ -294,8 +297,11 @@ impl Janela {
                     }),
             )
             .child(
-                texto_pequeno(format!("Assinatura no servidor: {}", rotulo_da_assinatura(acesso.assinatura)), tema::texto_secundario())
-                    .debug_selector(seletor("assinatura")),
+                texto_pequeno(
+                    format!("Assinatura no servidor: {}", rotulo_da_assinatura(acesso)),
+                    if motores::alerta_da_assinatura(acesso) { tema::estado_de_aviso() } else { tema::texto_secundario() },
+                )
+                .debug_selector(seletor("assinatura")),
             )
             .child(rotulo_do_campo("Acesso"))
             .child(div().flex().items_center().gap_2().children(escolha))
@@ -353,6 +359,17 @@ impl Janela {
                     .border_b_1()
                     .border_color(tema::divisoria())
                     .child(div().flex_1().text_color(tema::texto_forte()).font_weight(gpui::FontWeight::SEMIBOLD).child("Motores"))
+                    .when(matches!(tela.estado.lista(), Lista::Pronta(_)), |linha| {
+                        if tela.estado.buscando() {
+                            linha.child(texto_pequeno("Atualizando…", tema::texto_secundario()))
+                        } else {
+                            linha.child(
+                                botao("motores-atualizar", "Atualizar", false)
+                                    .debug_selector(|| "motores-atualizar".into())
+                                    .on_click(cx.listener(|janela, _, _, cx| janela.buscar_acessos_de_novo(cx))),
+                            )
+                        }
+                    })
                     .child(
                         botao("fechar-motores", "Fechar", false)
                             .debug_selector(|| "fechar-motores".into())

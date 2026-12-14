@@ -28,6 +28,53 @@ beforeEach(() => {
 afterEach(() => rmSync(dados, { force: true, recursive: true }));
 
 describe('turnos em contêiner', () => {
+  it('a renovação exige opção explícita, rede externa e assinatura fora dos dados', () => {
+    const base = { AWIKA_ISOLAMENTO: 'podman', AWIKA_IMAGEM_MOTOR: imagem, AWIKA_ASSINATURAS: '/privada' };
+    const ativo = { ...base, AWIKA_REDE_MOTOR: 'externa', AWIKA_RENOVAR_ASSINATURAS: 'sim' };
+    expect(lerEnv(base).AWIKA_RENOVAR_ASSINATURAS).toBe('nao');
+    expect(lerEnv(ativo).AWIKA_RENOVAR_ASSINATURAS).toBe('sim');
+    for (const invalido of [
+      { AWIKA_RENOVAR_ASSINATURAS: 'sim' }, { ...ativo, AWIKA_RENOVAR_ASSINATURAS: 'talvez' },
+      { ...ativo, AWIKA_ASSINATURAS: undefined }, { ...ativo, AWIKA_REDE_MOTOR: 'nenhuma' },
+    ]) expect(() => lerEnv(invalido)).toThrow(/AWIKA_RENOVAR_ASSINATURAS/);
+  });
+
+  it.runIf(process.platform === 'linux' && !!process.getuid?.())('manutenção monta só a pasta privada da CLI e turno só lê o arquivo', async () => {
+    const { planoDeManutencao } = await import('./isolamento');
+    const raiz = path.join(dados, 'assinaturas');
+    const instancia = path.join(dados, 'instancia');
+    const pasta = path.join(instancia, 'trabalho', botId);
+    mkdirSync(pasta, { recursive: true });
+    mkdirSync(raiz, { mode: 0o700 });
+    const op = { dados: instancia, assinaturas: raiz, imagem, rede: 'externa' as const, renovar: true };
+    for (const [motor, arquivo] of [
+      ['claude-code', 'claude/.credentials.json'], ['codex', 'codex/auth.json'],
+      ['antigravity', '.gemini/antigravity-cli/antigravity-oauth-token'],
+    ] as const) {
+      const perfil = path.dirname(path.join(raiz, arquivo));
+      const login = path.join(raiz, arquivo);
+      mkdirSync(perfil, { recursive: true, mode: 0o700 });
+      writeFileSync(login, 'fictício', { mode: 0o600 });
+      const args = planoDeManutencao(op, motor);
+      expect(args.filter(a => a.startsWith('--mount='))).toEqual([
+        `--mount=type=bind,src=${perfil},dst=/data/${path.dirname(arquivo)},bind-nonrecursive,rw`,
+      ]);
+      expect(args).toEqual(expect.arrayContaining(['--read-only', '--log-driver=none', '--cap-drop=ALL', '--security-opt=no-new-privileges']));
+      expect(args.join(' ')).not.toContain(instancia);
+      const turno = criarPlano(op, { ...pedido, pasta, motor, ajusteDeAmbiente: undefined });
+      expect(turno.args.find(a => a.includes(raiz))).toMatch(/,ro$/);
+      expect(() => planoDeManutencao({ ...op, renovar: false }, motor)).toThrow();
+      expect(() => planoDeManutencao({ ...op, rede: 'nenhuma' }, motor)).toThrow();
+      chmodSync(perfil, 0o755);
+      expect(() => planoDeManutencao(op, motor)).toThrow();
+      chmodSync(perfil, 0o700);
+      chmodSync(login, 0o640);
+      expect(() => planoDeManutencao(op, motor)).toThrow();
+      chmodSync(login, 0o600);
+      linkSync(login, login + '-link');
+      expect(() => planoDeManutencao(op, motor)).toThrow();
+    }
+  });
   it('o Podman não herda login, chaves de motores ou configuração remota', () => {
     const env = ambienteDoPodman({
       HOME: dados, CONTAINER_HOST: 'outra-maquina', DOCKER_HOST: 'outro', PATH: 'outro',

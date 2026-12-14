@@ -162,6 +162,22 @@ pub enum AcessoDoMotorAssinatura {
     Desconhecida,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AcessoDoMotorEstadoLogin {
+    #[serde(rename = "verificando")]
+    Verificando,
+    #[serde(rename = "usado")]
+    Usado,
+    #[serde(rename = "recusado")]
+    Recusado,
+    #[serde(rename = "indisponivel")]
+    Indisponivel,
+    #[serde(rename = "expirando")]
+    Expirando,
+    #[serde(rename = "vencido")]
+    Vencido,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcessoDoMotor {
@@ -171,6 +187,8 @@ pub struct AcessoDoMotor {
     pub modo: ModoDeAcesso,
     pub chave_guardada: bool,
     pub assinatura: AcessoDoMotorAssinatura,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estado_login: Option<AcessoDoMotorEstadoLogin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

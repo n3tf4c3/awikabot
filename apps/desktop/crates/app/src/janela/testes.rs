@@ -1688,6 +1688,29 @@ pub(super) fn abrir_no_falso(falso: &ServidorFalso, cx: &mut TestAppContext) -> 
 }
 
 #[gpui::test]
+fn atualizar_a_tela_de_motores_mostra_a_recusa_sem_iniciar_login(cx: &mut TestAppContext) {
+    let buscas = AtomicUsize::new(0);
+    let falso = servidor_com_motores(move |metodo, caminho| {
+        assert_eq!((metodo, caminho), ("GET", "/v1/motores/acessos"));
+        if buscas.fetch_add(1, Ordering::SeqCst) == 0 {
+            RespostaFalsa::json(200, ACESSOS_DE_MENTIRA)
+        } else {
+            let lista = ACESSOS_DE_MENTIRA.replace(r#""assinatura":"ausente""#, r#""assinatura":"conectada","estadoLogin":"recusado""#);
+            RespostaFalsa::json(200, &lista)
+        }
+    });
+    let (janela, mut cx) = abrir_no_falso(&falso, cx);
+    clicar(&mut cx, "motores");
+    esperar(&mut cx, &janela, "motores carregados", motores_carregados);
+    clicar(&mut cx, "motores-atualizar");
+    esperar(&mut cx, &janela, "aviso de login recusado", |janela| {
+        tela_de_motores(janela)
+            .and_then(|tela| tela.estado.acesso("claude-code"))
+            .is_some_and(|acesso| rotulo_da_assinatura(acesso).contains("recusado"))
+    });
+}
+
+#[gpui::test]
 fn servidor_anterior_a_escolha_do_acesso_pede_para_atualizar_o_servidor(cx: &mut TestAppContext) {
     let falso = servidor_com_motores(|_, _| RespostaFalsa::json(404, r#"{"erro":"nao_encontrado"}"#));
     let (janela, mut cx) = abrir_no_falso(&falso, cx);
@@ -1762,9 +1785,8 @@ fn as_recusas_do_servidor_aparecem_no_motor_e_a_chave_fica_no_campo(cx: &mut Tes
     // O que o servidor diz de cada um: o login da assinatura e a chave guardada do Codex.
     assert!(na_tela(&mut cx, "apagar-chave-codex") && !na_tela(&mut cx, "apagar-chave-claude-code"));
     janela.read_with(&cx, |janela, _| {
-        let assinaturas: Vec<_> =
-            tela_de_motores(janela).expect("tela").estado.acessos().iter().map(|acesso| rotulo_da_assinatura(acesso.assinatura)).collect();
-        assert_eq!(assinaturas, ["sem login no servidor", "conectada", "o servidor não sabe conferir"]);
+        let assinaturas: Vec<_> = tela_de_motores(janela).expect("tela").estado.acessos().iter().map(rotulo_da_assinatura).collect();
+        assert_eq!(assinaturas, ["sem login no servidor", "login salvo, uso ainda não confirmado", "o servidor não sabe conferir"]);
     });
 
     // O Codex com um bot respondendo não troca de acesso.

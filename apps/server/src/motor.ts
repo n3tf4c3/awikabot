@@ -134,6 +134,8 @@ export function usoConferido(uso: UsoDoMotor | null | undefined): UsoDoMotor | n
 }
 
 export interface ResultadoMotor {
+  /** Sinal interno dos drivers para a tela de acesso, sem texto do provedor. */
+  loginRecusado?: true;
   /** Motivo público e fechado, sem diagnósticos da CLI. */
   falha?: 'login_claude' | 'chave_claude' | 'formato_skill';
   estado: 'completa' | 'parada' | 'falhou';

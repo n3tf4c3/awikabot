@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import path from 'node:path';
 import { MOTOR_PADRAO, type AcessoDoMotor, type Catalogo, type ModoDeAcesso } from '@awikabot/core';
 import { MOTOR_ANTIGRAVITY, MOTOR_CODEX } from './catalogo';
+import type { MotorReal } from './env';
 import { ajustarAmbiente, type AjusteDoTurno } from './motor';
 
 /**
@@ -38,6 +39,7 @@ const CHAVES_DE_PARTIDA = new Set([...Object.values(VARIAVEL_DA_CHAVE), ...VARIA
 const PRAZO_DO_LOGIN_MS = 30_000;
 
 export interface OpcoesDosAcessos {
+  perfilIsolado?: (motor: MotorReal) => Pick<AcessoDoMotor, 'assinatura' | 'estadoLogin'>;
   sessoesIsoladas?: boolean;
   bloquearTerminal?: boolean;
   /** `<AWIKA_DADOS>/acessos`. */
@@ -206,7 +208,9 @@ export class AcessosDosMotores {
   private montar(motor: string, nome: string, pronto: boolean): AcessoDoMotor {
     const chaveGuardada = this.chaveGuardada(motor);
     const modo: ModoDeAcesso = this.modos()[motor] === 'chave' && (chaveGuardada || motor === MOTOR_ANTIGRAVITY) ? 'chave' : 'assinatura';
-    return { motor, nome, pronto, modo, chaveGuardada, assinatura: this.assinatura(motor) };
+    const situacao = this.opcoes.perfilIsolado && (motor === MOTOR_PADRAO || motor === MOTOR_CODEX || motor === MOTOR_ANTIGRAVITY)
+      ? this.opcoes.perfilIsolado(motor) : { assinatura: this.assinatura(motor) };
+    return { motor, nome, pronto, modo, chaveGuardada, ...situacao };
   }
 
   private modos(): Record<string, ModoDeAcesso> {

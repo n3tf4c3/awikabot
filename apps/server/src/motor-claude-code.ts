@@ -6,6 +6,7 @@ import { ajustarAmbiente, custoInformado, tokensInformados, usoConferido, type M
 export function classificarFalha(saida: string): string {
   if (/no conversation found/i.test(saida)) return 'sessão do motor não encontrada';
   if (/usage limit|rate limit|overloaded|quota/i.test(saida)) return 'limite de uso do motor';
+  if (/\blogin (expired|reached its time limit)\b/i.test(saida)) return 'motor sem login válido';
   if (/\/login\b|not logged in|authentication[_ ](?:error|failed|required)|unauthorized|invalid api key|invalid_grant|(?:oauth|token).{0,100}(?:expired|revoked|invalid)|(?:expired|revoked|invalid).{0,50}(?:oauth|token)/i.test(saida)) {
     return 'motor sem login válido';
   }

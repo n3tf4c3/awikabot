@@ -48,6 +48,7 @@ const EsquemaEnv = z
     AWIKA_ISOLAMENTO: z.enum(['local', 'podman']).default('local'),
     // Só as assinaturas das CLIs. Sessões, perfis e chaves de API continuam em AWIKA_DADOS.
     AWIKA_ASSINATURAS: pastaDeAssinaturas,
+    AWIKA_RENOVAR_ASSINATURAS: z.enum(['nao', 'sim']).default('nao'),
     [CAMPO_ASSINATURAS['claude-code']]: pastaDeAssinaturas,
     [CAMPO_ASSINATURAS.codex]: pastaDeAssinaturas,
     [CAMPO_ASSINATURAS.antigravity]: pastaDeAssinaturas,
@@ -92,6 +93,11 @@ const EsquemaEnv = z
   .refine((env) => env.AWIKA_ISOLAMENTO === 'local' || env.AWIKA_MOTOR !== 'simulado', { path: ['AWIKA_MOTOR'] })
   .refine((env) => env.AWIKA_ISOLAMENTO === 'podman' || env.AWIKA_REDE_MOTOR === 'nenhuma', { path: ['AWIKA_REDE_MOTOR'] })
   .superRefine((env, ctx) => {
+    if (env.AWIKA_RENOVAR_ASSINATURAS === 'sim' &&
+        (env.AWIKA_ISOLAMENTO !== 'podman' || env.AWIKA_REDE_MOTOR !== 'externa' ||
+         !(env.AWIKA_ASSINATURAS || Object.values(CAMPO_ASSINATURAS).some(campo => env[campo])))) {
+      ctx.addIssue({ code: 'custom', path: ['AWIKA_RENOVAR_ASSINATURAS'], message: 'Requer Podman, rede externa e perfil separado' });
+    }
     if (env.AWIKA_ISOLAMENTO !== 'podman') {
       for (const campo of ['AWIKA_ASSINATURAS', ...Object.values(CAMPO_ASSINATURAS)] as const) {
         if (env[campo] !== undefined) ctx.addIssue({ code: 'custom', path: [campo], message: 'Requer Podman' });

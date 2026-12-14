@@ -53,7 +53,7 @@ Uma instância pode usar uma raiz comum e substituir a origem de cada motor. A v
 | Codex | `AWIKA_ASSINATURAS_CODEX` | `codex/auth.json` |
 | Antigravity | `AWIKA_ASSINATURAS_ANTIGRAVITY` | `.gemini/antigravity-cli/antigravity-oauth-token` |
 
-Se o Claude e o Codex já usam a pasta comum, basta definir também `AWIKA_ASSINATURAS_ANTIGRAVITY` para a pasta privada do Google. Mantenha os perfis onde as CLIs os criaram. Cada raiz configurada passa pela mesma validação na partida. O servidor confere a escolhida novamente antes de montar o login. Se a pasta perder a proteção ou o login faltar, o turno falha sem procurar outra conta. A tela Motores usa a mesma escolha para consultar o Claude e o Codex. O estado da assinatura do Antigravity continua desconhecido na tela. As chaves de API continuam em `AWIKA_DADOS/acessos`. O trabalho, as sessões dos bots e o banco de cada instância continuam sob `AWIKA_DADOS`.
+Se o Claude e o Codex já usam a pasta comum, basta definir também `AWIKA_ASSINATURAS_ANTIGRAVITY` para a pasta privada do Google. Mantenha os perfis onde as CLIs os criaram. Cada raiz configurada passa pela mesma validação na partida. O servidor confere a escolhida novamente antes de montar o login. Se a pasta perder a proteção ou o login faltar, o turno falha sem procurar outra conta. A tela Motores consulta os metadados do arquivo escolhido para cada um dos três motores. As chaves de API continuam em `AWIKA_DADOS/acessos`. O trabalho, as sessões dos bots e o banco de cada instância continuam sob `AWIKA_DADOS`.
 
 Na conta do serviço, com as CLIs instaladas e sem variáveis de chaves de API, confira os perfis existentes antes de iniciar uma rodada. Os comandos abaixo não abrem a tela de entrada.
 
@@ -65,6 +65,25 @@ CODEX_HOME="${AWIKA_ASSINATURAS_CODEX:-${AWIKA_ASSINATURAS:-${AWIKA_DADOS:?}}}/c
 Verifique o código de saída de cada comando. Se o acesso faltar, suspenda os testes daquele motor e conserve a pasta. A limpeza dos testes remove apenas os dados descartáveis. A remoção do perfil de assinatura é uma operação separada.
 
 A manutenção da credencial acontece pela CLI oficial fora dos turnos, com os executores parados. O próximo contêiner monta o arquivo atual de sua assinatura em modo de leitura. A [operação de conta do Codex](https://developers.openai.com/codex/app-server/) permite solicitar a renovação com `account/read` e `refreshToken: true` para o login gerenciado do ChatGPT. A resposta contém dados da conta e deve ser descartada após a conferência. A [consulta de estado do Claude](https://code.claude.com/docs/en/cli-reference) confirma a presença do login. Uma resposta positiva, sozinha, não demonstra renovação.
+
+## Renovação automática antes do uso
+
+A opção `AWIKA_RENOVAR_ASSINATURAS=sim` exige Podman, `AWIKA_REDE_MOTOR=externa` e pelo menos uma raiz de assinaturas separada. O padrão é `nao`. Atualize servidor e imagem juntos. Só entram na manutenção as assinaturas com raiz explicitamente configurada. Chaves e perfis dentro dos dados continuam no caminho anterior.
+
+1. Reserve cada pasta privada para uma única instância e para a CLI oficial correspondente. A raiz e o diretório da CLI devem ser exclusivos do dono, normalmente 0700. O arquivo deve ser regular, exclusivo, sem links adicionais e normalmente 0600. Mantenha configurações, plugins e outros dados pessoais fora desses perfis dedicados.
+2. No primeiro uso de uma assinatura após a partida, uma CLI em contêiner separado recebe a pasta do próprio perfil em escrita para poder substituir o arquivo. Esse contêiner não recebe o banco, sessões dos bots, trabalho, texto do pedido ou entrada interativa. A saída externa se limita a uma classificação. Há limites de 25 segundos para a CLI, 40 para o contêiner e 50 para o cliente Podman.
+3. Os turnos aguardam juntos a consulta do seu motor. Cancelar um deles preserva os demais. Após a consulta, cada turno recebe apenas o arquivo atual em leitura. Não se inicia manutenção durante o uso da mesma assinatura. Uma falha da consulta impede o envio da tarefa e admite nova conferência após um minuto ou após a substituição do arquivo. A aplicação nunca repete uma tarefa por conta própria.
+4. Reabra **Motores** ou clique em **Atualizar** para ler o estado. Essa leitura não chama nenhum provedor. A evidência do último uso fica em memória e perde validade na troca do arquivo ou no reinício. Quando for preciso autorizar novamente, pare a instância e use a CLI oficial no perfil dedicado. Preserve o diretório e mantenha os códigos fora da conversa.
+
+| Motor | Operação sem mensagem ao modelo | Intervalo mínimo após consulta bem-sucedida |
+| --- | --- | --- |
+| Claude Code | `claude --setting-sources=user auth status --json` deixa a CLI tentar renovar quando necessário. O prazo informado em `loginExpiresAt` gera aviso nos últimos dez dias. | 2 minutos |
+| Codex | O app-server usa `account/read` para a conta ChatGPT gerenciada. Pede renovação explícita apenas se o arquivo tiver pelo menos 12 horas. | 12 horas |
+| Antigravity | `agy models` consulta a lista de modelos pela CLI com o login salvo. A CLI decide se atualiza a credencial. | 10 minutos |
+
+Os intervalos limitam consultas no uso normal. Não há relógio de manutenção quando o servidor está ocioso. Uma recusa de login no turno reduz a espera até a próxima consulta para no máximo um minuto. A [validade do login da Anthropic](https://code.claude.com/docs/en/authentication) pode terminar mesmo com uso frequente. Nem o código de saída de `auth status` nem uma modificação do arquivo comprovam por si só que o serviço aceitou a conta.
+
+Para repetir a prova de expiração natural, aguarde a validade normal do token de acesso. Sem alterar o relógio ou ler o conteúdo, compare data de modificação e inode antes e depois da manutenção, confira a resposta de um turno fictício e repita em novo processo. Se o arquivo não mudar, registre apenas o reuso.
 
 ## Ensaio de equipe com três motores
 

@@ -13,6 +13,7 @@ describe('lerEnv', () => {
       AWIKA_MOTOR: 'claude-code',
       AWIKA_TERMINAL: 'aprovacao',
       AWIKA_ISOLAMENTO: 'local',
+      AWIKA_RENOVAR_ASSINATURAS: 'nao',
       AWIKA_REDE_MOTOR: 'nenhuma',
       AWIKA_CLAUDE_BIN: 'claude',
       AWIKA_CODEX_BIN: 'codex',
