@@ -87,6 +87,9 @@ const EsquemaEnv = z
     AWIKA_JUIZ_MOTOR: z.string().min(1).default(MOTOR_PADRAO),
     AWIKA_JUIZ_MODELO: opcional.pipe(EsquemaBotEntrada.shape.modelo.unwrap()),
     AWIKA_JUIZ_ESFORCO: opcional,
+    /** Credenciais do cliente OAuth Google do servidor (nunca repassadas aos processos dos motores). */
+    AWIKA_GOOGLE_CLIENT_ID: opcional,
+    AWIKA_GOOGLE_CLIENT_SECRET: opcional,
   })
   // O motor simulado só existe para teste; em produção ele derruba a partida.
   .refine((env) => (env.AWIKA_ISOLAMENTO === 'podman') === !!env.AWIKA_IMAGEM_MOTOR, { path: ['AWIKA_IMAGEM_MOTOR'] })

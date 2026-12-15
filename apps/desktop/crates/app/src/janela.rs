@@ -43,6 +43,7 @@ mod delegacao;
 mod desenho;
 mod expo;
 mod formulario_bot;
+mod google;
 mod motores;
 mod pareamento;
 mod pendencias;
@@ -53,6 +54,7 @@ mod testes;
 pub(crate) use desenho::{botao, texto_pequeno};
 use desenho::{campo_do_formulario, cor_de, dica, rotulo_do_campo};
 use formulario_bot::Formulario;
+use google::TelaIntegracaoGoogle;
 use motores::TelaDeMotores;
 use pareamento::Pareamento;
 use pendencias::TelaDePendencias;
@@ -79,6 +81,9 @@ const ETIQUETA_DE_APROVACAO: &str = "aprovacao:";
 /// Começo da etiqueta do aviso do sistema de uma tarefa que espera a revisão da pessoa; o resto é o
 /// id da tarefa.
 const ETIQUETA_DE_REVISAO: &str = "revisao:";
+
+/// Começo da etiqueta do aviso do sistema de uma aprovação externa Google; o resto é o id do pedido.
+const ETIQUETA_DE_GOOGLE: &str = "google:";
 
 /// Liga as teclas da janela. Chamado uma vez, na partida do app.
 pub fn registrar_teclas(cx: &mut App) {
@@ -156,6 +161,10 @@ fn etiqueta_do_pedido(aprovacao_id: &str) -> String {
 
 fn etiqueta_da_revisao(tarefa_id: &str) -> String {
     format!("{ETIQUETA_DE_REVISAO}{tarefa_id}")
+}
+
+fn etiqueta_do_google(aprovacao_id: &str) -> String {
+    format!("{ETIQUETA_DE_GOOGLE}{aprovacao_id}")
 }
 
 /// O nome do bot no título de um aviso do sistema.
@@ -282,11 +291,19 @@ struct SessaoAberta {
     formulario: Option<Formulario>,
     /// A tela "Motores", quando aberta. Nunca junto com o formulário.
     motores: Option<TelaDeMotores>,
+    /// A tela "Integrações Google", quando aberta. Nunca junto com as outras camadas.
+    google: Option<TelaIntegracaoGoogle>,
+    /// Aprovações externas Google pendentes na sessão, mantidas ao vivo pelo fluxo de eventos.
+    aprovacoes_google: Vec<awikabot_cliente::contrato::AprovacaoGoogle>,
+    /// Sobe a cada mudança local ou evento nas aprovações Google, para uma busca velha não desfazer evento.
+    revisao_aprovacoes_google: u64,
     /// A lista "Precisa de você", quando aberta. Nunca junto com o formulário de bot, a tela
     /// "Motores" ou o formulário do quadro: abrir um deles a fecha, e ela os fecha ao abrir.
     pendencias: Option<TelaDePendencias>,
     /// Quantas vezes a tela "Motores" foi aberta nesta sessão.
     aberturas_dos_motores: u64,
+    /// Quantas vezes a tela "Integrações Google" foi aberta nesta sessão.
+    aberturas_do_google: u64,
     /// O catálogo de motores, buscado ao entrar e ao abrir o formulário. `None` enquanto não chega, ou quando o
     /// servidor é anterior a ele: o formulário segue com o "Auto", o "Outro" e o motor padrão.
     catalogo: Option<Catalogo>,
@@ -551,11 +568,15 @@ impl Janela {
             retomando: false,
             formulario: None,
             motores: None,
+            google: None,
+            aprovacoes_google: Vec::new(),
+            revisao_aprovacoes_google: 0,
             expo: None,
             abertura_expo: 0,
             historico_expo: Vec::new(),
             pendencias: None,
             aberturas_dos_motores: 0,
+            aberturas_do_google: 0,
             catalogo: None,
             compositor,
             conexao: None,
@@ -568,6 +589,7 @@ impl Janela {
         self.carregar_bots(&credencial, cx);
         self.carregar_catalogo(&credencial, cx);
         self.carregar_aprovacoes(&credencial, cx);
+        self.carregar_aprovacoes_google(&credencial, cx);
         self.carregar_quadro(&credencial, cx);
         cx.notify();
     }
@@ -764,6 +786,7 @@ impl Janela {
             sessao.aberturas_de_tarefa += 1;
         }
         self.fechar_motores(cx);
+        self.fechar_google(cx);
         self.fechar_formulario_do_quadro(cx);
         self.fechar_pendencias(cx);
         self.voltar_a_conversa(None, cx);
@@ -1152,6 +1175,17 @@ impl Janela {
         self.mostrar_aviso(etiqueta_da_revisao(tarefa_id), titulo, "Abra o awikabot para ver a entrega e decidir.", cx);
     }
 
+    /// Avisa pelo sistema que um bot aguarda aprovação de uma ação externa Google. Nunca leva
+    /// serviço, destino nem conteúdo — só o nome do bot, como o aviso push do celular.
+    fn avisar_aprovacao_google(&mut self, aprovacao: &awikabot_cliente::contrato::AprovacaoGoogle, cx: &mut Context<Self>) {
+        if self.na_frente || aprovacao.estado != awikabot_cliente::contrato::AprovacaoGoogleEstado::Pendente {
+            return;
+        }
+        let Tela::Sessao(sessao) = &self.tela else { return };
+        let titulo = format!("{} pede aprovação", nome_no_aviso(sessao, &aprovacao.bot_id));
+        self.mostrar_aviso(etiqueta_do_google(&aprovacao.id), titulo, "Abra o awikabot para ver o pedido e decidir.", cx);
+    }
+
     fn mostrar_aviso(&mut self, etiqueta: String, titulo: String, corpo: &'static str, cx: &mut Context<Self>) {
         cx.show_system_notification(SystemNotification {
             tag: etiqueta.clone().into(),
@@ -1232,6 +1266,12 @@ impl Janela {
     /// tarefa, só na tarefa aberta; a revisão, na tarefa aberta.
     fn ao_responder_aviso(&mut self, resposta: &SystemNotificationResponse, window: &mut Window, cx: &mut Context<Self>) {
         let etiqueta = resposta.tag.to_string();
+        if etiqueta.starts_with(ETIQUETA_DE_GOOGLE) {
+            self.trazer_para_a_frente(window, cx);
+            self.avisados.remove(&etiqueta);
+            self.abrir_google(cx);
+            return;
+        }
         let (pedido, revisao) = (etiqueta.strip_prefix(ETIQUETA_DE_APROVACAO), etiqueta.strip_prefix(ETIQUETA_DE_REVISAO));
         if pedido.is_none() && revisao.is_none() {
             return;
@@ -1297,6 +1337,21 @@ impl Janela {
                     Evento::AprovacaoPedida { aprovacao } | Evento::AprovacaoResolvida { aprovacao } => {
                         sessao.aprovacoes.aplicar_evento(aprovacao.clone());
                     }
+                    Evento::GoogleAprovacaoPedida { aprovacao } => {
+                        sessao.aprovacoes_google.retain(|item| item.id != aprovacao.id);
+                        sessao.aprovacoes_google.push(aprovacao.clone());
+                        sessao.revisao_aprovacoes_google += 1;
+                        if let Some(tela) = &mut sessao.google {
+                            tela.estado.aplicar_aprovacao_evento(aprovacao.clone(), false);
+                        }
+                    }
+                    Evento::GoogleAprovacaoResolvida { aprovacao } => {
+                        sessao.aprovacoes_google.retain(|item| item.id != aprovacao.id);
+                        sessao.revisao_aprovacoes_google += 1;
+                        if let Some(tela) = &mut sessao.google {
+                            tela.estado.aplicar_aprovacao_evento(aprovacao.clone(), true);
+                        }
+                    }
                     // O que é do quadro de tarefas é dele, logo abaixo.
                     Evento::Texto { .. }
                     | Evento::Ressincronizar
@@ -1329,6 +1384,8 @@ impl Janela {
                 match &evento {
                     Evento::AprovacaoPedida { aprovacao } => self.avisar_pedido(aprovacao, cx),
                     Evento::AprovacaoResolvida { aprovacao } => self.recolher_aviso(&aprovacao.id, cx),
+                    Evento::GoogleAprovacaoPedida { aprovacao } => self.avisar_aprovacao_google(aprovacao, cx),
+                    Evento::GoogleAprovacaoResolvida { aprovacao } => self.recolher_etiqueta(&etiqueta_do_google(&aprovacao.id), cx),
                     _ => {}
                 }
                 if let Some(tarefa_id) = revisao_parou {
@@ -1348,6 +1405,7 @@ impl Janela {
                     // O servidor avisou que este aparelho perdeu eventos: tudo é buscado de novo.
                     self.carregar_bots(credencial, cx);
                     self.carregar_aprovacoes(credencial, cx);
+                    self.carregar_aprovacoes_google(credencial, cx);
                     self.carregar_quadro(credencial, cx);
                 } else if let Some(bot_id) = recarregar {
                     self.carregar_mensagens(credencial, bot_id, cx);
@@ -1365,6 +1423,7 @@ impl Janela {
             Tela::Sessao(sessao) if let Some(painel) = &sessao.expo => painel.campos(),
             // A lista "Precisa de você" não tem campo: o teclado fica na janela.
             Tela::Sessao(sessao) if sessao.pendencias.is_some() => Vec::new(),
+            Tela::Sessao(sessao) if let Some(google) = &sessao.google => google.campos(),
             Tela::Sessao(sessao) => match (&sessao.motores, &sessao.formulario, &sessao.formulario_do_quadro) {
                 (Some(motores), ..) => motores.chaves.iter().map(|chave| &chave.campo).collect(),
                 (None, Some(formulario), _) => formulario.campos(),
@@ -1482,6 +1541,8 @@ impl Janela {
             self.fechar_pendencias(cx);
         } else if sessao.motores.is_some() {
             self.fechar_motores(cx);
+        } else if sessao.google.is_some() {
+            self.fechar_google(cx);
         } else if sessao.formulario.is_some() {
             self.fechar_formulario(cx);
         } else if sessao.tela_de_templates().is_some() {
@@ -1597,7 +1658,9 @@ fn do_bot(evento: &Evento) -> Option<&str> {
         | Evento::TarefaTurnoTerminado { .. }
         | Evento::EsteiraMudou { .. }
         | Evento::RotinaSalva { .. }
-        | Evento::RotinaApagada { .. } => None,
+        | Evento::RotinaApagada { .. }
+        | Evento::GoogleAprovacaoPedida { .. }
+        | Evento::GoogleAprovacaoResolvida { .. } => None,
     }
 }
 
@@ -1720,12 +1783,14 @@ impl Render for Janela {
             Tela::Pareamento(tela) => self.desenhar_pareamento(tela, cx),
             Tela::Sessao(sessao) if let Some(painel) = &sessao.expo => self.desenhar_expo(sessao, painel, cx),
             Tela::Sessao(sessao) => {
-                let central = match (&sessao.pendencias, &sessao.motores, &sessao.formulario, &sessao.formulario_do_quadro) {
+                let central = match (&sessao.pendencias, &sessao.google, &sessao.motores, &sessao.formulario, &sessao.formulario_do_quadro)
+                {
                     (Some(pendencias), ..) => self.desenhar_pendencias(sessao, pendencias, cx),
-                    (None, Some(motores), ..) => self.desenhar_motores(motores, cx),
-                    (None, None, Some(formulario), _) => self.desenhar_formulario(formulario, sessao.catalogo.as_ref(), cx),
-                    (None, None, None, Some(formulario)) => self.desenhar_formulario_do_quadro(sessao, formulario, cx),
-                    (None, None, None, None) => match &sessao.lugar {
+                    (None, Some(google), ..) => self.desenhar_google(sessao, google, cx),
+                    (None, None, Some(motores), ..) => self.desenhar_motores(motores, cx),
+                    (None, None, None, Some(formulario), _) => self.desenhar_formulario(formulario, sessao.catalogo.as_ref(), cx),
+                    (None, None, None, None, Some(formulario)) => self.desenhar_formulario_do_quadro(sessao, formulario, cx),
+                    (None, None, None, None, None) => match &sessao.lugar {
                         Lugar::Conversa => self.desenhar_conversa(sessao, descendo, window, cx),
                         Lugar::Quadro(aberto) => self.desenhar_quadro(sessao, aberto, descendo_na_tarefa, cx),
                     },

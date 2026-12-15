@@ -5,14 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { normalizarCodigoPareamento } from '@awikabot/core';
 import { criarAmbiente, pastaDoAmbiente } from './ambientes';
 import { GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco } from './banco';
 import { criarBot } from './bots';
+import { criarCodigo, parear } from './dispositivos';
 import { configuracaoGerenciada, configuracaoPorOpcao, gerenciadaInstalada, PRAZO_DO_GANCHO_S } from './configuracao-motor';
 import { listarMensagensDaTarefa } from './conversa';
 import { Barramento } from './eventos';
-import { criarAppDoGancho, executarGancho, Ganchos, PRAZO_DO_PEDIDO_MS, type RespostaDoGancho } from './gancho';
+import { criarAppDoGancho, executarGancho, Ganchos, PRAZO_DO_PEDIDO_MS, type RespostaDoGancho, type RespostaGoogleDoTurno } from './gancho';
+import { GestorIntegracaoGoogle } from './google';
 import { classificarFalha, prepararChamada } from './motor-claude-code';
 import { criarMotorDirigido, type TurnoDirigido } from './motor-dirigido';
 import { criarTarefa, moverTarefa } from './tarefas';
@@ -331,5 +334,174 @@ describe('classificação da falha do motor para o log', () => {
     ['a pessoa escreveu: minha senha é 1234', 'não classificado'],
   ])('%s', (saida, classe) => {
     expect(classificarFalha(saida)).toBe(classe);
+  });
+});
+
+describe('ponte segura de turno para o conector Google', () => {
+  it('isola permissões por turno, recusa decisor e bloqueia escrita até aprovação humana sem expor tokens', async () => {
+    const raiz = mkdtempSync(path.join(os.tmpdir(), 'awikabot-gancho-google-'));
+    const banco = abrirBanco(':memory:');
+    try {
+      const barramento = new Barramento();
+      const eventos: { tipo: string; aprovacao?: { id: string; estado: string } }[] = [];
+      barramento.assinar(undefined, (item) => {
+        eventos.push(item.evento as { tipo: string; aprovacao?: { id: string; estado: string } });
+      });
+
+      const chamadasExternas: string[] = [];
+      const fetchMock: typeof fetch = async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === 'https://oauth2.googleapis.com/token') {
+          return new Response(
+            JSON.stringify({
+              access_token: 'token-teste-0000',
+              refresh_token: 'refresh-teste-0000',
+              expires_in: 3600,
+              scope: 'https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/gmail.send',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(null, { status: 200 });
+      };
+
+      const google = new GestorIntegracaoGoogle({
+        banco,
+        pastaCredenciais: path.join(raiz, 'acessos', 'google'),
+        clientId: 'cliente-gancho-google',
+        fetchFn: fetchMock,
+        conector: {
+          async executar(pedido) {
+            chamadasExternas.push(`${pedido.servico}.${pedido.operacao}:${pedido.destino}`);
+            return { resumo: `OK ${pedido.servico}.${pedido.operacao} (${pedido.destino})` };
+          },
+        },
+      });
+      const inicio = google.iniciarOAuth({
+        servicos: [
+          { servico: 'calendar', leitura: true, escrita: false },
+          { servico: 'gmail', leitura: false, escrita: true },
+        ],
+        redirectUri: 'http://127.0.0.1:43210/cb',
+      });
+      if (!inicio.ok) throw new Error(inicio.erro);
+      expect((await google.concluirOAuth({ codigo: 'ok', estado: inicio.dados.estado })).ok).toBe(true);
+
+      const botAutorizado = criarBot(banco, { nome: 'Secretaria', instrucoes: '', modelo: null });
+      const botSemPermissao = criarBot(banco, { nome: 'Outro', instrucoes: '', modelo: null });
+      const pareado = parear(banco, normalizarCodigoPareamento(criarCodigo(banco))!, 'Desktop')!;
+      google.atualizarPermissoesDoBot(botAutorizado.id, [
+        { servico: 'calendar', leitura: true, escrita: false },
+        { servico: 'gmail', leitura: false, escrita: true },
+      ]);
+
+      const ganchos = new Ganchos();
+      const tokenOk = ganchos.registrar({ botId: botAutorizado.id, mensagemId: 'm1', pasta: raiz });
+      const tokenOutro = ganchos.registrar({ botId: botSemPermissao.id, mensagemId: 'm2', pasta: raiz });
+      const tokenDecisor = ganchos.registrarDecisor(raiz);
+      const gancho = criarAppDoGancho({ ganchos, aprovacoes: null, google, barramento, prazoAprovacaoGoogleMs: 300 });
+
+      const chamar = async (token: string, corpo: unknown) => {
+        const res = await gancho.request('/google/executar', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-awika-turno': token },
+          body: JSON.stringify(corpo),
+        });
+        return { status: res.status, corpo: (await res.json()) as RespostaGoogleDoTurno };
+      };
+
+      // 1. Token desconhecido e turno de decisor são sempre recusados.
+      expect((await chamar('invalido', { servico: 'calendar', modo: 'leitura', operacao: 'listar_eventos', destino: 'primary' })).status).toBe(401);
+      expect(await chamar(tokenDecisor, { servico: 'calendar', modo: 'leitura', operacao: 'listar_eventos', destino: 'primary' })).toEqual({
+        status: 403,
+        corpo: { ok: false, erro: 'decisor_sem_google' },
+      });
+
+      // 2. Leitura autorizada passa só para o bot com permissão e sem vazar tokens.
+      const leituraOk = await chamar(tokenOk, { servico: 'calendar', modo: 'leitura', operacao: 'listar_eventos', destino: 'primary' });
+      expect(leituraOk).toEqual({ status: 200, corpo: { ok: true, resumo: 'OK calendar.listar_eventos (primary)' } });
+      expect(JSON.stringify(leituraOk)).not.toContain('token-teste-0000');
+
+      const leituraOutro = await chamar(tokenOutro, { servico: 'calendar', modo: 'leitura', operacao: 'listar_eventos', destino: 'primary' });
+      expect(leituraOutro).toEqual({ status: 403, corpo: { ok: false, erro: 'permissao_negada' } });
+
+      // 3. Escrita bloqueia até decisão humana (ignorando aprovacaoId forjado pelo turno) e executa após aprovação.
+      const esperaAprovar = chamar(tokenOk, {
+        servico: 'gmail',
+        modo: 'escrita',
+        operacao: 'enviar',
+        destino: 'equipe@exemplo.test',
+        resumoAcao: 'Enviar ata',
+        aprovacaoId: 'aprovforjada0001',
+      });
+      await new Promise((ok) => setTimeout(ok, 20));
+      const pendente1 = google.listarAprovacoesPendentes()[0]!;
+      expect(pendente1.id).not.toBe('aprovforjada0001');
+      expect(eventos.some((e) => e.tipo === 'google_aprovacao_pedida' && e.aprovacao?.id === pendente1.id)).toBe(true);
+      expect(chamadasExternas).toEqual(['calendar.listar_eventos:primary']);
+
+      google.decidirAprovacao(pendente1.id, 'aprovar', pareado.dispositivo.id);
+      expect(await esperaAprovar).toEqual({ status: 200, corpo: { ok: true, resumo: 'OK gmail.enviar (equipe@exemplo.test)' } });
+      expect(chamadasExternas).toEqual(['calendar.listar_eventos:primary', 'gmail.enviar:equipe@exemplo.test']);
+
+      // 4. Negação humana bloqueia sem chamar o conector.
+      const esperaNegar = chamar(tokenOk, {
+        servico: 'gmail',
+        modo: 'escrita',
+        operacao: 'enviar',
+        destino: 'nao@exemplo.test',
+        resumoAcao: 'Não enviar',
+      });
+      await new Promise((ok) => setTimeout(ok, 20));
+      const pendente2 = google.listarAprovacoesPendentes()[0]!;
+      google.decidirAprovacao(pendente2.id, 'negar', pareado.dispositivo.id);
+      expect(await esperaNegar).toEqual({ status: 403, corpo: { ok: false, erro: 'aprovacao_negada' } });
+      expect(chamadasExternas).toHaveLength(2);
+
+      // 5. Prazo vencido bloqueia e emite evento de expiração.
+      const esperaExpirar = await chamar(tokenOk, {
+        servico: 'gmail',
+        modo: 'escrita',
+        operacao: 'enviar',
+        destino: 'tarde@exemplo.test',
+        resumoAcao: 'Expira',
+      });
+      expect(esperaExpirar).toEqual({ status: 403, corpo: { ok: false, erro: 'aprovacao_expirada' } });
+      expect(chamadasExternas).toHaveLength(2);
+
+      // 6. Se o turno encerrar enquanto espera, aprovar depois não executa nada.
+      const tokenCurto = ganchos.registrar({ botId: botAutorizado.id, mensagemId: 'm3', pasta: raiz });
+      const esperaEncerrado = chamar(tokenCurto, {
+        servico: 'gmail',
+        modo: 'escrita',
+        operacao: 'enviar',
+        destino: 'abortado@exemplo.test',
+        resumoAcao: 'Turno vai parar',
+      });
+      await new Promise((ok) => setTimeout(ok, 20));
+      const pendente4 = google.listarAprovacoesPendentes()[0]!;
+      ganchos.remover(tokenCurto);
+      google.decidirAprovacao(pendente4.id, 'aprovar', pareado.dispositivo.id);
+      expect(await esperaEncerrado).toEqual({ status: 401, corpo: { ok: false, erro: 'turno_encerrado' } });
+      expect(chamadasExternas).toHaveLength(2);
+
+      // 7. Desconectar a conta Google durante a espera desbloqueia e impede execução.
+      const esperaDesconectar = chamar(tokenOk, {
+        servico: 'gmail',
+        modo: 'escrita',
+        operacao: 'enviar',
+        destino: 'desc@exemplo.test',
+        resumoAcao: 'Conta desconectada',
+      });
+      await new Promise((ok) => setTimeout(ok, 20));
+      await google.desconectar();
+      expect(await esperaDesconectar).toEqual({ status: 403, corpo: { ok: false, erro: 'aprovacao_expirada' } });
+      expect(chamadasExternas).toHaveLength(2);
+
+      google.encerrar();
+    } finally {
+      banco.close();
+      rmSync(raiz, { recursive: true, force: true });
+    }
   });
 });

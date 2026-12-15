@@ -268,6 +268,7 @@ impl SessaoAberta {
             || self.pendencias.is_some()
             || self.formulario.is_some()
             || self.motores.is_some()
+            || self.google.is_some()
             || self.formulario_do_quadro.is_some()
             || self.tela_de_templates().is_some()
             || self.tela_de_rotinas().is_some()
@@ -423,6 +424,7 @@ impl Janela {
         }
         self.fechar_formulario(cx);
         self.fechar_motores(cx);
+        self.fechar_google(cx);
         self.fechar_formulario_do_quadro(cx);
         self.fechar_pendencias(cx);
         let Tela::Sessao(sessao) = &mut self.tela else { return };

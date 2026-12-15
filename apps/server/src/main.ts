@@ -14,6 +14,7 @@ import { expirarPendentesNaPartida, GestorDeAprovacoes } from './aprovacoes';
 import { AvisoPush } from './aviso';
 import { BackupRecusado, conferirBanco, fazerBackup } from './backup';
 import { abrirBanco, EsquemaIncompleto, EsquemaMaisNovo, type Banco } from './banco';
+import { MigracaoRecusada, migrarBackupCompose, type AcessoMigracao } from './migrar-isolado';
 import { marcarInterrompidas } from './conversa';
 import { criarCodigo, LimitadorDeTentativas, listarDispositivos, revogar, revogarTodos } from './dispositivos';
 import { ambienteDoMotor, ambienteDoPodman, EnvInvalida, lerEnv, lerEnvDoGancho, lerPastaDoBot, type Env } from './env';
@@ -22,6 +23,7 @@ import { opcoesIsoladas, perfilDoMotor, raizDaAssinatura, type Isolamento } from
 import { criarMotorIsolado } from './motor-isolado';
 import { Esteira } from './esteira';
 import { Barramento } from './eventos';
+import { GestorIntegracaoGoogle } from './google';
 import { CATALOGO, esforcoValido, MOTOR_ANTIGRAVITY, MOTOR_CODEX, motorDoCatalogo, motorParaCriarBot } from './catalogo';
 import { EsquemaPergunta, subirEscada, type Pergunta } from './decisao';
 import { criarJuiz } from './juiz';
@@ -165,7 +167,7 @@ function servir(env: Env, banco: Banco): void {
       : new AvisoPush({ banco, endereco: env.AWIKA_AVISO_PUSH === 'expo' ? undefined : env.AWIKA_AVISO_PUSH });
   if (avisoPush) {
     barramento.assinar(undefined, (item) => {
-      if (item.evento.tipo === 'aprovacao_pedida') {
+      if (item.evento.tipo === 'aprovacao_pedida' || item.evento.tipo === 'google_aprovacao_pedida') {
         avisoPush.avisarPedido(item.evento.aprovacao).catch(() => console.error('aviso push: falha inesperada'));
       }
     });
@@ -243,6 +245,12 @@ function servir(env: Env, banco: Banco): void {
   const daAgenda = esteira;
   const agenda = new Agenda({ banco, publicar: (evento) => barramento.publicar(evento), despachar: () => daAgenda.despachar() });
   agenda.iniciar();
+  const google = new GestorIntegracaoGoogle({
+    banco,
+    pastaCredenciais: path.join(path.resolve(env.AWIKA_DADOS), 'acessos', 'google'),
+    clientId: env.AWIKA_GOOGLE_CLIENT_ID,
+    clientSecret: env.AWIKA_GOOGLE_CLIENT_SECRET,
+  });
   const app = criarApp({
     pastaDePerfis,
     versao: pacote.version,
@@ -254,12 +262,13 @@ function servir(env: Env, banco: Banco): void {
     aprovacoes,
     limitador: new LimitadorDeTentativas(),
     acessos,
+    google,
     motoresEmProva: env.AWIKA_MOTORES_EM_PROVA,
   });
 
   // O gancho do motor fala com o servidor por uma porta só de loopback, fora da API pública.
   const servidorDoGancho = serve({
-    fetch: criarAppDoGancho({ ganchos, aprovacoes }).fetch,
+    fetch: criarAppDoGancho({ ganchos, aprovacoes, google, barramento }).fetch,
     hostname: '127.0.0.1',
     port: env.AWIKA_PORTA_GANCHO,
   }) as Server;
@@ -286,6 +295,7 @@ function servir(env: Env, banco: Banco): void {
     // Primeiro os turnos: cada resposta é gravada como parada, com o que já tinha chegado. O turno
     // do juiz para junto, e o que ele devolver daqui em diante não é gravado.
     void turnos.pararTodos().then(() => {
+      google.encerrar();
       servidorDoGancho.close();
       servidorDoGancho.closeAllConnections();
       servidor.close(() => {
@@ -367,7 +377,98 @@ async function julgar(env: Env, opcoes: string[]): Promise<void> {
 const formatarInstante =(instante: number | null): string => (instante === null ? '-' : new Date(instante).toISOString());
 
 const USO =
-  'Uso: servir | parear | dispositivos | revogar <id> | revogar-todos | desligar-rotinas | backup <arquivo> | conferir-banco <arquivo> | saude | julgar [opções] | configuracao-do-motor | configuracao-do-codex <configuracao|requisitos>';
+  'Uso: servir | parear | dispositivos | revogar <id> | revogar-todos | desligar-rotinas | backup <arquivo> | conferir-banco <arquivo> | migrar-compose-para-isolado <origem.tar> <destino.tar> --dados=<caminho> | saude | julgar [opções] | configuracao-do-motor | configuracao-do-codex <configuracao|requisitos>';
+
+const USO_DE_MIGRAR =
+  'Uso: migrar-compose-para-isolado <origem.tar> <destino.tar> --dados=<AWIKA_DADOS> [--acesso-claude=assinatura|chave] [--acesso-codex=assinatura|chave] [--permitir-sessoes-ausentes]';
+
+function lerAcessoMigracao(valor: string): AcessoMigracao | null {
+  return valor === 'assinatura' || valor === 'chave' ? valor : null;
+}
+
+function executarMigracaoCompose(args: string[]): void {
+  const posicionais: string[] = [];
+  let pastaDadosDestino: string | undefined;
+  let acessoClaude: AcessoMigracao | undefined;
+  let acessoCodex: AcessoMigracao | undefined;
+  let permitirSessoesAusentes = false;
+
+  for (const arg of args) {
+    if (arg === '--permitir-sessoes-ausentes') {
+      permitirSessoesAusentes = true;
+    } else if (arg.startsWith('--dados=')) {
+      if (pastaDadosDestino !== undefined) {
+        console.error(USO_DE_MIGRAR);
+        process.exitCode = 64;
+        return;
+      }
+      pastaDadosDestino = arg.slice('--dados='.length);
+    } else if (arg.startsWith('--acesso-claude=')) {
+      const lido = lerAcessoMigracao(arg.slice('--acesso-claude='.length));
+      if (!lido || acessoClaude !== undefined) {
+        console.error(USO_DE_MIGRAR);
+        process.exitCode = 64;
+        return;
+      }
+      acessoClaude = lido;
+    } else if (arg.startsWith('--acesso-codex=')) {
+      const lido = lerAcessoMigracao(arg.slice('--acesso-codex='.length));
+      if (!lido || acessoCodex !== undefined) {
+        console.error(USO_DE_MIGRAR);
+        process.exitCode = 64;
+        return;
+      }
+      acessoCodex = lido;
+    } else if (arg.startsWith('--')) {
+      console.error(USO_DE_MIGRAR);
+      process.exitCode = 64;
+      return;
+    } else {
+      posicionais.push(arg);
+    }
+  }
+
+  const [origem, destino] = posicionais;
+  if (posicionais.length !== 2 || !origem || !destino || !pastaDadosDestino) {
+    console.error(USO_DE_MIGRAR);
+    process.exitCode = 64;
+    return;
+  }
+
+  try {
+    const resumo = migrarBackupCompose({
+      origem,
+      destino,
+      pastaDadosDestino,
+      acessoPadrao: {
+        ...(acessoClaude ? { 'claude-code': acessoClaude } : {}),
+        ...(acessoCodex ? { codex: acessoCodex } : {}),
+      },
+      permitirSessoesAusentes,
+    });
+    console.log(`Backup isolado migrado em ${resumo.arquivo}`);
+    console.log(`${resumo.bytes} bytes, sha256 ${resumo.tarSha256}`);
+    console.log(
+      `esquema ${resumo.versaoDoEsquema}, ${resumo.bots} bot(s), ${resumo.mensagens} mensagem(ns), ${resumo.aparelhosAtivos} aparelho(s) ativo(s), banco sha256 ${resumo.bancoSha256}`,
+    );
+    console.log(
+      `sessões migradas: ${resumo.sessoesMigradas.claude} Claude Code, ${resumo.sessoesMigradas.codex} Codex (${resumo.referenciasConversa} conversa(s), ${resumo.referenciasTarefa} tarefa(s), ${resumo.arquivosTrabalho} arquivo(s) de trabalho)`,
+    );
+    if (resumo.sessoesAusentes > 0) {
+      console.log(`sessões ausentes no backup de origem: ${resumo.sessoesAusentes}`);
+    }
+    if (resumo.arquivosNaoAtribuidos.claude > 0 || resumo.arquivosNaoAtribuidos.codex > 0) {
+      console.log(
+        `arquivos sem atribuição preservados só no backup legado: ${resumo.arquivosNaoAtribuidos.claude} Claude Code, ${resumo.arquivosNaoAtribuidos.codex} Codex`,
+      );
+    }
+    console.log(`Próximo passo no host Linux: sh deploy/restaurar.sh --isolado ${pastaDadosDestino} ${resumo.arquivo}`);
+  } catch (erro) {
+    const conhecido = erro instanceof MigracaoRecusada || erro instanceof EsquemaMaisNovo;
+    console.error(conhecido ? erro.message : `Migração não concluída: ${erro instanceof Error ? erro.message : 'erro desconhecido'}`);
+    process.exitCode = 1;
+  }
+}
 
 function copiarBanco(banco: Banco, destino: string | undefined): void {
   if (!destino) {
@@ -522,6 +623,8 @@ if (comando === 'manter-assinatura') {
   }
 } else if (comando === 'conferir-banco') {
   conferirArquivoDoBanco(argumento);
+} else if (comando === 'migrar-compose-para-isolado') {
+  executarMigracaoCompose(process.argv.slice(3));
 } else if (comando === 'julgar') {
   await julgar(lerEnvOuSair(), process.argv.slice(3));
 } else if (comando === 'saude') {

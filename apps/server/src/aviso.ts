@@ -1,4 +1,4 @@
-import { ESPERA_APROVACAO_MS, type Aprovacao, type Tarefa } from '@awikabot/core';
+import { ESPERA_APROVACAO_MS, type Aprovacao, type AprovacaoGoogle, type Tarefa } from '@awikabot/core';
 import type { Banco } from './banco';
 import { obterBot } from './bots';
 import { enderecosDeAviso, esquecerEnderecoDeAviso } from './dispositivos';
@@ -97,7 +97,7 @@ export class AvisoPush {
   }
 
   /** Nunca rejeita. Devolve quantos avisos o serviço aceitou, para o teste e o log. */
-  async avisarPedido(aprovacao: Aprovacao): Promise<number> {
+  async avisarPedido(aprovacao: Aprovacao | AprovacaoGoogle): Promise<number> {
     return this.avisar(
       aprovacao.botId,
       (nome) => ({

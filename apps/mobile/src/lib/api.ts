@@ -1,26 +1,41 @@
 import {
   EsquemaAprovacao,
+  EsquemaAprovacaoGoogle,
   EsquemaBot,
   EsquemaCatalogo,
+  EsquemaDesconexaoGoogle,
+  EsquemaIntegracaoGoogle,
   EsquemaListaAprovacoes,
+  EsquemaListaAprovacoesGoogle,
   EsquemaListaBots,
   EsquemaListaMensagens,
   EsquemaListaPendencias,
+  EsquemaPermissoesGoogleDoBot,
+  EsquemaRespostaInicioOAuthGoogle,
   EsquemaRespostaPareamento,
   EsquemaRespostaTurno,
   type Aprovacao,
+  type AprovacaoGoogle,
+  type AtualizarPermissoesGoogleDoBot,
   type AvisoDoDispositivo,
   type Bot,
   type BotEdicao,
   type BotEntrada,
   type Catalogo,
+  type ConclusaoOAuthGoogle,
   type DecisaoAprovacao,
+  type DesconexaoGoogle,
+  type InicioOAuthGoogle,
+  type IntegracaoGoogle,
   type ListaAprovacoes,
+  type ListaAprovacoesGoogle,
   type ListaBots,
   type ListaMensagens,
   type ListaPendencias,
   type PedidoPareamento,
   type PedidoTurno,
+  type PermissoesGoogleDoBot,
+  type RespostaInicioOAuthGoogle,
   type RespostaPareamento,
   type RespostaTurno,
 } from '@awikabot/core';
@@ -85,6 +100,22 @@ export interface Api {
   registrarAviso(aviso: AvisoDoDispositivo): Promise<void>;
   /** Esquece no servidor o endereço de aviso push deste aparelho. */
   esquecerAviso(): Promise<void>;
+  /** Estado da integração Google no servidor (`GET /v1/integracoes/google`). Nunca traz tokens. */
+  integracaoGoogle(): Promise<IntegracaoGoogle>;
+  /** Inicia o fluxo OAuth PKCE S256 no servidor (`POST /v1/integracoes/google/oauth/iniciar`). */
+  iniciarOAuthGoogle(pedido: InicioOAuthGoogle): Promise<RespostaInicioOAuthGoogle>;
+  /** Conclui o fluxo OAuth trocando código e estado no servidor (`POST /v1/integracoes/google/oauth/concluir`). */
+  concluirOAuthGoogle(pedido: ConclusaoOAuthGoogle): Promise<IntegracaoGoogle>;
+  /** Desconecta a conta Google e invalida tokens e aprovações (`DELETE /v1/integracoes/google`). */
+  desconectarGoogle(): Promise<DesconexaoGoogle>;
+  /** Permissões Google configuradas para um bot (`GET /v1/bots/:id/integracoes/google`). */
+  permissoesGoogleDoBot(botId: string): Promise<PermissoesGoogleDoBot>;
+  /** Salva permissões leitura/escrita por serviço de um bot (`PUT /v1/bots/:id/integracoes/google`). */
+  atualizarPermissoesGoogleDoBot(botId: string, pedido: AtualizarPermissoesGoogleDoBot): Promise<PermissoesGoogleDoBot>;
+  /** Ações externas Google aguardando aprovação humana (`GET /v1/integracoes/google/aprovacoes`). */
+  listarAprovacoesGoogle(): Promise<ListaAprovacoesGoogle>;
+  /** Aprova ou nega uma ação externa Google (`POST /v1/integracoes/google/aprovacoes/:id`). */
+  decidirAprovacaoGoogle(id: string, decisao: DecisaoAprovacao): Promise<AprovacaoGoogle>;
 }
 
 /** O que basta para falar com o servidor em nome de um aparelho. */
@@ -250,6 +281,46 @@ export function criarApi(opcoes: OpcoesApi): Api {
 
     async esquecerAviso() {
       exigirSucesso(await pedir('DELETE', '/v1/dispositivo/aviso'));
+    },
+
+    async integracaoGoogle() {
+      const { status, texto } = await pedir('GET', '/v1/integracoes/google');
+      return ler(EsquemaIntegracaoGoogle, status, texto);
+    },
+
+    async iniciarOAuthGoogle(pedido) {
+      const { status, texto } = await pedir('POST', '/v1/integracoes/google/oauth/iniciar', pedido);
+      return ler(EsquemaRespostaInicioOAuthGoogle, status, texto);
+    },
+
+    async concluirOAuthGoogle(pedido) {
+      const { status, texto } = await pedir('POST', '/v1/integracoes/google/oauth/concluir', pedido);
+      return ler(EsquemaIntegracaoGoogle, status, texto);
+    },
+
+    async desconectarGoogle() {
+      const { status, texto } = await pedir('DELETE', '/v1/integracoes/google');
+      return ler(EsquemaDesconexaoGoogle, status, texto);
+    },
+
+    async permissoesGoogleDoBot(botId) {
+      const { status, texto } = await pedir('GET', `${bot(botId)}/integracoes/google`);
+      return ler(EsquemaPermissoesGoogleDoBot, status, texto);
+    },
+
+    async atualizarPermissoesGoogleDoBot(botId, pedido) {
+      const { status, texto } = await pedir('PUT', `${bot(botId)}/integracoes/google`, pedido);
+      return ler(EsquemaPermissoesGoogleDoBot, status, texto);
+    },
+
+    async listarAprovacoesGoogle() {
+      const { status, texto } = await pedir('GET', '/v1/integracoes/google/aprovacoes');
+      return ler(EsquemaListaAprovacoesGoogle, status, texto);
+    },
+
+    async decidirAprovacaoGoogle(id, decisao) {
+      const { status, texto } = await pedir('POST', `/v1/integracoes/google/aprovacoes/${encodeURIComponent(id)}`, decisao);
+      return ler(EsquemaAprovacaoGoogle, status, texto);
     },
 
     // Fora da regra da sessão: quem chama já vai esquecer esta credencial, com ou sem resposta.

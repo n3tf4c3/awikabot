@@ -232,6 +232,8 @@ export function aplicarEvento(estado: EstadoConversa, botId: string, evento: Eve
     case 'esteira_mudou':
     case 'rotina_salva':
     case 'rotina_apagada':
+    case 'google_aprovacao_pedida':
+    case 'google_aprovacao_resolvida':
       return estado;
   }
 }

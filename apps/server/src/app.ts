@@ -15,10 +15,14 @@ import {
   EsquemaBotEdicao,
   EsquemaBotEntrada,
   EsquemaAvisoDoDispositivo,
+  EsquemaAtualizarPermissoesGoogleDoBot,
   EsquemaChaveDoMotor,
+  EsquemaConclusaoOAuthGoogle,
   EsquemaDecisaoAprovacao,
   EsquemaEscolhaDeAcesso,
+  EsquemaInicioOAuthGoogle,
   EsquemaMovimentoDaTarefa,
+  EsquemaOperacaoGoogle,
   EsquemaParadaDaTarefa,
   EsquemaPedidoPareamento,
   EsquemaPedidoTurno,
@@ -72,6 +76,7 @@ import {
 } from './dispositivos';
 import type { Esteira } from './esteira';
 import { FilaDeEventos, type Barramento, type LimitesDaFila } from './eventos';
+import type { ErroIntegracaoGoogle, GestorIntegracaoGoogle } from './google';
 import { listarPendencias } from './pendencias';
 import {
   apagarRotina,
@@ -120,6 +125,8 @@ export interface Dependencias {
   limitador: LimitadorDeTentativas;
   /** O acesso de cada motor (`acessos.ts`). Sem ele, as rotas de `/v1/motores` respondem 404. */
   acessos?: AcessosDosMotores;
+  /** Plano de controle e conector isolado da integração Google (`google.ts`). */
+  google?: GestorIntegracaoGoogle;
   /** Motores ainda não prontos em que este servidor aceita criar bot (`AWIKA_MOTORES_EM_PROVA`). */
   motoresEmProva?: readonly string[];
   /** Intervalo do sinal de vida do fluxo de eventos. Menor nos testes. */
@@ -184,7 +191,7 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
     try {
       deps.banco
         .prepare(
-          'SELECT (SELECT 1 FROM dispositivos LIMIT 1), (SELECT 1 FROM codigos_pareamento LIMIT 1), (SELECT 1 FROM bots LIMIT 1), (SELECT 1 FROM mensagens LIMIT 1), (SELECT 1 FROM aprovacoes LIMIT 1), (SELECT 1 FROM templates LIMIT 1), (SELECT 1 FROM ambientes LIMIT 1), (SELECT 1 FROM tarefas LIMIT 1), (SELECT 1 FROM tarefa_passagens LIMIT 1), (SELECT 1 FROM rotinas LIMIT 1), (SELECT 1 FROM rotina_execucoes LIMIT 1), (SELECT 1 FROM canais LIMIT 1), (SELECT 1 FROM pedidos_canal LIMIT 1), (SELECT 1 FROM etapas_canal LIMIT 1), (SELECT 1 FROM fluxos_canal LIMIT 1), (SELECT 1 FROM perfis_bot LIMIT 1)',
+          'SELECT (SELECT 1 FROM dispositivos LIMIT 1), (SELECT 1 FROM codigos_pareamento LIMIT 1), (SELECT 1 FROM bots LIMIT 1), (SELECT 1 FROM mensagens LIMIT 1), (SELECT 1 FROM aprovacoes LIMIT 1), (SELECT 1 FROM templates LIMIT 1), (SELECT 1 FROM ambientes LIMIT 1), (SELECT 1 FROM tarefas LIMIT 1), (SELECT 1 FROM tarefa_passagens LIMIT 1), (SELECT 1 FROM rotinas LIMIT 1), (SELECT 1 FROM rotina_execucoes LIMIT 1), (SELECT 1 FROM canais LIMIT 1), (SELECT 1 FROM pedidos_canal LIMIT 1), (SELECT 1 FROM etapas_canal LIMIT 1), (SELECT 1 FROM fluxos_canal LIMIT 1), (SELECT 1 FROM perfis_bot LIMIT 1), (SELECT 1 FROM integracao_google LIMIT 1), (SELECT 1 FROM bot_permissoes_google LIMIT 1), (SELECT 1 FROM google_aprovacoes LIMIT 1)',
         )
         .get();
     } catch {
@@ -756,6 +763,117 @@ export function criarApp(deps: Dependencias): Hono<AmbienteDoHono> {
     if (resultado === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
     if (resultado === 'ja_resolvida') return c.json({ erro: 'ja_resolvida' }, 409);
     return c.json(resultado);
+  });
+
+  // --- Integração com serviços do Google ------------------------------------
+
+  const statusErroGoogle = (erro: ErroIntegracaoGoogle): 400 | 403 | 409 | 502 | 503 => {
+    switch (erro) {
+      case 'redirect_invalido':
+      case 'estado_oauth_invalido':
+      case 'operacao_invalida':
+      case 'resumo_obrigatorio':
+        return 400;
+      case 'permissao_negada':
+      case 'escopo_google_insuficiente':
+      case 'aprovacao_invalida':
+        return 403;
+      case 'conta_desconectada':
+      case 'token_google_invalido':
+        return 409;
+      case 'oauth_nao_configurado':
+        return 503;
+      case 'troca_oauth_falhou':
+      case 'provedor_indisponivel':
+      case 'resposta_insegura':
+        return 502;
+    }
+  };
+
+  app.get('/v1/integracoes/google', (c) => {
+    if (!deps.google) return c.json({ erro: 'nao_encontrado' }, 404);
+    return c.json(deps.google.estado());
+  });
+
+  app.post('/v1/integracoes/google/oauth/iniciar', async (c) => {
+    if (!deps.google) return c.json({ erro: 'nao_encontrado' }, 404);
+    const corpo = await lerCorpo(c, EsquemaInicioOAuthGoogle);
+    if ('resposta' in corpo) return corpo.resposta;
+    const inicio = deps.google.iniciarOAuth(corpo.dados);
+    if (!inicio.ok) return c.json({ erro: inicio.erro }, statusErroGoogle(inicio.erro));
+    return c.json(inicio.dados, 201);
+  });
+
+  app.post('/v1/integracoes/google/oauth/concluir', async (c) => {
+    if (!deps.google) return c.json({ erro: 'nao_encontrado' }, 404);
+    const corpo = await lerCorpo(c, EsquemaConclusaoOAuthGoogle);
+    if ('resposta' in corpo) return corpo.resposta;
+    const conclusao = await deps.google.concluirOAuth(corpo.dados);
+    if (!conclusao.ok) return c.json({ erro: conclusao.erro }, statusErroGoogle(conclusao.erro));
+    return c.json(conclusao.integracao);
+  });
+
+  app.delete('/v1/integracoes/google', async (c) => {
+    if (!deps.google) return c.json({ erro: 'nao_encontrado' }, 404);
+    const pendentesAntes = deps.google.listarAprovacoesPendentes();
+    const desconexao = await deps.google.desconectar();
+    for (const pendente of pendentesAntes) {
+      deps.barramento.publicar({
+        tipo: 'google_aprovacao_resolvida',
+        aprovacao: { ...pendente, estado: 'expirada' },
+      });
+    }
+    return c.json(desconexao);
+  });
+
+  app.get('/v1/integracoes/google/aprovacoes', (c) => {
+    if (!deps.google) return c.json({ erro: 'nao_encontrado' }, 404);
+    return c.json({ aprovacoes: deps.google.listarAprovacoesPendentes() });
+  });
+
+  app.post('/v1/integracoes/google/aprovacoes/:id', async (c) => {
+    if (!deps.google) return c.json({ erro: 'nao_encontrado' }, 404);
+    const corpo = await lerCorpo(c, EsquemaDecisaoAprovacao);
+    if ('resposta' in corpo) return corpo.resposta;
+    const resultado = deps.google.decidirAprovacao(c.req.param('id'), corpo.dados.decisao, c.get('dispositivo').id);
+    if (resultado === 'nao_encontrado') return c.json({ erro: 'nao_encontrado' }, 404);
+    if (resultado === 'ja_resolvida') return c.json({ erro: 'ja_resolvida' }, 409);
+    deps.barramento.publicar({ tipo: 'google_aprovacao_resolvida', aprovacao: resultado });
+    return c.json(resultado);
+  });
+
+  app.get('/v1/bots/:id/integracoes/google', (c) => {
+    if (!deps.google) return c.json({ erro: 'nao_encontrado' }, 404);
+    const bot = obterBot(deps.banco, c.req.param('id'));
+    if (!bot) return c.json({ erro: 'nao_encontrado' }, 404);
+    return c.json({ botId: bot.id, permissoes: deps.google.permissoesDoBot(bot.id) });
+  });
+
+  app.put('/v1/bots/:id/integracoes/google', async (c) => {
+    if (!deps.google) return c.json({ erro: 'nao_encontrado' }, 404);
+    const corpo = await lerCorpo(c, EsquemaAtualizarPermissoesGoogleDoBot);
+    if ('resposta' in corpo) return corpo.resposta;
+    const bot = obterBot(deps.banco, c.req.param('id'));
+    if (!bot) return c.json({ erro: 'nao_encontrado' }, 404);
+    const atualizadas = deps.google.atualizarPermissoesDoBot(bot.id, corpo.dados.permissoes);
+    if (atualizadas === 'duplicado') return c.json({ erro: 'dados_invalidos' }, 400);
+    const botAtualizado = obterBot(deps.banco, bot.id);
+    if (botAtualizado) deps.barramento.publicar({ tipo: 'bot_salvo', bot: botDoContrato(botAtualizado) });
+    return c.json({ botId: bot.id, permissoes: atualizadas });
+  });
+
+  app.post('/v1/bots/:id/integracoes/google/executar', async (c) => {
+    if (!deps.google) return c.json({ erro: 'nao_encontrado' }, 404);
+    const corpo = await lerCorpo(c, EsquemaOperacaoGoogle);
+    if ('resposta' in corpo) return corpo.resposta;
+    const bot = obterBot(deps.banco, c.req.param('id'));
+    if (!bot) return c.json({ erro: 'nao_encontrado' }, 404);
+    const execucao = await deps.google.executarOperacao(bot.id, corpo.dados);
+    if (!execucao.ok) return c.json({ erro: execucao.erro }, statusErroGoogle(execucao.erro));
+    if (execucao.resultado.estado === 'aguardando_aprovacao' && execucao.resultado.aprovacao) {
+      deps.barramento.publicar({ tipo: 'google_aprovacao_pedida', aprovacao: execucao.resultado.aprovacao });
+    }
+    return c.json(execucao.resultado, execucao.resultado.estado === 'aguardando_aprovacao' ? 202 : 200);
   });
 
   app.get('/v1/eventos', (c) => {

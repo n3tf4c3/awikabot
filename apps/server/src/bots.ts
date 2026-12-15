@@ -1,5 +1,6 @@
-import { MOTOR_PADRAO, type Bot, type Especialidade, type BotEdicao, type BotEntrada, type ModoDeAcesso } from '@awikabot/core';
+import { MOTOR_PADRAO, type Bot, type Especialidade, type BotEdicao, type BotEntrada, type ModoDeAcesso, type ServicoGoogle } from '@awikabot/core';
 import type { Banco } from './banco';
+import { mapaServicosAtivosDosBots, servicosAtivosDoBot } from './google';
 import { novoId } from './ids';
 
 import { especialidade } from './profissoes';
@@ -37,6 +38,7 @@ export interface BotInterno {
   /** Como este bot roda o motor dele; `null` segue o acesso escolhido para o motor (`acessos.ts`). */
   acesso: ModoDeAcesso | null;
   sessaoMotor: string | null;
+  servicosGoogle?: ServicoGoogle[];
   criadoEm: number;
   atualizadoEm: number;
 }
@@ -44,9 +46,10 @@ export interface BotInterno {
 const COLUNAS = 'id, nome, instrucoes, modelo, motor, esforco, cor, acesso, sessao_motor, criado_em, atualizado_em, p.funcao, p.titulo, p.versao, p.proxima';
 const JUNCAO = 'FROM bots LEFT JOIN perfis_bot p ON p.bot_id = bots.id';
 
-function deLinha(linha: LinhaBot): BotInterno {
+function deLinha(linha: LinhaBot, servicosGoogle?: ServicoGoogle[]): BotInterno {
   return {
     ...(linha.funcao ? { especialidade: especialidade(linha.funcao, linha.titulo, linha.proxima, linha.versao) } : {}),
+    ...(servicosGoogle && servicosGoogle.length > 0 ? { servicosGoogle } : {}),
     id: linha.id,
     nome: linha.nome,
     instrucoes: linha.instrucoes,
@@ -65,6 +68,7 @@ function deLinha(linha: LinhaBot): BotInterno {
 export function paraContrato(bot: BotInterno, turnoAtivo: boolean, tarefaAtiva: string | null = null): Bot {
   return {
     ...(bot.especialidade ? { especialidade: bot.especialidade } : {}),
+    ...(bot.servicosGoogle && bot.servicosGoogle.length > 0 ? { servicosGoogle: bot.servicosGoogle } : {}),
     id: bot.id,
     nome: bot.nome,
     instrucoes: bot.instrucoes,
@@ -82,12 +86,13 @@ export function paraContrato(bot: BotInterno, turnoAtivo: boolean, tarefaAtiva: 
 
 export function listarBots(banco: Banco): BotInterno[] {
   const linhas = banco.prepare(`SELECT ${COLUNAS} ${JUNCAO} ORDER BY criado_em, id`).all() as unknown as LinhaBot[];
-  return linhas.map(deLinha);
+  const servicos = mapaServicosAtivosDosBots(banco);
+  return linhas.map((linha) => deLinha(linha, servicos.get(linha.id)));
 }
 
 export function obterBot(banco: Banco, id: string): BotInterno | null {
   const linha = banco.prepare(`SELECT ${COLUNAS} ${JUNCAO} WHERE id = ?`).get(id) as unknown as LinhaBot | undefined;
-  return linha ? deLinha(linha) : null;
+  return linha ? deLinha(linha, servicosAtivosDoBot(banco, linha.id)) : null;
 }
 
 /** Sem motor, esforço, cor nem acesso, como o esquema: o motor padrão, o esforço padrão, a cor automática e o acesso do motor. */

@@ -76,6 +76,7 @@ mod testes {
             especialidade: None,
             turno_ativo: false,
             tarefa_ativa: None,
+            servicos_google: None,
         }
     }
 

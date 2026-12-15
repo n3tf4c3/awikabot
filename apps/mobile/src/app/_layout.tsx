@@ -41,6 +41,7 @@ export default function LayoutRaiz() {
         <Stack.Protected guard={pareado} redirectTo="/parear">
           <Stack.Screen name="index" options={{ title: 'Bots' }} />
           <Stack.Screen name="pendencias" options={{ title: 'Precisa de você' }} />
+          <Stack.Screen name="google" options={{ title: 'Integrações Google' }} />
           <Stack.Screen name="bots/novo" options={{ title: 'Novo bot' }} />
           <Stack.Screen name="bots/[id]/index" options={{ title: 'Conversa' }} />
           <Stack.Screen name="bots/[id]/editar" options={{ title: 'Editar bot' }} />

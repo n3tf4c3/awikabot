@@ -1,4 +1,4 @@
-import type { Aprovacao, Bot, Evento, ListaMensagens, ListaPendencias, RespostaTurno } from '@awikabot/core';
+import type { Aprovacao, AprovacaoGoogle, Bot, Evento, ListaMensagens, ListaPendencias, RespostaTurno } from '@awikabot/core';
 import {
   APROVACOES_VAZIAS,
   aplicarDecisao,
@@ -53,6 +53,8 @@ export interface EstadoDados {
   readonly cargaDeAprovacoes: CargaDeAprovacoes;
   /** O que espera a pessoa fora os pedidos: as tarefas em Revisão e em Falhou e a fila parada. */
   readonly pendencias: EstadoPendencias;
+  /** Aprovações externas Google pendentes, mantidas ao vivo pelo fluxo de eventos. */
+  readonly aprovacoesGoogle: readonly AprovacaoGoogle[];
   readonly conexao: Conexao;
 }
 
@@ -75,6 +77,7 @@ export type AcaoDados =
   | { tipo: 'pendencias_falharam' }
   /** O servidor é anterior à rota: a lista fica só com os pedidos de aprovação. */
   | { tipo: 'pendencias_sem_rota' }
+  | { tipo: 'aprovacoes_google_carregadas'; aprovacoes: readonly AprovacaoGoogle[] }
   | { tipo: 'evento'; evento: Evento }
   | { tipo: 'conexao'; conexao: Conexao };
 
@@ -85,6 +88,7 @@ export const DADOS_INICIAIS: EstadoDados = {
   aprovacoes: APROVACOES_VAZIAS,
   cargaDeAprovacoes: 'carregando',
   pendencias: PENDENCIAS_VAZIAS,
+  aprovacoesGoogle: [],
   conexao: 'conectando',
 };
 
@@ -128,6 +132,14 @@ function aplicarEventoAosDados(estado: EstadoDados, evento: Evento): EstadoDados
     case 'aprovacao_pedida':
     case 'aprovacao_resolvida':
       return { ...estado, aprovacoes: aplicarEventoDeAprovacao(estado.aprovacoes, evento) };
+    case 'google_aprovacao_pedida': {
+      const filtradas = estado.aprovacoesGoogle.filter((item) => item.id !== evento.aprovacao.id);
+      return { ...estado, aprovacoesGoogle: [...filtradas, evento.aprovacao] };
+    }
+    case 'google_aprovacao_resolvida': {
+      const filtradas = estado.aprovacoesGoogle.filter((item) => item.id !== evento.aprovacao.id);
+      return filtradas.length === estado.aprovacoesGoogle.length ? estado : { ...estado, aprovacoesGoogle: filtradas };
+    }
     case 'ressincronizar': {
       const conversas = Object.fromEntries(
         Object.entries(estado.conversas).map(([botId, conversa]) => [botId, aplicarEvento(conversa, botId, evento)] as const),
@@ -214,6 +226,8 @@ export function redutorDados(estado: EstadoDados, acao: AcaoDados): EstadoDados 
       return estado.pendencias.carga === 'falhou' ? estado : { ...estado, pendencias: { ...estado.pendencias, carga: 'falhou' } };
     case 'pendencias_sem_rota':
       return estado.pendencias.carga === 'sem_rota' ? estado : { ...estado, pendencias: { ...estado.pendencias, carga: 'sem_rota' } };
+    case 'aprovacoes_google_carregadas':
+      return { ...estado, aprovacoesGoogle: acao.aprovacoes };
     case 'evento':
       return aplicarEventoAosDados(estado, acao.evento);
     case 'conexao':

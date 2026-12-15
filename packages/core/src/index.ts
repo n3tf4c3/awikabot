@@ -53,6 +53,10 @@ export const LIMITES = {
   execucoesPorRotina: 100,
   /** O nome de um fuso da IANA, como `America/Sao_Paulo`. */
   fuso: 64,
+  /** Destino ou identificador de recurso numa operação Google (e-mail, calendário, arquivo). */
+  destinoGoogle: 240,
+  /** Número máximo de parâmetros tipados numa operação Google. */
+  parametrosGoogle: 20,
 } as const;
 
 /** Quanto tempo um pedido de aprovação espera pela pessoa antes de ser negado sozinho. */
@@ -211,6 +215,11 @@ export type ChaveDoMotor = z.infer<typeof EsquemaChaveDoMotor>;
 
 // --- Bots -------------------------------------------------------------------
 
+/** Serviços do Google suportados no plano de controle, em ordem fixa de exibição. */
+export const SERVICOS_GOOGLE = ['gmail', 'calendar', 'drive', 'docs', 'slides', 'sheets'] as const;
+export type ServicoGoogle = (typeof SERVICOS_GOOGLE)[number];
+export const EsquemaServicoGoogle = z.enum(SERVICOS_GOOGLE);
+
 const NomeBot = z.string().trim().min(1).max(LIMITES.nomeBot);
 const Instrucoes = z.string().max(LIMITES.instrucoes);
 
@@ -310,6 +319,8 @@ export const EsquemaBot = z.object({
    * anterior a este campo não o manda.
    */
   tarefaAtiva: Id.nullable().default(null),
+  /** Serviços Google com ao menos leitura ou escrita habilitada para este bot. Ausente quando nenhum. */
+  servicosGoogle: z.array(EsquemaServicoGoogle).optional(),
 });
 export type Bot = z.infer<typeof EsquemaBot>;
 
@@ -920,6 +931,145 @@ export type ExecucaoDeRotina = z.infer<typeof EsquemaExecucaoDeRotina>;
 export const EsquemaListaExecucoes = z.object({ execucoes: z.array(EsquemaExecucaoDeRotina) });
 export type ListaExecucoes = z.infer<typeof EsquemaListaExecucoes>;
 
+// --- Integração com serviços do Google --------------------------------------
+
+/** Operações tipadas aceitas pelo conector isolado do Google, separadas por modo. */
+export const OPERACOES_GOOGLE = {
+  gmail: { leitura: ['listar'], escrita: ['enviar'] },
+  calendar: { leitura: ['listar_eventos'], escrita: ['criar_evento', 'editar_evento'] },
+  drive: { leitura: ['listar'], escrita: ['compartilhar'] },
+  docs: { leitura: ['ler'], escrita: ['editar'] },
+  slides: { leitura: ['ler'], escrita: ['editar'] },
+  sheets: { leitura: ['ler'], escrita: ['editar'] },
+} as const;
+
+export const EsquemaEstadoServicoGoogle = z.object({
+  servico: EsquemaServicoGoogle,
+  nome: z.string().min(1).max(60),
+  leituraConcedida: z.boolean(),
+  escritaConcedida: z.boolean(),
+  escopoLeitura: z.string().min(1).max(200),
+  escopoEscrita: z.string().min(1).max(200),
+  descricaoLeitura: z.string().min(1).max(240),
+  descricaoEscrita: z.string().min(1).max(240),
+});
+export type EstadoServicoGoogle = z.infer<typeof EsquemaEstadoServicoGoogle>;
+
+/** Estado da conexão Google do servidor (`GET /v1/integracoes/google`). Nunca leva tokens. */
+export const EsquemaIntegracaoGoogle = z.object({
+  conectada: z.boolean(),
+  oauthConfigurado: z.boolean(),
+  versaoConexao: z.number().int().nonnegative(),
+  contaRotulo: z.string().min(1).max(120).nullable(),
+  conectadaEm: Instante.nullable(),
+  servicosConectados: z.number().int().nonnegative(),
+  servicos: z.array(EsquemaEstadoServicoGoogle),
+});
+export type IntegracaoGoogle = z.infer<typeof EsquemaIntegracaoGoogle>;
+
+export const EsquemaSolicitacaoServicoGoogle = z.object({
+  servico: EsquemaServicoGoogle,
+  leitura: z.boolean(),
+  escrita: z.boolean(),
+});
+export type SolicitacaoServicoGoogle = z.infer<typeof EsquemaSolicitacaoServicoGoogle>;
+
+/** Corpo de `POST /v1/integracoes/google/oauth/iniciar`: quais serviços e modos pedir no consentimento. */
+export const EsquemaInicioOAuthGoogle = z
+  .object({
+    servicos: z.array(EsquemaSolicitacaoServicoGoogle).min(1).max(SERVICOS_GOOGLE.length),
+    redirectUri: z.string().trim().min(1).max(512),
+  })
+  .refine((dados) => dados.servicos.some((item) => item.leitura || item.escrita), {
+    message: 'selecione ao menos uma permissão de leitura ou escrita',
+  });
+export type InicioOAuthGoogle = z.infer<typeof EsquemaInicioOAuthGoogle>;
+
+export const EsquemaRespostaInicioOAuthGoogle = z.object({
+  urlAutorizacao: z.string().min(1).max(4096),
+  estado: z.string().min(16).max(128),
+  escoposSolicitados: z.array(z.string().min(1).max(200)),
+  expiraEm: Instante,
+});
+export type RespostaInicioOAuthGoogle = z.infer<typeof EsquemaRespostaInicioOAuthGoogle>;
+
+/** Corpo de `POST /v1/integracoes/google/oauth/concluir`. Leva o código OAuth de uso único. */
+export const EsquemaConclusaoOAuthGoogle = z.object({
+  codigo: z.string().trim().min(4).max(2048),
+  estado: z.string().trim().min(16).max(128),
+});
+export type ConclusaoOAuthGoogle = z.infer<typeof EsquemaConclusaoOAuthGoogle>;
+
+export const EsquemaDesconexaoGoogle = z.object({
+  desconectada: z.boolean(),
+  revogacaoRemota: z.boolean(),
+  aprovacoesExpiradas: z.number().int().nonnegative(),
+});
+export type DesconexaoGoogle = z.infer<typeof EsquemaDesconexaoGoogle>;
+
+export const EsquemaPermissaoGoogleDoBot = z.object({
+  servico: EsquemaServicoGoogle,
+  leitura: z.boolean(),
+  escrita: z.boolean(),
+});
+export type PermissaoGoogleDoBot = z.infer<typeof EsquemaPermissaoGoogleDoBot>;
+
+export const EsquemaPermissoesGoogleDoBot = z.object({
+  botId: Id,
+  permissoes: z.array(EsquemaPermissaoGoogleDoBot),
+});
+export type PermissoesGoogleDoBot = z.infer<typeof EsquemaPermissoesGoogleDoBot>;
+
+export const EsquemaAtualizarPermissoesGoogleDoBot = z.object({
+  permissoes: z.array(EsquemaSolicitacaoServicoGoogle).min(1).max(SERVICOS_GOOGLE.length),
+});
+export type AtualizarPermissoesGoogleDoBot = z.infer<typeof EsquemaAtualizarPermissoesGoogleDoBot>;
+
+export const EsquemaParametroGoogle = z.object({
+  chave: z.string().trim().min(1).max(64).regex(/^[a-zA-Z0-9_.-]+$/),
+  valor: z.string().max(4000),
+});
+export type ParametroGoogle = z.infer<typeof EsquemaParametroGoogle>;
+
+/** Corpo de `POST /v1/bots/:id/integracoes/google/executar`: operação tipada pelo conector isolado. */
+export const EsquemaOperacaoGoogle = z.object({
+  servico: EsquemaServicoGoogle,
+  modo: z.enum(['leitura', 'escrita']),
+  operacao: z.string().regex(/^[a-z][a-z0-9_]{0,39}$/),
+  destino: z.string().trim().min(1).max(LIMITES.destinoGoogle),
+  resumoAcao: z.string().trim().min(1).max(LIMITES.resumoAprovacao).optional(),
+  aprovacaoId: Id.optional(),
+  parametros: z.array(EsquemaParametroGoogle).max(LIMITES.parametrosGoogle).optional(),
+});
+export type OperacaoGoogle = z.infer<typeof EsquemaOperacaoGoogle>;
+
+export const EsquemaAprovacaoGoogle = z.object({
+  id: Id,
+  botId: Id,
+  versaoConexao: z.number().int().nonnegative(),
+  servico: EsquemaServicoGoogle,
+  operacao: z.string().min(1).max(40),
+  destino: z.string().min(1).max(LIMITES.destinoGoogle),
+  resumo: z.string().min(1).max(LIMITES.resumoAprovacao),
+  estado: z.enum(['pendente', 'aprovada', 'negada', 'consumida', 'expirada']),
+  criadaEm: Instante,
+  expiraEm: Instante,
+  resolvidaEm: Instante.nullable(),
+});
+export type AprovacaoGoogle = z.infer<typeof EsquemaAprovacaoGoogle>;
+
+export const EsquemaListaAprovacoesGoogle = z.object({
+  aprovacoes: z.array(EsquemaAprovacaoGoogle),
+});
+export type ListaAprovacoesGoogle = z.infer<typeof EsquemaListaAprovacoesGoogle>;
+
+export const EsquemaResultadoOperacaoGoogle = z.object({
+  estado: z.enum(['executada', 'aguardando_aprovacao']),
+  resumo: z.string().min(1).max(LIMITES.resumoAprovacao),
+  aprovacao: EsquemaAprovacaoGoogle.optional(),
+});
+export type ResultadoOperacaoGoogle = z.infer<typeof EsquemaResultadoOperacaoGoogle>;
+
 // --- Eventos (GET /v1/eventos, text/event-stream) ---------------------------
 
 /**
@@ -946,6 +1096,10 @@ export const EsquemaEvento = z.discriminatedUnion('tipo', [
   z.object({ tipo: z.literal('aprovacao_pedida'), aprovacao: EsquemaAprovacao }),
   /** A aprovação saiu de `pendente`: alguém decidiu, o prazo venceu ou o turno acabou. */
   z.object({ tipo: z.literal('aprovacao_resolvida'), aprovacao: EsquemaAprovacao }),
+  /** Uma ação externa Google aguarda aprovação humana. */
+  z.object({ tipo: z.literal('google_aprovacao_pedida'), aprovacao: EsquemaAprovacaoGoogle }),
+  /** Uma aprovação externa Google foi decidida, consumida ou expirada. */
+  z.object({ tipo: z.literal('google_aprovacao_resolvida'), aprovacao: EsquemaAprovacaoGoogle }),
   z.object({ tipo: z.literal('template_salvo'), template: EsquemaTemplate }),
   z.object({ tipo: z.literal('template_apagado'), templateId: Id }),
   z.object({ tipo: z.literal('ambiente_salvo'), ambiente: EsquemaAmbiente }),

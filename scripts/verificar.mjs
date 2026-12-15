@@ -173,6 +173,8 @@ if (!motorReal) {
     AWIKA_AVISO_PUSH: enderecoDoServicoDePush,
     // O limite que o F8 confere: quatro turnos rodam, o quinto espera a vaga.
     AWIKA_TURNOS_SIMULTANEOS: '4',
+    // Identificador fictício para exercitar o início do fluxo OAuth PKCE do F14 (sem chamadas externas).
+    AWIKA_GOOGLE_CLIENT_ID: 'cliente-google-verificar',
   };
   // O simulado só usa credenciais fictícias do seu próprio diretório descartável.
   delete ambiente.AWIKA_ISOLAMENTO;
@@ -1285,6 +1287,59 @@ try {
             exclusao.status === 204 && avisou && doDisparo.length === 3 && preservou
               && grupo?.length === 3 && grupo.every((antes) => antes && depois.some((t) => t.id === antes.id && !t.canal?.deRotina)),
             `exclusão ${exclusao.status}, aviso ${avisou}, etapas ${doDisparo.length}`);
+
+          // F14: plano de controle Google no servidor empacotado (auth, PKCE, permissões por bot e trava desconectada).
+          const googleSemToken = await pedir('/v1/integracoes/google');
+          const googleEstado = await pedir('/v1/integracoes/google', { token });
+          registrar('F14', 'a integração Google exige token e devolve os seis serviços desconectados',
+            googleSemToken.status === 401 && googleEstado.status === 200
+              && googleEstado.corpo?.conectada === false && googleEstado.corpo?.oauthConfigurado === true
+              && googleEstado.corpo?.servicos?.length === 6 && googleEstado.corpo?.servicosConectados === 0,
+            `sem token ${googleSemToken.status}, estado ${googleEstado.status}, serviços ${googleEstado.corpo?.servicos?.length}`);
+
+          const oauthInvalido = await pedir('/v1/integracoes/google/oauth/iniciar', {
+            token,
+            corpo: { servicos: [{ servico: 'calendar', leitura: true, escrita: false }], redirectUri: 'http://externo.exemplo/cb' },
+          });
+          const oauthOk = await pedir('/v1/integracoes/google/oauth/iniciar', {
+            token,
+            corpo: {
+              servicos: [
+                { servico: 'calendar', leitura: true, escrita: false },
+                { servico: 'gmail', leitura: false, escrita: true },
+              ],
+              redirectUri: 'http://127.0.0.1:43210/cb',
+            },
+          });
+          const urlAuth = String(oauthOk.corpo?.urlAutorizacao ?? '');
+          registrar('F14', 'o início OAuth recusa redirect inseguro e gera PKCE S256 com os escopos pedidos',
+            oauthInvalido.status === 400 && oauthOk.status === 201
+              && urlAuth.includes('code_challenge_method=S256') && oauthOk.corpo?.escoposSolicitados?.length === 2,
+            `redirect inseguro ${oauthInvalido.status}, início ${oauthOk.status}, escopos ${oauthOk.corpo?.escoposSolicitados?.length}`);
+
+          const salvarPerm = await pedir(`/v1/bots/${botId}/integracoes/google`, {
+            token,
+            metodo: 'PUT',
+            corpo: {
+              permissoes: [
+                { servico: 'calendar', leitura: true, escrita: false },
+                { servico: 'gmail', leitura: false, escrita: true },
+              ],
+            },
+          });
+          const botsComGoogle = (await pedir('/v1/bots', { token })).corpo?.bots ?? [];
+          const botGoogle = botsComGoogle.find((b) => b.id === botId);
+          const outroBotGoogle = botsComGoogle.find((b) => b.id !== botId);
+          const execSemConta = await pedir(`/v1/bots/${botId}/integracoes/google/executar`, {
+            token,
+            corpo: { servico: 'calendar', modo: 'leitura', operacao: 'listar_eventos', destino: 'primary' },
+          });
+          registrar('F14', 'permissões Google ficam só no bot escolhido e execução bloqueia sem conta conectada',
+            salvarPerm.status === 200
+              && JSON.stringify(botGoogle?.servicosGoogle) === JSON.stringify(['gmail', 'calendar'])
+              && outroBotGoogle?.servicosGoogle === undefined
+              && execSemConta.status === 409 && execSemConta.corpo?.erro === 'conta_desconectada',
+            `salvar ${salvarPerm.status}, bot ${JSON.stringify(botGoogle?.servicosGoogle)}, execução ${execSemConta.status}`);
         }
       }
     }

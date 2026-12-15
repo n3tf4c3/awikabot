@@ -54,6 +54,16 @@ const RESPOSTAS: Record<string, ZodType> = {
   ListaRotinas: core.EsquemaListaRotinas,
   ExecucaoDeRotina: core.EsquemaExecucaoDeRotina,
   ListaExecucoes: core.EsquemaListaExecucoes,
+  ServicoGoogle: core.EsquemaServicoGoogle,
+  EstadoServicoGoogle: core.EsquemaEstadoServicoGoogle,
+  IntegracaoGoogle: core.EsquemaIntegracaoGoogle,
+  RespostaInicioOAuthGoogle: core.EsquemaRespostaInicioOAuthGoogle,
+  DesconexaoGoogle: core.EsquemaDesconexaoGoogle,
+  PermissaoGoogleDoBot: core.EsquemaPermissaoGoogleDoBot,
+  PermissoesGoogleDoBot: core.EsquemaPermissoesGoogleDoBot,
+  AprovacaoGoogle: core.EsquemaAprovacaoGoogle,
+  ListaAprovacoesGoogle: core.EsquemaListaAprovacoesGoogle,
+  ResultadoOperacaoGoogle: core.EsquemaResultadoOperacaoGoogle,
   Evento: core.EsquemaEvento,
 };
 
@@ -90,6 +100,13 @@ const PEDIDOS: Record<string, ZodType> = {
   ModoDeAcesso: core.EsquemaModoDeAcesso,
   EscolhaDeAcesso: core.EsquemaEscolhaDeAcesso,
   ChaveDoMotor: core.EsquemaChaveDoMotor,
+  ServicoGoogle: core.EsquemaServicoGoogle,
+  SolicitacaoServicoGoogle: core.EsquemaSolicitacaoServicoGoogle,
+  InicioOAuthGoogle: core.EsquemaInicioOAuthGoogle,
+  ConclusaoOAuthGoogle: core.EsquemaConclusaoOAuthGoogle,
+  AtualizarPermissoesGoogleDoBot: core.EsquemaAtualizarPermissoesGoogleDoBot,
+  ParametroGoogle: core.EsquemaParametroGoogle,
+  OperacaoGoogle: core.EsquemaOperacaoGoogle,
 };
 
 /**
@@ -97,7 +114,7 @@ const PEDIDOS: Record<string, ZodType> = {
  * campo, e nunca o valor: um log, um `assert` ou um `dbg!` de quem guarda o tipo não leva o segredo
  * para um arquivo nem para o terminal. Tipo novo com segredo entra aqui.
  */
-const SEM_VALOR_NA_DEPURACAO: ReadonlySet<string> = new Set(['ChaveDoMotor', 'PerfilProfissional']);
+const SEM_VALOR_NA_DEPURACAO: ReadonlySet<string> = new Set(['ChaveDoMotor', 'PerfilProfissional', 'ConclusaoOAuthGoogle']);
 
 const emSnake = (nome: string): string => nome.replace(/[A-Z]/g, (letra) => `_${letra.toLowerCase()}`);
 const emCamel = (nome: string): string => nome.replace(/_([a-z0-9])/g, (_tudo, letra: string) => letra.toUpperCase());

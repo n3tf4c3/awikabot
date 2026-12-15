@@ -188,6 +188,7 @@ mod testes {
             especialidade: None,
             turno_ativo: false,
             tarefa_ativa: None,
+            servicos_google: None,
         };
         let catalogo = catalogo();
         assert_eq!(rotulo_do_bot(Some(&catalogo), &bot("claude-code", None)), "Scout · Claude Code · modelo padrão");

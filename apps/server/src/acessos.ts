@@ -77,7 +77,7 @@ export class AcessosDosMotores {
       const pasta = lstatSync(this.opcoes.pasta, { throwIfNoEntry: false });
       if (!pasta) return false;
       // Uma queda pode deixar um arquivo parcial com a chave. Basta o nome, sem abrir o conteúdo.
-      if (!pasta.isDirectory() || readdirSync(this.opcoes.pasta).some((nome) => /^chave-/i.test(nome))) return true;
+      if (!pasta.isDirectory() || readdirSync(this.opcoes.pasta).some((nome) => /^chave-/i.test(nome) || nome === 'google')) return true;
       const codex = lstatSync(this.casaDoCodex(), { throwIfNoEntry: false });
       return !!codex && (!codex.isDirectory() || !!lstatSync(path.join(this.casaDoCodex(), 'auth.json'), { throwIfNoEntry: false }));
     } catch {

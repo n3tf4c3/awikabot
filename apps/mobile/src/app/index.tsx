@@ -12,7 +12,9 @@ import { useListaBots } from '@/hooks/use-lista-bots';
 import { usePendencias } from '@/hooks/use-pendencias';
 import { useSessao } from '@/hooks/use-sessao';
 import { rotuloDaSituacao, situacaoDoBot, type SituacaoDoBot } from '@/lib/aprovacoes';
+import { resumoDosServicosDoBot } from '@/lib/google';
 import { desparearAparelho } from '@/lib/pareamento';
+import { useSelecao } from '@/provedores/dados';
 import { api, guardaSessao } from '@/servicos';
 import { cores, espaco } from '@/tema';
 
@@ -29,6 +31,7 @@ function confirmarDespareamento(servidor: string, aoConfirmar: () => void): void
 
 function LinhaBot({ bot, situacao, aoAbrir }: { bot: Bot; situacao: SituacaoDoBot | null; aoAbrir: (id: string) => void }) {
   const rotulo = situacao === null ? null : rotuloDaSituacao(situacao);
+  const googleResumo = resumoDosServicosDoBot(bot.servicosGoogle);
   return (
     <Pressable
       accessibilityRole="button"
@@ -41,6 +44,11 @@ function LinhaBot({ bot, situacao, aoAbrir }: { bot: Bot; situacao: SituacaoDoBo
       {bot.modelo !== null ? (
         <Text style={estilos.detalhe} numberOfLines={1}>
           {bot.modelo}
+        </Text>
+      ) : null}
+      {googleResumo !== null ? (
+        <Text style={estilos.detalhe} numberOfLines={1}>
+          {googleResumo}
         </Text>
       ) : null}
       {rotulo !== null ? (
@@ -85,6 +93,7 @@ export default function ListaDeBots() {
   const margens = useSafeAreaInsets();
   const { sessao } = useSessao();
   const { bots, aprovacoes, erro, atualizando, atualizar } = useListaBots();
+  const aprovacoesGoogle = useSelecao((estado) => estado.aprovacoesGoogle);
   const [despareando, definirDespareando] = useState(false);
 
   const abrir = (id: string): void => router.push({ pathname: '/bots/[id]', params: { id } });
@@ -118,6 +127,30 @@ export default function ListaDeBots() {
         }}
       />
       <EntradaPendencias aoAbrir={() => router.push('/pendencias')} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={
+          aprovacoesGoogle.length > 0
+            ? `Integrações Google, ${aprovacoesGoogle.length} ação externa aguardando aprovação`
+            : 'Integrações Google'
+        }
+        accessibilityHint="Conectar conta Google, definir permissões por bot e aprovar ações externas"
+        onPress={() => router.push('/google')}
+        style={({ pressed }) => [estilos.entrada, pressed && estilos.linhaPressionada]}>
+        <View style={estilos.entradaTexto}>
+          <Text style={estilos.nome}>Integrações Google</Text>
+          <Text style={estilos.detalhe}>
+            {aprovacoesGoogle.length > 0
+              ? `${aprovacoesGoogle.length} ação externa aguardando aprovação`
+              : 'Gmail, Agenda, Drive, Docs, Slides e Sheets'}
+          </Text>
+        </View>
+        {aprovacoesGoogle.length > 0 ? (
+          <View style={estilos.contagem}>
+            <Text style={estilos.contagemTexto}>{aprovacoesGoogle.length}</Text>
+          </View>
+        ) : null}
+      </Pressable>
       {erro !== null ? (
         <View style={estilos.aviso}>
           <Aviso texto={erro} />

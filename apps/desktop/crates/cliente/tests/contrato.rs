@@ -2843,3 +2843,80 @@ fn paginacao_de_tarefas_arquivadas_e_fallback_para_servidor_anterior() {
     assert_eq!(fallback.tarefas.len(), 1);
     assert_eq!(fallback.tarefas[0].id, "tarefaantiga0001");
 }
+
+#[test]
+fn integracao_google_pelo_cliente_contra_o_servidor() {
+    use awikabot_cliente::contrato::{
+        AtualizarPermissoesGoogleDoBot, ConclusaoOAuthGoogle, InicioOAuthGoogle, OperacaoGoogle, OperacaoGoogleModo, ServicoGoogle,
+        SolicitacaoServicoGoogle,
+    };
+
+    // O segredo do código OAuth nunca aparece em `{:?}`.
+    let conclusao = ConclusaoOAuthGoogle { codigo: "codigo-secreto-oauth".into(), estado: "estado-secreto-oauth-1234".into() };
+    let depuracao = format!("{conclusao:?}");
+    assert!(!depuracao.contains("codigo-secreto-oauth"));
+    assert!(!depuracao.contains("estado-secreto-oauth"));
+
+    let servidor = ServidorDeTeste::subir_com(&[("AWIKA_GOOGLE_CLIENT_ID", "cliente-ficticio-contrato")]);
+    let aparelho = Aparelho::parear(&servidor);
+    let (api, credencial) = (&aparelho.api, &aparelho.credencial);
+
+    let estado = api.integracao_google(credencial).expect("estado inicial do Google");
+    assert!(!estado.conectada);
+    assert!(estado.oauth_configurado);
+    assert_eq!(estado.servicos_conectados, 0);
+    assert_eq!(estado.servicos.len(), 6);
+
+    let inicio = api
+        .iniciar_oauth_google(
+            credencial,
+            &InicioOAuthGoogle {
+                servicos: vec![SolicitacaoServicoGoogle { servico: ServicoGoogle::Calendar, leitura: true, escrita: false }],
+                redirect_uri: "http://127.0.0.1:43210/callback".into(),
+            },
+        )
+        .expect("iniciar OAuth PKCE");
+    assert!(inicio.url_autorizacao.contains("code_challenge_method=S256"));
+    assert_eq!(inicio.escopos_solicitados.len(), 1);
+
+    let bot = aparelho.criar_bot("Agendador");
+    assert_eq!(bot.servicos_google, None);
+    let permissoes = api.permissoes_google_do_bot(credencial, &bot.id).expect("permissões iniciais");
+    assert_eq!(permissoes.permissoes.len(), 6);
+    assert!(permissoes.permissoes.iter().all(|p| !p.leitura && !p.escrita));
+
+    let atualizadas = api
+        .atualizar_permissoes_google_do_bot(
+            credencial,
+            &bot.id,
+            &AtualizarPermissoesGoogleDoBot {
+                permissoes: vec![SolicitacaoServicoGoogle { servico: ServicoGoogle::Calendar, leitura: true, escrita: false }],
+            },
+        )
+        .expect("atualizar permissões");
+    assert!(atualizadas.permissoes.iter().any(|p| p.servico == ServicoGoogle::Calendar && p.leitura && !p.escrita));
+
+    // O bot na lista passa a exibir os serviços Google ativos.
+    let bots = api.listar_bots(credencial).expect("listar bots").bots;
+    assert_eq!(bots.iter().find(|b| b.id == bot.id).and_then(|b| b.servicos_google.clone()), Some(vec![ServicoGoogle::Calendar]));
+
+    // Sem conta conectada, a execução é recusada com 409 conta_desconectada.
+    let execucao = api.executar_operacao_google(
+        credencial,
+        &bot.id,
+        &OperacaoGoogle {
+            servico: ServicoGoogle::Calendar,
+            modo: OperacaoGoogleModo::Leitura,
+            operacao: "listar_eventos".into(),
+            destino: "primary".into(),
+            resumo_acao: None,
+            aprovacao_id: None,
+            parametros: None,
+        },
+    );
+    assert_eq!(execucao, Err(recusa(409, "conta_desconectada")));
+
+    assert!(api.listar_aprovacoes_google(credencial).expect("aprovações pendentes").aprovacoes.is_empty());
+    let desconectada = api.desconectar_google(credencial).expect("desconectar");
+    assert!(desconectada.desconectada);
+}

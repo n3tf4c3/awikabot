@@ -28,7 +28,9 @@ describe('contrato em Rust', () => {
     expect(gerado).toContain('f.debug_struct("ChaveDoMotor").field("chave", &format_args!("<oculto>")).finish()');
     expect(gerado).toContain('impl std::fmt::Debug for PerfilProfissional {');
     expect(gerado).toContain('.field("memoria", &format_args!("<oculto>"))');
-    expect(gerado.match(/impl std::fmt::Debug for /g)).toHaveLength(2);
+    expect(gerado).toContain('impl std::fmt::Debug for ConclusaoOAuthGoogle {');
+    expect(gerado).toContain('.field("codigo", &format_args!("<oculto>")).field("estado", &format_args!("<oculto>"))');
+    expect(gerado.match(/impl std::fmt::Debug for /g)).toHaveLength(3);
     expect(gerado).toContain('#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]\n#[serde(rename_all = "camelCase")]\npub struct EscolhaDeAcesso {');
   });
 

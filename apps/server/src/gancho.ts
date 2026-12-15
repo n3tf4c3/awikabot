@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { Hono } from 'hono';
-import { ESPERA_APROVACAO_MS, LIMITES } from '@awikabot/core';
+import { ESPERA_APROVACAO_MS, EsquemaOperacaoGoogle, LIMITES } from '@awikabot/core';
 import type { GestorDeAprovacoes } from './aprovacoes';
 import type { AcessosDosMotores } from './acessos';
+import type { Barramento } from './eventos';
+import type { GestorIntegracaoGoogle } from './google';
 import { novoToken } from './ids';
 import { avaliarFerramenta, avaliarFerramentaDoDecisor, exigeTerminal, FERRAMENTA_DA_RESPOSTA, TERMINAL_BLOQUEADO } from './politica';
 
@@ -79,12 +81,20 @@ export interface RespostaDoGancho {
   motivo: string;
 }
 
+export type RespostaGoogleDoTurno = { ok: true; resumo: string } | { ok: false; erro: string };
+
 /**
- * Onde o gancho do motor pergunta se pode usar uma ferramenta. Este app escuta só em
- * loopback, numa porta que não é publicada. O token do turno deixa pedir uma aprovação;
- * aprovar só quem tem token de aparelho, pela API.
+ * Onde o gancho do motor pergunta se pode usar uma ferramenta (ou executar uma operação tipada no
+ * conector isolado do Google). Este app escuta só em loopback, numa porta que não é publicada. O
+ * token do turno deixa pedir uma aprovação; aprovar só quem tem token de aparelho, pela API.
  */
-export function criarAppDoGancho(deps: { ganchos: Ganchos; aprovacoes: GestorDeAprovacoes | null }): Hono {
+export function criarAppDoGancho(deps: {
+  ganchos: Ganchos;
+  aprovacoes: GestorDeAprovacoes | null;
+  google?: GestorIntegracaoGoogle | null;
+  barramento?: Barramento | null;
+  prazoAprovacaoGoogleMs?: number;
+}): Hono {
   const app = new Hono();
 
   app.post('/gancho', async (c) => {
@@ -138,6 +148,68 @@ export function criarAppDoGancho(deps: { ganchos: Ganchos; aprovacoes: GestorDeA
         ? { decisao: 'allow', motivo: 'aprovado pela pessoa' }
         : { decisao: 'deny', motivo: 'negado pela pessoa, ou sem resposta a tempo' },
     );
+  });
+
+  /**
+   * Ponte segura de um turno autenticado para o conector isolado do Google.
+   *
+   * Fronteiras de segurança:
+   * - `botId` vem exclusivamente do token do turno (nunca do corpo), impedindo herança na delegação;
+   * - turnos de decisor (juiz/bot revisor) são sempre recusados;
+   * - nenhum token OAuth nem resposta bruta do provedor sai daqui (só um resumo fechado e sanitizado);
+   * - qualquer operação de escrita ignora `aprovacaoId` vindo do turno, cria um pedido pendente,
+   *   publica o evento/aviso para a pessoa decidir por aparelho pareado, bloqueia até a decisão e
+   *   consome a aprovação atomicamente uma única vez (cancelando se o turno encerrar antes).
+   */
+  app.post('/google/executar', async (c) => {
+    const token = c.req.header('x-awika-turno') ?? '';
+    const turno = deps.ganchos.obter(token);
+    if (!turno) return c.json<RespostaGoogleDoTurno>({ ok: false, erro: 'turno_desconhecido' }, 401);
+    if ('decisor' in turno) return c.json<RespostaGoogleDoTurno>({ ok: false, erro: 'decisor_sem_google' }, 403);
+    if (!deps.google) return c.json<RespostaGoogleDoTurno>({ ok: false, erro: 'integracao_indisponivel' }, 404);
+
+    let bruto: unknown;
+    try {
+      bruto = await c.req.json();
+    } catch {
+      return c.json<RespostaGoogleDoTurno>({ ok: false, erro: 'json_invalido' }, 400);
+    }
+    const validado = EsquemaOperacaoGoogle.safeParse(bruto);
+    if (!validado.success) return c.json<RespostaGoogleDoTurno>({ ok: false, erro: 'dados_invalidos' }, 400);
+    if (deps.ganchos.obter(token) !== turno) return c.json<RespostaGoogleDoTurno>({ ok: false, erro: 'turno_encerrado' }, 401);
+
+    // Nunca aceita `aprovacaoId` vindo do turno: escrita sempre passa por aprovação humana fresca.
+    const pedido = { ...validado.data, aprovacaoId: undefined };
+
+    if (pedido.modo === 'leitura') {
+      const execucao = await deps.google.executarOperacao(turno.botId, pedido);
+      if (!execucao.ok) return c.json<RespostaGoogleDoTurno>({ ok: false, erro: execucao.erro }, 403);
+      return c.json<RespostaGoogleDoTurno>({ ok: true, resumo: execucao.resultado.resumo });
+    }
+
+    const pedidoAprovacao = await deps.google.executarOperacao(turno.botId, pedido);
+    if (!pedidoAprovacao.ok) return c.json<RespostaGoogleDoTurno>({ ok: false, erro: pedidoAprovacao.erro }, 403);
+    const aprovacao = pedidoAprovacao.resultado.aprovacao;
+    if (!aprovacao) return c.json<RespostaGoogleDoTurno>({ ok: false, erro: 'aprovacao_invalida' }, 500);
+
+    deps.barramento?.publicar({ tipo: 'google_aprovacao_pedida', aprovacao });
+
+    const decisao = await deps.google.aguardarDecisao(aprovacao.id, deps.prazoAprovacaoGoogleMs ?? ESPERA_APROVACAO_MS);
+    if (deps.ganchos.obter(token) !== turno) {
+      const expirada = deps.google.expirarAprovacaoPendente(aprovacao.id);
+      if (expirada) deps.barramento?.publicar({ tipo: 'google_aprovacao_resolvida', aprovacao: expirada });
+      return c.json<RespostaGoogleDoTurno>({ ok: false, erro: 'turno_encerrado' }, 401);
+    }
+    if (decisao !== 'aprovada') {
+      if (decisao === 'expirada') {
+        deps.barramento?.publicar({ tipo: 'google_aprovacao_resolvida', aprovacao: { ...aprovacao, estado: 'expirada' } });
+      }
+      return c.json<RespostaGoogleDoTurno>({ ok: false, erro: decisao === 'negada' ? 'aprovacao_negada' : 'aprovacao_expirada' }, 403);
+    }
+
+    const execucao = await deps.google.executarOperacao(turno.botId, { ...pedido, aprovacaoId: aprovacao.id });
+    if (!execucao.ok) return c.json<RespostaGoogleDoTurno>({ ok: false, erro: execucao.erro }, 403);
+    return c.json<RespostaGoogleDoTurno>({ ok: true, resumo: execucao.resultado.resumo });
   });
 
   return app;
