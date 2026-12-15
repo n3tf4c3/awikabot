@@ -21,7 +21,7 @@ CLAUDE = "sessoes-isoladas/claude-code/assinatura/aaaaaaaaaaaaaaaa/conversa/proj
 CODEX = "sessoes-isoladas/codex/chave/bbbbbbbbbbbbbbbb/cccccccccccccccc/2026/12/b.jsonl"
 AGY = "sessoes-isoladas/antigravity/assinatura/aaaaaaaaaaaaaaaa/conversa/c.pb"
 TRABALHO = "trabalho/amb-cccccccccccccccc/ação do bot.md"
-LOGINS = ("acessos/claude-code", "acessos/codex/auth.json", "codex/auth.json",
+LOGINS = ("acessos/claude-code", "acessos/codex/auth.json", "acessos/google/tokens.json", "codex/auth.json",
           "claude/.credentials.json", ".gemini/antigravity-cli/antigravity-oauth-token", "acessos/chave-antigravity")
 SEGREDOS = (*LOGINS, "especialistas/ignorado", ".env")
 

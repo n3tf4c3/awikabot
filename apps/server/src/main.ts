@@ -30,7 +30,7 @@ import { criarJuiz } from './juiz';
 import { decidirNoGanchoDoAntigravity } from './configuracao-antigravity';
 import { codexGerenciadoInstalado, configuracaoDoCodexToml, requisitosDoCodexToml } from './configuracao-codex';
 import { configuracaoGerenciada, gerenciadaInstalada } from './configuracao-motor';
-import { criarAppDoGancho, executarGancho, Ganchos } from './gancho';
+import { criarAppDoGancho, executarGancho, executarGoogleCli, Ganchos } from './gancho';
 import { comAcesso, despacharPorMotor, type Motor } from './motor';
 import { criarMotorAntigravity } from './motor-antigravity';
 import { contextoProfissional, reconstituirPerfis } from './profissoes';
@@ -598,6 +598,11 @@ if (comando === 'manter-assinatura') {
 } else if (comando === 'gancho') {
   // Chamado pelo motor antes de cada ferramenta. Não abre o banco nem lê a configuração do servidor.
   await executarGancho(lerEnvDoGancho(process.env));
+} else if (comando === 'google-executar') {
+  // Chamado por um turno (local ou no contêiner isolado) para executar uma operação tipada no
+  // conector Google pelo canal do gancho. Não abre o banco nem lê credenciais OAuth.
+  const ok = await executarGoogleCli(lerEnvDoGancho(process.env));
+  process.exitCode = ok ? 0 : 1;
 } else if (comando === 'gancho-antigravity') {
   // Chamado pelo Antigravity antes de cada ferramenta. Decide só pelo nome dela, e no terminal
   // reescreve a linha do comando para ela partir da pasta do bot; sair sem dizer nada deixa o

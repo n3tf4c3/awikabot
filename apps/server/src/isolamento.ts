@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { VARIAVEL_DA_CHAVE } from './acessos';
 import { MOTOR_ANTIGRAVITY, MOTOR_CODEX } from './catalogo';
 import { CAMPO_ASSINATURAS, type Env, type MotorReal } from './env';
+import { TAMANHO_MAXIMO_PEDIDO_GOOGLE } from './gancho';
 import type { PedidoMotor } from './motor';
 
 export interface Isolamento {
@@ -84,6 +85,7 @@ const Evento = z.union([
   z.strictObject({ pronto: z.literal(1) }),
   z.strictObject({ texto: z.string() }),
   z.strictObject({ consulta: z.number().int().positive(), corpo: z.string() }),
+  z.strictObject({ google: z.number().int().positive(), corpo: z.string().max(TAMANHO_MAXIMO_PEDIDO_GOOGLE) }),
   z.strictObject({ fim: z.strictObject({
     estado: z.enum(['completa', 'parada', 'falhou']), texto: z.string(), sessao: z.string().nullable(),
     falha: z.enum(['login_claude', 'chave_claude']).optional(),
@@ -97,9 +99,21 @@ export function lerEvento(linha: string) {
   return Evento.parse(JSON.parse(linha));
 }
 
-export const Decisao = z.strictObject({
-  consulta: z.number().int().positive(), decisao: z.enum(['allow', 'deny']), motivo: z.string(),
-});
+export const RespostaGoogleIsolada = z.union([
+  z.strictObject({ ok: z.literal(true), resumo: z.string() }),
+  z.strictObject({ ok: z.literal(false), erro: z.string() }),
+]);
+
+export const Decisao = z.union([
+  z.strictObject({
+    consulta: z.number().int().positive(), decisao: z.enum(['allow', 'deny']), motivo: z.string(),
+  }),
+  z.strictObject({
+    google: z.number().int().positive(),
+    status: z.number().int().min(200).max(599),
+    resposta: RespostaGoogleIsolada,
+  }),
+]);
 
 function recusar(): never {
   throw new Error('O motor isolado não dispõe de uma montagem segura ou de acesso compatível.');
