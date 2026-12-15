@@ -23,7 +23,7 @@ import { opcoesIsoladas, perfilDoMotor, raizDaAssinatura, type Isolamento } from
 import { criarMotorIsolado } from './motor-isolado';
 import { Esteira } from './esteira';
 import { Barramento } from './eventos';
-import { GestorIntegracaoGoogle } from './google';
+import { expirarAprovacoesGoogleNaPartida, GestorIntegracaoGoogle } from './google';
 import { CATALOGO, esforcoValido, MOTOR_ANTIGRAVITY, MOTOR_CODEX, motorDoCatalogo, motorParaCriarBot } from './catalogo';
 import { EsquemaPergunta, subirEscada, type Pergunta } from './decisao';
 import { criarJuiz } from './juiz';
@@ -31,6 +31,7 @@ import { decidirNoGanchoDoAntigravity } from './configuracao-antigravity';
 import { codexGerenciadoInstalado, configuracaoDoCodexToml, requisitosDoCodexToml } from './configuracao-codex';
 import { configuracaoGerenciada, gerenciadaInstalada } from './configuracao-motor';
 import { criarAppDoGancho, executarGancho, executarGoogleCli, Ganchos } from './gancho';
+import { executarMcpGoogle } from './mcp-google';
 import { comAcesso, despacharPorMotor, type Motor } from './motor';
 import { criarMotorAntigravity } from './motor-antigravity';
 import { contextoProfissional, reconstituirPerfis } from './profissoes';
@@ -152,6 +153,7 @@ function servir(env: Env, banco: Banco): void {
   const { acessos, motor } = criarMotoresComAcesso(env);
   const interrompidas = marcarInterrompidas(banco);
   expirarPendentesNaPartida(banco);
+  expirarAprovacoesGoogleNaPartida(banco);
   // A tarefa que rodava vira falha da tentativa. Nada volta a rodar sozinho, nem ela, nem as da fila.
   const tarefasInterrompidas = marcarTarefasInterrompidas(banco);
   // A que esperava o juiz passa a esperar a pessoa: a revisão também não recomeça sozinha.
@@ -603,6 +605,10 @@ if (comando === 'manter-assinatura') {
   // conector Google pelo canal do gancho. Não abre o banco nem lê credenciais OAuth.
   const ok = await executarGoogleCli(lerEnvDoGancho(process.env));
   process.exitCode = ok ? 0 : 1;
+} else if (comando === 'mcp-google') {
+  // Servidor MCP stdio fechado expondo apenas a ferramenta tipada `google_executar` sobre o canal
+  // do gancho em loopback (local ou no contêiner isolado). Sem banco nem credenciais OAuth.
+  await executarMcpGoogle({ configuracao: lerEnvDoGancho(process.env), versao: pacote.version });
 } else if (comando === 'gancho-antigravity') {
   // Chamado pelo Antigravity antes de cada ferramenta. Decide só pelo nome dela, e no terminal
   // reescreve a linha do comando para ela partir da pasta do bot; sair sem dizer nada deixa o

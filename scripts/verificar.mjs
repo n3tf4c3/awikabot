@@ -1354,6 +1354,36 @@ try {
             cliSemEnv.status === 1 && saidaSemEnv?.ok === false && saidaSemEnv?.erro === 'gancho_sem_configuracao'
               && cliTokenInvalido.status === 1 && saidaTokenInvalido?.ok === false && saidaTokenInvalido?.erro === 'turno_desconhecido',
             `sem env: status ${cliSemEnv.status} (${saidaSemEnv?.erro}); token inválido: status ${cliTokenInvalido.status} (${saidaTokenInvalido?.erro})`);
+
+          const entradaMcp = [
+            JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+            JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: 3,
+              method: 'tools/call',
+              params: {
+                name: 'google_executar',
+                arguments: { servico: 'calendar', modo: 'leitura', operacao: 'listar_eventos', destino: 'primary' },
+              },
+            }),
+          ].join('\n') + '\n';
+          const mcpRes = comandoDoServidor(
+            ['mcp-google'],
+            { PATH: process.env.PATH ?? '', AWIKA_PORTA_GANCHO: String(local.ambiente.AWIKA_PORTA_GANCHO), AWIKA_TURNO_TOKEN: 'token-invalido' },
+            entradaMcp,
+          );
+          const mcpLinhas = (mcpRes.stdout ?? '').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+          const mcpInit = mcpLinhas.find((m) => m.id === 1);
+          const mcpTools = mcpLinhas.find((m) => m.id === 2)?.result?.tools ?? [];
+          const mcpCall = mcpLinhas.find((m) => m.id === 3)?.result;
+          registrar('F14', 'subcomando mcp-google expõe somente google_executar e falha fechado sem turno válido',
+            mcpRes.status === 0
+              && mcpInit?.result?.serverInfo?.name === 'awikabot-google'
+              && mcpTools.length === 1 && mcpTools[0]?.name === 'google_executar'
+              && !('aprovacaoId' in (mcpTools[0]?.inputSchema?.properties ?? {}))
+              && mcpCall?.isError === true && mcpCall?.content?.[0]?.text === 'Erro: turno_desconhecido',
+            `saída ${mcpRes.status}, ferramentas ${mcpTools.length}, chamada "${mcpCall?.content?.[0]?.text}"`);
         }
       }
     }
