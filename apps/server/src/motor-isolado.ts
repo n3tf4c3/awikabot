@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import type { Readable } from 'node:stream';
-import { executarGancho } from './gancho';
+import { chamarGoogleNoServidor, executarGancho } from './gancho';
 import { criarPlano, lerEvento, type Isolamento } from './isolamento';
 import type { Motor, PedidoMotor, ResultadoMotor } from './motor';
 
@@ -105,6 +105,15 @@ export function criarMotorIsolado(opcoes: Isolamento, ambiente: Record<string, s
             pedido.aoTexto(evento.texto);
           }
           else if ('fim' in evento) resultado = evento.fim;
+          else if ('google' in evento) {
+            const { google, corpo } = evento;
+            // Uma escrita no Google pode esperar aprovação humana. A parada e o fim do turno não esperam o cartão.
+            void chamarGoogleNoServidor(pedido.gancho, corpo).then((retorno) => {
+              if (!parado && !resultado && !processo.stdin.destroyed) {
+                processo.stdin.write(JSON.stringify({ google, status: retorno.status, resposta: retorno.resposta }) + '\n');
+              }
+            }).catch(() => { void remover(); });
+          }
           else {
             const { consulta, corpo } = evento;
             // Uma aprovação pode demorar. A parada e o fim do turno não esperam o cartão.

@@ -1340,6 +1340,20 @@ try {
               && outroBotGoogle?.servicosGoogle === undefined
               && execSemConta.status === 409 && execSemConta.corpo?.erro === 'conta_desconectada',
             `salvar ${salvarPerm.status}, bot ${JSON.stringify(botGoogle?.servicosGoogle)}, execução ${execSemConta.status}`);
+
+          const pedidoGoogleCli = '{"servico":"calendar","modo":"leitura","operacao":"listar_eventos","destino":"primary"}';
+          const cliSemEnv = comandoDoServidor(['google-executar'], { PATH: process.env.PATH ?? '' }, pedidoGoogleCli);
+          const cliTokenInvalido = comandoDoServidor(
+            ['google-executar'],
+            { PATH: process.env.PATH ?? '', AWIKA_PORTA_GANCHO: String(local.ambiente.AWIKA_PORTA_GANCHO), AWIKA_TURNO_TOKEN: 'token-invalido' },
+            pedidoGoogleCli,
+          );
+          const saidaSemEnv = cliSemEnv.stdout ? JSON.parse(cliSemEnv.stdout) : null;
+          const saidaTokenInvalido = cliTokenInvalido.stdout ? JSON.parse(cliTokenInvalido.stdout) : null;
+          registrar('F14', 'subcomando google-executar falha fechado sem ambiente ou com token de turno desconhecido',
+            cliSemEnv.status === 1 && saidaSemEnv?.ok === false && saidaSemEnv?.erro === 'gancho_sem_configuracao'
+              && cliTokenInvalido.status === 1 && saidaTokenInvalido?.ok === false && saidaTokenInvalido?.erro === 'turno_desconhecido',
+            `sem env: status ${cliSemEnv.status} (${saidaSemEnv?.erro}); token inválido: status ${cliTokenInvalido.status} (${saidaTokenInvalido?.erro})`);
         }
       }
     }

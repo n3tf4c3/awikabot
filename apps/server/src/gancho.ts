@@ -34,6 +34,7 @@ export type TurnoRegistrado = TurnoDeBot | TurnoDeDecisor;
 /** Liga cada turno em curso a um token que só o gancho daquele turno conhece. */
 export class Ganchos {
   private readonly turnos = new Map<string, TurnoRegistrado>();
+  private readonly cancelamentos = new Map<string, Set<() => void>>();
   private readonly acessos: AcessosDosMotores | undefined;
 
   constructor(acessos?: AcessosDosMotores) {
@@ -58,9 +59,47 @@ export class Ganchos {
     return token;
   }
 
+  /**
+   * Registra uma limpeza para rodar imediatamente quando o turno encerrar (por exemplo, expirar uma
+   * aprovação Google pendente para o cartão sair da tela na hora). Se o turno já encerrou, dispara
+   * imediatamente.
+   */
+  aoRemover(token: string, fn: () => void): () => void {
+    if (!this.turnos.has(token)) {
+      try {
+        fn();
+      } catch {
+        // Limpeza de turno encerrado nunca derruba o chamador.
+      }
+      return () => {};
+    }
+    let conjunto = this.cancelamentos.get(token);
+    if (!conjunto) {
+      conjunto = new Set();
+      this.cancelamentos.set(token, conjunto);
+    }
+    conjunto.add(fn);
+    return () => {
+      const atual = this.cancelamentos.get(token);
+      if (!atual) return;
+      atual.delete(fn);
+      if (atual.size === 0) this.cancelamentos.delete(token);
+    };
+  }
+
   remover(token: string): void {
     this.turnos.delete(token);
     this.acessos?.encerrarTurno(token);
+    const ouvintes = this.cancelamentos.get(token);
+    if (!ouvintes) return;
+    this.cancelamentos.delete(token);
+    for (const fn of ouvintes) {
+      try {
+        fn();
+      } catch {
+        // Uma limpeza com erro não impede as demais.
+      }
+    }
   }
 
   terminalBloqueado(): boolean {
@@ -82,6 +121,10 @@ export interface RespostaDoGancho {
 }
 
 export type RespostaGoogleDoTurno = { ok: true; resumo: string } | { ok: false; erro: string };
+
+/** Teto de entrada e saída no canal de turno para operações Google (em bytes UTF-8). */
+export const TAMANHO_MAXIMO_PEDIDO_GOOGLE = 64 * 1024;
+export const TAMANHO_MAXIMO_RESPOSTA_GOOGLE = 128 * 1024;
 
 /**
  * Onde o gancho do motor pergunta se pode usar uma ferramenta (ou executar uma operação tipada no
@@ -170,7 +213,11 @@ export function criarAppDoGancho(deps: {
 
     let bruto: unknown;
     try {
-      bruto = await c.req.json();
+      const texto = await c.req.text();
+      if (Buffer.byteLength(texto, 'utf8') > TAMANHO_MAXIMO_PEDIDO_GOOGLE) {
+        return c.json<RespostaGoogleDoTurno>({ ok: false, erro: 'pedido_grande_demais' }, 413);
+      }
+      bruto = JSON.parse(texto);
     } catch {
       return c.json<RespostaGoogleDoTurno>({ ok: false, erro: 'json_invalido' }, 400);
     }
@@ -194,10 +241,23 @@ export function criarAppDoGancho(deps: {
 
     deps.barramento?.publicar({ tipo: 'google_aprovacao_pedida', aprovacao });
 
-    const decisao = await deps.google.aguardarDecisao(aprovacao.id, deps.prazoAprovacaoGoogleMs ?? ESPERA_APROVACAO_MS);
-    if (deps.ganchos.obter(token) !== turno) {
-      const expirada = deps.google.expirarAprovacaoPendente(aprovacao.id);
+    let encerradoPeloTurno = false;
+    const desregistrar = deps.ganchos.aoRemover(token, () => {
+      encerradoPeloTurno = true;
+      const expirada = deps.google?.expirarAprovacaoPendente(aprovacao.id);
       if (expirada) deps.barramento?.publicar({ tipo: 'google_aprovacao_resolvida', aprovacao: expirada });
+    });
+    let decisao: 'aprovada' | 'negada' | 'expirada';
+    try {
+      decisao = await deps.google.aguardarDecisao(aprovacao.id, deps.prazoAprovacaoGoogleMs ?? ESPERA_APROVACAO_MS);
+    } finally {
+      desregistrar();
+    }
+    if (encerradoPeloTurno || deps.ganchos.obter(token) !== turno) {
+      if (!encerradoPeloTurno) {
+        const expirada = deps.google.expirarAprovacaoPendente(aprovacao.id);
+        if (expirada) deps.barramento?.publicar({ tipo: 'google_aprovacao_resolvida', aprovacao: expirada });
+      }
       return c.json<RespostaGoogleDoTurno>({ ok: false, erro: 'turno_encerrado' }, 401);
     }
     if (decisao !== 'aprovada') {
@@ -326,4 +386,107 @@ export async function consultarServidor(gancho: { porta: number; token: string }
   } catch {
     return false;
   }
+}
+
+/**
+ * Chama `POST /google/executar` no servidor do gancho em loopback. Usado pelo subcomando
+ * `google-executar` (local ou dentro do contêiner) e pelo repasse do `motor-isolado.ts` no host.
+ * Falha sempre fechado e nunca deixa passar campos fora do formato `{ ok, resumo | erro }`.
+ */
+export async function chamarGoogleNoServidor(
+  configuracao: { porta: number; token: string } | null,
+  corpo: string,
+  opcoes: { prazoMs?: number } = {},
+): Promise<{ status: number; resposta: RespostaGoogleDoTurno }> {
+  if (configuracao === null) {
+    return { status: 401, resposta: { ok: false, erro: 'gancho_sem_configuracao' } };
+  }
+  if (Buffer.byteLength(corpo, 'utf8') > TAMANHO_MAXIMO_PEDIDO_GOOGLE) {
+    return { status: 413, resposta: { ok: false, erro: 'pedido_grande_demais' } };
+  }
+
+  return await new Promise<{ status: number; resposta: RespostaGoogleDoTurno }>((fim) => {
+    let concluido = false;
+    const encerrar = (status: number, resposta: RespostaGoogleDoTurno): void => {
+      if (concluido) return;
+      concluido = true;
+      fim({ status, resposta });
+    };
+
+    const pedido = request(
+      {
+        host: '127.0.0.1',
+        port: configuracao.porta,
+        path: '/google/executar',
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-awika-turno': configuracao.token },
+      },
+      (resposta) => {
+        const codigo = typeof resposta.statusCode === 'number' && resposta.statusCode >= 200 && resposta.statusCode <= 599
+          ? resposta.statusCode
+          : 502;
+        const partes: Buffer[] = [];
+        let bytes = 0;
+        resposta.on('data', (parte: Buffer | string) => {
+          const bloco = Buffer.isBuffer(parte) ? parte : Buffer.from(parte, 'utf8');
+          bytes += bloco.length;
+          if (bytes > TAMANHO_MAXIMO_RESPOSTA_GOOGLE) {
+            encerrar(502, { ok: false, erro: 'resposta_grande_demais' });
+            pedido.destroy();
+            return;
+          }
+          partes.push(bloco);
+        });
+        resposta.on('end', () => {
+          try {
+            const lido = JSON.parse(Buffer.concat(partes).toString('utf8')) as Record<string, unknown>;
+            if (lido && typeof lido === 'object') {
+              if (lido.ok === true && typeof lido.resumo === 'string') {
+                encerrar(codigo, { ok: true, resumo: lido.resumo });
+                return;
+              }
+              if (lido.ok === false && typeof lido.erro === 'string' && lido.erro.length > 0) {
+                encerrar(codigo, { ok: false, erro: lido.erro });
+                return;
+              }
+            }
+          } catch {
+            // Resposta ilegível cai abaixo como falha fechada.
+          }
+          encerrar(502, { ok: false, erro: 'resposta_invalida' });
+        });
+      },
+    );
+
+    const relogio = setTimeout(() => {
+      encerrar(504, { ok: false, erro: 'servidor_google_sem_resposta' });
+      pedido.destroy();
+    }, opcoes.prazoMs ?? PRAZO_DO_PEDIDO_MS);
+    pedido.on('error', () => {
+      encerrar(502, { ok: false, erro: 'servidor_google_indisponivel' });
+    });
+    pedido.on('close', () => clearTimeout(relogio));
+    pedido.end(corpo);
+  });
+}
+
+/**
+ * Subcomando `google-executar`: lê a operação JSON pela entrada padrão, encaminha ao canal do
+ * gancho em loopback e imprime apenas `{ ok, resumo | erro }` na saída padrão.
+ */
+export async function executarGoogleCli(
+  configuracao: { porta: number; token: string } | null,
+  opcoes: { prazoMs?: number; escrever?: (saida: string) => void; lerEntrada?: () => string } = {},
+): Promise<boolean> {
+  const escrever = opcoes.escrever ?? ((saida: string) => process.stdout.write(saida));
+  let entrada = '';
+  try {
+    entrada = (opcoes.lerEntrada ?? (() => readFileSync(0, 'utf8')))();
+  } catch {
+    escrever(`${JSON.stringify({ ok: false, erro: 'entrada_indisponivel' })}\n`);
+    return false;
+  }
+  const { resposta } = await chamarGoogleNoServidor(configuracao, entrada, { prazoMs: opcoes.prazoMs });
+  escrever(`${JSON.stringify(resposta)}\n`);
+  return resposta.ok;
 }

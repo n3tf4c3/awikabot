@@ -14,7 +14,17 @@ import { criarCodigo, parear } from './dispositivos';
 import { configuracaoGerenciada, configuracaoPorOpcao, gerenciadaInstalada, PRAZO_DO_GANCHO_S } from './configuracao-motor';
 import { listarMensagensDaTarefa } from './conversa';
 import { Barramento } from './eventos';
-import { criarAppDoGancho, executarGancho, Ganchos, PRAZO_DO_PEDIDO_MS, type RespostaDoGancho, type RespostaGoogleDoTurno } from './gancho';
+import {
+  chamarGoogleNoServidor,
+  criarAppDoGancho,
+  executarGancho,
+  executarGoogleCli,
+  Ganchos,
+  PRAZO_DO_PEDIDO_MS,
+  TAMANHO_MAXIMO_PEDIDO_GOOGLE,
+  type RespostaDoGancho,
+  type RespostaGoogleDoTurno,
+} from './gancho';
 import { GestorIntegracaoGoogle } from './google';
 import { classificarFalha, prepararChamada } from './motor-claude-code';
 import { criarMotorDirigido, type TurnoDirigido } from './motor-dirigido';
@@ -469,7 +479,7 @@ describe('ponte segura de turno para o conector Google', () => {
       expect(esperaExpirar).toEqual({ status: 403, corpo: { ok: false, erro: 'aprovacao_expirada' } });
       expect(chamadasExternas).toHaveLength(2);
 
-      // 6. Se o turno encerrar enquanto espera, aprovar depois não executa nada.
+      // 6. Se o turno encerrar enquanto espera, expira a aprovação imediatamente e libera a requisição sem depender da decisão humana.
       const tokenCurto = ganchos.registrar({ botId: botAutorizado.id, mensagemId: 'm3', pasta: raiz });
       const esperaEncerrado = chamar(tokenCurto, {
         servico: 'gmail',
@@ -481,11 +491,22 @@ describe('ponte segura de turno para o conector Google', () => {
       await new Promise((ok) => setTimeout(ok, 20));
       const pendente4 = google.listarAprovacoesPendentes()[0]!;
       ganchos.remover(tokenCurto);
-      google.decidirAprovacao(pendente4.id, 'aprovar', pareado.dispositivo.id);
       expect(await esperaEncerrado).toEqual({ status: 401, corpo: { ok: false, erro: 'turno_encerrado' } });
+      expect(google.listarAprovacoesPendentes()).toHaveLength(0);
+      expect(eventos.some((e) => e.tipo === 'google_aprovacao_resolvida' && e.aprovacao?.id === pendente4.id)).toBe(true);
+      expect(google.decidirAprovacao(pendente4.id, 'aprovar', pareado.dispositivo.id)).toBe('ja_resolvida');
       expect(chamadasExternas).toHaveLength(2);
 
-      // 7. Desconectar a conta Google durante a espera desbloqueia e impede execução.
+      // 7. Corpo acima do teto de 64 KiB é recusado com 413.
+      const grande = await gancho.request('/google/executar', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-awika-turno': tokenOk },
+        body: JSON.stringify({ servico: 'calendar', modo: 'leitura', operacao: 'listar_eventos', destino: 'x'.repeat(TAMANHO_MAXIMO_PEDIDO_GOOGLE + 64) }),
+      });
+      expect(grande.status).toBe(413);
+      expect(await grande.json()).toEqual({ ok: false, erro: 'pedido_grande_demais' });
+
+      // 8. Desconectar a conta Google durante a espera desbloqueia e impede execução.
       const esperaDesconectar = chamar(tokenOk, {
         servico: 'gmail',
         modo: 'escrita',
@@ -503,5 +524,47 @@ describe('ponte segura de turno para o conector Google', () => {
       banco.close();
       rmSync(raiz, { recursive: true, force: true });
     }
+  });
+});
+
+describe('chamarGoogleNoServidor e executarGoogleCli', () => {
+  it('falha fechado sem configuração, com corpo acima do limite ou com resposta inválida/indisponível', async () => {
+    expect(await chamarGoogleNoServidor(null, '{}')).toEqual({ status: 401, resposta: { ok: false, erro: 'gancho_sem_configuracao' } });
+    expect(await chamarGoogleNoServidor({ porta: 1, token: 't' }, 'x'.repeat(TAMANHO_MAXIMO_PEDIDO_GOOGLE + 1))).toEqual({
+      status: 413,
+      resposta: { ok: false, erro: 'pedido_grande_demais' },
+    });
+
+    const portaMalformada = await subir((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('nao-json');
+    });
+    expect(await chamarGoogleNoServidor({ porta: portaMalformada, token: 't' }, '{}')).toEqual({
+      status: 502,
+      resposta: { ok: false, erro: 'resposta_invalida' },
+    });
+
+    const portaCamposExtras = await subir((req, res) => {
+      expect(req.url).toBe('/google/executar');
+      expect(req.headers['x-awika-turno']).toBe('token-ficticio');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, resumo: 'OK', access_token: 'nunca-vazar' }));
+    });
+    const limpo = await chamarGoogleNoServidor({ porta: portaCamposExtras, token: 'token-ficticio' }, '{"ok":1}');
+    expect(limpo).toEqual({ status: 200, resposta: { ok: true, resumo: 'OK' } });
+    expect(JSON.stringify(limpo)).not.toContain('nunca-vazar');
+
+    const saidas: string[] = [];
+    const okCli = await executarGoogleCli(
+      { porta: portaCamposExtras, token: 'token-ficticio' },
+      { lerEntrada: () => '{"servico":"calendar"}', escrever: (s) => saidas.push(s) },
+    );
+    expect(okCli).toBe(true);
+    expect(JSON.parse(saidas.join(''))).toEqual({ ok: true, resumo: 'OK' });
+
+    const saidasErro: string[] = [];
+    const erroCli = await executarGoogleCli(null, { lerEntrada: () => '{}', escrever: (s) => saidasErro.push(s) });
+    expect(erroCli).toBe(false);
+    expect(JSON.parse(saidasErro.join(''))).toEqual({ ok: false, erro: 'gancho_sem_configuracao' });
   });
 });

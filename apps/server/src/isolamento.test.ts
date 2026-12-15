@@ -6,7 +6,8 @@ import { MOTOR_PADRAO } from '@awikabot/core';
 import { ambienteDoPodman, lerEnv } from './env';
 import { Readable } from 'node:stream';
 import { linhas } from './motor-isolado';
-import { criarPlano, Inicio, lerEvento, opcoesIsoladas } from './isolamento';
+import { criarPlano, Decisao, Inicio, lerEvento, opcoesIsoladas } from './isolamento';
+import { TAMANHO_MAXIMO_PEDIDO_GOOGLE } from './gancho';
 import type { PedidoMotor } from './motor';
 
 const imagem = 'sha256:' + 'a'.repeat(64);
@@ -331,5 +332,28 @@ describe('turnos em contêiner', () => {
     for (const s of ['{}', 'ilegível', '{"decisao":"allow"}', '{"fim":{"texto":"abc"}}', '{"texto":"abc","fim":{}}']) {
       expect(() => lerEvento(s)).toThrow();
     }
+  });
+
+  it('valida o quadro tipado da ponte Google e recusa excesso de tamanho ou campos extras', () => {
+    expect(lerEvento(JSON.stringify({ google: 1, corpo: '{"servico":"calendar"}' }))).toEqual({
+      google: 1,
+      corpo: '{"servico":"calendar"}',
+    });
+    expect(() => lerEvento(JSON.stringify({ google: 0, corpo: '{}' }))).toThrow();
+    expect(() => lerEvento(JSON.stringify({ google: 1, corpo: '{}', extra: true }))).toThrow();
+    expect(() => lerEvento(JSON.stringify({ google: 1, corpo: 'x'.repeat(TAMANHO_MAXIMO_PEDIDO_GOOGLE + 1) }))).toThrow();
+
+    expect(Decisao.parse({ google: 1, status: 200, resposta: { ok: true, resumo: 'ok' } })).toEqual({
+      google: 1,
+      status: 200,
+      resposta: { ok: true, resumo: 'ok' },
+    });
+    expect(Decisao.parse({ google: 2, status: 403, resposta: { ok: false, erro: 'permissao_negada' } })).toEqual({
+      google: 2,
+      status: 403,
+      resposta: { ok: false, erro: 'permissao_negada' },
+    });
+    expect(() => Decisao.parse({ google: 1, status: 999, resposta: { ok: true, resumo: 'ok' } })).toThrow();
+    expect(() => Decisao.parse({ google: 1, status: 200, resposta: { ok: true, resumo: 'ok', token: 'vazar' } })).toThrow();
   });
 });
