@@ -2945,8 +2945,11 @@ fn integracoes_google_mostra_aviso_em_servidor_anterior(cx: &mut TestAppContext)
 #[gpui::test]
 fn integracoes_google_conclui_oauth_automaticamente_pelo_loopback_e_avisa_aprovacao_ao_vivo(cx: &mut TestAppContext) {
     use std::io::{Read, Write};
+    use std::sync::atomic::AtomicBool;
 
     let estado_oauth = "estado-loopback-gpui-01";
+    let liberar_sse = Arc::new(AtomicBool::new(false));
+    let liberar_sse_srv = liberar_sse.clone();
 
     let evento_sse = concat!(
         "id: e-1\n",
@@ -2958,6 +2961,10 @@ fn integracoes_google_conclui_oauth_automaticamente_pelo_loopback_e_avisa_aprova
         let mut partes = recebido.linha.split(' ');
         let (metodo, caminho) = (partes.next().unwrap_or_default(), partes.next().unwrap_or_default());
         if caminho.starts_with("/v1/eventos") {
+            let limite = Instant::now() + Duration::from_secs(5);
+            while !liberar_sse_srv.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < limite {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             RespostaFalsa::fluxo(evento_sse).segurando(Duration::from_secs(30))
         } else if metodo == "GET" && caminho == "/v1/integracoes/google" {
             RespostaFalsa::json(
@@ -3021,7 +3028,11 @@ fn integracoes_google_conclui_oauth_automaticamente_pelo_loopback_e_avisa_aprova
     cx.executor().allow_parking();
     let guardada = Sessao { servidor: servidor.base.clone(), ..sessao_sem_servidor() };
     let (janela, mut cx) = abrir(&cofre_com(&guardada), cx);
+    // Só libera o evento SSE depois que a janela já está fora da frente (evita corrida no macOS rápido).
     cx.deactivate_window();
+    cx.run_until_parked();
+    janela.read_with(&cx, |janela, _| assert!(!janela.na_frente));
+    liberar_sse.store(true, std::sync::atomic::Ordering::SeqCst);
     esperar(&mut cx, &janela, "aprovação Google recebida por evento ao vivo", |janela| {
         aberta(janela).is_some_and(|s| s.aprovacoes_google.len() == 1)
     });
