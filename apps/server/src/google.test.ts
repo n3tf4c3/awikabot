@@ -22,7 +22,7 @@ import { CATALOGO } from './catalogo';
 import { criarCodigo, LimitadorDeTentativas, parear } from './dispositivos';
 import { Esteira } from './esteira';
 import { Barramento } from './eventos';
-import { CATALOGO_SERVICOS_GOOGLE, GestorIntegracaoGoogle, type ConectorGoogle, type PedidoConectorGoogle } from './google';
+import { CATALOGO_SERVICOS_GOOGLE, expirarAprovacoesGoogleNaPartida, GestorIntegracaoGoogle, type ConectorGoogle, type PedidoConectorGoogle } from './google';
 import { criarMotorSimulado } from './motor-simulado';
 import { GestorDeTurnos } from './turnos';
 
@@ -831,6 +831,98 @@ describe('integração com serviços do Google (plano de controle e conector iso
         destino: 'root',
       });
       expect(grande).toEqual({ ok: false, erro: 'provedor_indisponivel' });
+    } finally {
+      banco.close();
+    }
+  });
+
+  it('na partida do servidor, expira aprovações Google pendentes e aprovadas não consumidas sem tocar nas demais', async () => {
+    const dir = mkdtempSync(path.join(pasta, 'partida-'));
+    const banco = abrirBanco(path.join(dir, 'awikabot.db'));
+    try {
+      const bot = criarBot(banco, { nome: 'BotPartida', instrucoes: '', modelo: null });
+      const pareado = parear(banco, normalizarCodigoPareamento(criarCodigo(banco))!, 'Desktop')!;
+      let chamadas = 0;
+      const gestor = new GestorIntegracaoGoogle({
+        banco,
+        pastaCredenciais: path.join(dir, 'acessos', 'google'),
+        clientId: 'cid-partida',
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              access_token: 'token-teste-0000',
+              refresh_token: 'refresh-teste-0000',
+              expires_in: 3600,
+              token_type: 'Bearer',
+              scope: 'https://www.googleapis.com/auth/gmail.send',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        conector: {
+          async executar() {
+            chamadas += 1;
+            return { resumo: 'OK' };
+          },
+        },
+      });
+      const inicio = gestor.iniciarOAuth({
+        servicos: [{ servico: 'gmail', leitura: false, escrita: true }],
+        redirectUri: 'http://127.0.0.1:43210/cb',
+      });
+      if (!inicio.ok) throw new Error(inicio.erro);
+      expect((await gestor.concluirOAuth({ codigo: 'ok', estado: inicio.dados.estado })).ok).toBe(true);
+      gestor.atualizarPermissoesDoBot(bot.id, [{ servico: 'gmail', leitura: false, escrita: true }]);
+
+      const p1 = await gestor.executarOperacao(bot.id, {
+        servico: 'gmail',
+        modo: 'escrita',
+        operacao: 'enviar',
+        destino: 'um@exemplo.test',
+        resumoAcao: 'Pendente antes da queda',
+      });
+      const p2 = await gestor.executarOperacao(bot.id, {
+        servico: 'gmail',
+        modo: 'escrita',
+        operacao: 'enviar',
+        destino: 'dois@exemplo.test',
+        resumoAcao: 'Aprovada não consumida antes da queda',
+      });
+      const p3 = await gestor.executarOperacao(bot.id, {
+        servico: 'gmail',
+        modo: 'escrita',
+        operacao: 'enviar',
+        destino: 'tres@exemplo.test',
+        resumoAcao: 'Negada antes da queda',
+      });
+      if (!p1.ok || !p2.ok || !p3.ok) throw new Error('falha ao criar aprovações');
+      const idPendente = p1.resultado.aprovacao!.id;
+      const idAprovada = p2.resultado.aprovacao!.id;
+      const idNegada = p3.resultado.aprovacao!.id;
+
+      expect(gestor.decidirAprovacao(idAprovada, 'aprovar', pareado.dispositivo.id)).toMatchObject({ estado: 'aprovada' });
+      expect(gestor.decidirAprovacao(idNegada, 'negar', pareado.dispositivo.id)).toMatchObject({ estado: 'negada' });
+
+      // Simula reinício do servidor: pendente e aprovada não consumida viram expirada; negada permanece negada.
+      expect(expirarAprovacoesGoogleNaPartida(banco)).toBe(2);
+      expect(gestor.listarAprovacoesPendentes()).toHaveLength(0);
+
+      const estados = new Map(
+        (banco.prepare('SELECT id, estado FROM google_aprovacoes').all() as unknown as { id: string; estado: string }[]).map((r) => [r.id, r.estado]),
+      );
+      expect(estados.get(idPendente)).toBe('expirada');
+      expect(estados.get(idAprovada)).toBe('expirada');
+      expect(estados.get(idNegada)).toBe('negada');
+
+      // Reaproveitar aprovação pré-queda é recusado sem chamar o conector.
+      const reuso = await gestor.executarOperacao(bot.id, {
+        servico: 'gmail',
+        modo: 'escrita',
+        operacao: 'enviar',
+        destino: 'dois@exemplo.test',
+        aprovacaoId: idAprovada,
+      });
+      expect(reuso).toEqual({ ok: false, erro: 'aprovacao_invalida' });
+      expect(chamadas).toBe(0);
     } finally {
       banco.close();
     }

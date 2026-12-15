@@ -1161,3 +1161,19 @@ export class GestorIntegracaoGoogle {
     }
   }
 }
+
+/**
+ * Na partida do servidor, toda aprovação Google que ficou `pendente` ou `aprovada` (não consumida)
+ * antes de uma queda ou restauração vira `expirada`: nenhum turno anterior volta a rodar e nenhuma
+ * autorização pré-queda pode ser reaproveitada.
+ */
+export function expirarAprovacoesGoogleNaPartida(banco: Banco, agora = Date.now()): number {
+  const res = banco
+    .prepare(
+      `UPDATE google_aprovacoes
+       SET estado = 'expirada', resolvida_em = COALESCE(resolvida_em, ?)
+       WHERE estado IN ('pendente', 'aprovada')`,
+    )
+    .run(agora);
+  return Number(res.changes);
+}
