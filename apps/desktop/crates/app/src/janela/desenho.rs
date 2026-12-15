@@ -895,9 +895,11 @@ impl Janela {
                                 awikabot_cliente::google::resumo_dos_servicos_do_bot(bot.servicos_google.as_deref()),
                                 |cabecalho, servicos| {
                                     cabecalho.child(
-                                        texto_pequeno(servicos, tema::legenda(faixa))
+                                        texto_pequeno(servicos.clone(), tema::legenda(faixa))
+                                            .id("bot-servicos-google")
                                             .debug_selector(|| "bot-servicos-google".into())
-                                            .truncate(),
+                                            .truncate()
+                                            .tooltip(dica(servicos)),
                                     )
                                 },
                             )

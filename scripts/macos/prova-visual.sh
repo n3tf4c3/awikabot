@@ -40,6 +40,7 @@ carregar_anteriores=(610 116) # no alto da conversa, rolada até o começo
 descer=(884 -93)           # no canto de baixo da conversa, acima do campo
 parar=(925 -37)            # à direita do campo, no lugar do "Enviar"
 desparear=(119 -27)        # no pé da lateral
+motores=(119 -65)          # acima do "Desparear"
 tentar_desparear=(356 274) # abaixo do aviso do despareamento sem servidor
 # A lista "Precisa de você", medida no Windows em 09/12: a entrada fica presa acima da seção
 # "Ambientes", contada do pé; as linhas, de 66 pontos com 8 entre elas, começam abaixo do cabeçalho.
@@ -74,6 +75,16 @@ template_pelo_bot=(478 401)  # no formulário de template: a terceira opção ("
 nome_do_template=(350 134)   # o campo "Nome", onde Enter salva mesmo com o formulário rolado,
 salvar_template=(286 500)    # e o "Salvar", abaixo da lista "Revisão" e da frase dela; medido no Windows em 05/12 e 11/12
 fechar_templates=(932 82)
+# A tela "Integrações Google", com as mesmas coordenadas medidas no Windows em 15/12.
+google_cabecalho=(743 42)
+motores_google=(741 27)
+google_oauth_gmail_escrita=(831 410)
+google_oauth_agenda_leitura=(759 448)
+google_preparar_oauth=(365 246)
+google_cancelar_oauth=(447 238)
+google_bot_gmail_escrita=(831 403)
+google_bot_agenda_leitura=(759 441)
+google_salvar_permissoes=(355 636)
 
 anota() { echo "$*" | tee -a "$relato"; }
 # Uma conferência que reprova a prova: anota o que viu e guarda a falha.
@@ -91,7 +102,8 @@ capturar() {
 }
 # O servidor de teste e os comandos dele, com as variáveis só para eles.
 variaveis_do_servidor=(NODE_ENV=test AWIKA_HOST=127.0.0.1 AWIKA_PORTA=8790 AWIKA_PORTA_GANCHO=8791
-  "AWIKA_DADOS=$trabalho/servidor" AWIKA_MOTOR=simulado AWIKA_AVISO_PUSH=desligado)
+  "AWIKA_DADOS=$trabalho/servidor" AWIKA_MOTOR=simulado AWIKA_AVISO_PUSH=desligado
+  AWIKA_GOOGLE_CLIENT_ID=cliente-google-prova-visual)
 servidor() { env "${variaveis_do_servidor[@]}" node "$pacote_do_servidor" "$@"; }
 # O env passa a vez ao node: o número do processo é o do servidor, e parar é matá-lo. Numa função
 # em segundo plano, o número seria o de uma cópia do shell, e o servidor continuaria no ar.
@@ -546,9 +558,41 @@ if [ -n "$pid_do_app" ]; then
   teclas "<esc>"
   sleep 0.5
 
-  anota "--- o rascunho, na conversa do primeiro bot, que o app abre ao abrir"
+  anota "--- integracoes Google: previa OAuth PKCE, permissoes por bot e selo no cabecalho"
   clicar "${primeiro_bot[@]}"
-  sleep 1.5
+  sleep 1.2
+  clicar "${google_cabecalho[@]}"
+  sleep 1.2
+  capturar 65-integracoes-google.png
+  clicar "${google_oauth_gmail_escrita[@]}"
+  clicar "${google_oauth_agenda_leitura[@]}"
+  clicar rolar "${meio_da_conversa[@]}" -40
+  sleep 0.8
+  capturar 66-google-previa-escopos.png
+  clicar "${google_preparar_oauth[@]}"
+  sleep 1.2
+  clicar rolar "${meio_da_conversa[@]}" -40
+  sleep 0.8
+  capturar 67-google-oauth-pendente.png
+  clicar "${google_cancelar_oauth[@]}"
+  sleep 0.6
+  clicar rolar "${meio_da_conversa[@]}" -40
+  sleep 0.6
+  clicar "${google_bot_gmail_escrita[@]}"
+  clicar "${google_bot_agenda_leitura[@]}"
+  clicar "${google_salvar_permissoes[@]}"
+  sleep 1.2
+  perm_scout="$(consultar "/v1/bots/$bot/integracoes/google")"
+  perm_arquivo="$(consultar "/v1/bots/$arquivo/integracoes/google")"
+  confere "permissoes Google salvas no Scout" "false true true false" "$(jq -r '[(.permissoes[] | select(.servico == "gmail") | .leitura, .escrita), (.permissoes[] | select(.servico == "calendar") | .leitura, .escrita)] | map(tostring) | join(" ")' <<<"$perm_scout")"
+  confere "permissoes Google zeradas em outro bot" 0 "$(jq '[.permissoes[] | select(.leitura or .escrita)] | length' <<<"$perm_arquivo")"
+  confere "servicosGoogle apenas no Scout" "gmail,calendar|null" "$(consultar /v1/bots | jq -r --arg s "$bot" --arg a "$arquivo" '((.bots[] | select(.id == $s) | (.servicosGoogle // []) | join(",")) + "|" + ((.bots[] | select(.id == $a) | .servicosGoogle) // "null" | tostring))')"
+  capturar 68-google-permissoes-salvas.png
+  teclas "<esc>"
+  sleep 0.6
+  capturar 69-cabecalho-com-servicos-google.png
+
+  anota "--- o rascunho, na conversa do primeiro bot, que o app abre ao abrir"
   clicar "${campo[@]}"
   teclas "$digitado"
   sleep 2
@@ -620,6 +664,16 @@ if [ -n "$pid_do_app" ]; then
   clicar "${novo_bot[@]}"
   sleep 1
   capturar 29-formulario-no-tema-claro.png
+  teclas "<esc>"
+  sleep 0.5
+  clicar "${motores[@]}"
+  sleep 1
+  clicar "${motores_google[@]}"
+  sleep 1.2
+  capturar 14e-integracoes-google-no-tema-claro.png
+  clicar rolar "${meio_da_conversa[@]}" -40
+  sleep 0.8
+  capturar 14f-permissoes-google-no-tema-claro.png
   teclas "<esc>"
   sleep 0.5
 

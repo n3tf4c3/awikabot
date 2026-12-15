@@ -2895,7 +2895,7 @@ fn integracoes_google_aprova_acao_externa_e_desconecta_contra_servidor_falso(cx:
     });
 
     let (janela, mut cx) = abrir_no_falso(&servidor, cx);
-    cx.simulate_resize(gpui::size(px(1000.), px(1600.)));
+    cx.simulate_resize(gpui::size(px(980.), px(680.)));
     assert!(na_tela(&mut cx, "bot-servicos-google"));
     clicar(&mut cx, "abrir-integracoes-google");
     esperar(&mut cx, &janela, "conta conectada e aprovação pendente", |janela| {
@@ -2905,6 +2905,11 @@ fn integracoes_google_aprova_acao_externa_e_desconecta_contra_servidor_falso(cx:
     });
     assert!(na_tela(&mut cx, "google-desconectar"));
     assert!(na_tela(&mut cx, "google-aprovacoes"));
+    let area_aprovacoes = cx.debug_bounds("google-aprovacoes").expect("cartão de aprovações");
+    let area_conta = cx.debug_bounds("google-estado-conta").expect("estado da conta");
+    let area_aprovar = cx.debug_bounds("google-aprovar-0").expect("botão aprovar");
+    assert!(area_aprovacoes.origin.y < area_conta.origin.y, "aprovações pendentes aparecem no topo da tela, acima do estado da conta");
+    assert!(area_aprovar.bottom() <= px(680.), "botão Aprovar fica visível sem rolar na janela padrão de 980x680");
 
     // Aprova a ação externa Google pelo botão do cartão.
     clicar(&mut cx, "google-aprovar-0");

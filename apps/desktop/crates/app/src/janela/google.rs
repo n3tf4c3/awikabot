@@ -661,17 +661,19 @@ impl Janela {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
                         div()
+                            .min_w_0()
                             .text_color(if integracao.conectada { tema::estado_ok() } else { tema::texto_forte() })
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .debug_selector(|| "google-estado-conta".into())
                             .child(situacao_conta),
                     )
-                    .child(texto_pequeno(contagem, tema::texto_secundario()).debug_selector(|| "google-contagem".into())),
+                    .child(texto_pequeno(contagem, tema::texto_secundario()).flex_none().debug_selector(|| "google-contagem".into())),
             )
             .when(!integracao.oauth_configurado, |c| {
                 c.child(texto_pequeno(
@@ -738,9 +740,10 @@ impl Janela {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(div().text_color(tema::texto()).child(nome_do_servico(servico)))
+                    .child(div().min_w_0().text_color(tema::texto()).child(nome_do_servico(servico)))
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap_2()
@@ -759,6 +762,7 @@ impl Janela {
             .when(!previstos.is_empty(), |c| {
                 c.child(
                     div()
+                        .min_w_0()
                         .p_2()
                         .rounded_sm()
                         .bg(tema::painel())
@@ -769,6 +773,7 @@ impl Janela {
                         .child(rotulo_do_campo("Será solicitado no consentimento"))
                         .children(previstos.iter().map(|item| {
                             div()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .child(texto_pequeno(item.rotulo.clone(), tema::texto()))
@@ -796,9 +801,11 @@ impl Janela {
                         .debug_selector(|| "google-oauth-pendente".into())
                         .child(rotulo_do_campo("Concluir autorização"))
                         .child(
-                            botao("google-abrir-navegador", "Abrir consentimento no navegador", false)
-                                .debug_selector(|| "google-abrir-navegador".into())
-                                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                            div().flex().items_center().gap_2().child(
+                                botao("google-abrir-navegador", "Abrir consentimento no navegador", false)
+                                    .debug_selector(|| "google-abrir-navegador".into())
+                                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                            ),
                         )
                         .child(div().debug_selector(|| "google-codigo-oauth".into()).child(tela.codigo_oauth.clone()))
                         .child(
@@ -859,9 +866,10 @@ impl Janela {
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
-                                .child(div().text_color(tema::texto()).child(nome_do_servico(servico)))
+                                .child(div().min_w_0().text_color(tema::texto()).child(nome_do_servico(servico)))
                                 .child(
                                     div()
+                                        .flex_none()
                                         .flex()
                                         .items_center()
                                         .gap_2()
@@ -882,7 +890,7 @@ impl Janela {
                                 )
                         }))
                         .child(
-                            div().pt_1().child(
+                            div().pt_1().flex().items_center().gap_2().child(
                                 botao(
                                     "google-salvar-permissoes",
                                     if tela.estado.salvando_permissoes() { "Salvando…" } else { "Salvar permissões do bot" },
@@ -920,6 +928,7 @@ impl Janela {
                     let id_ne = aprov.id.clone();
                     let nome_bot = sessao.bots.iter().find(|b| b.id == aprov.bot_id).map_or("Bot", |b| b.nome.as_str());
                     div()
+                        .min_w_0()
                         .p_2()
                         .rounded_sm()
                         .bg(tema::painel())
@@ -956,6 +965,7 @@ impl Janela {
                 }))
         });
 
-        div().flex().flex_col().gap_3().child(cartao_conta).child(cartao_oauth).child(cartao_bots).children(cartao_aprovacoes)
+        // Aprovações pendentes vêm primeiro: quem clica em "Google (N)" ou no aviso vê o pedido sem rolar.
+        div().flex().flex_col().gap_3().children(cartao_aprovacoes).child(cartao_conta).child(cartao_oauth).child(cartao_bots)
     }
 }
