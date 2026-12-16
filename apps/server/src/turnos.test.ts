@@ -11,6 +11,7 @@ import { criarBot, obterBot } from './bots';
 import { listarMensagens, listarMensagensDaTarefa } from './conversa';
 import { Barramento } from './eventos';
 import { Ganchos } from './gancho';
+import { GestorIntegracaoGoogle } from './google';
 import { despacharPorMotor, type Motor, type PedidoMotor, type ResultadoMotor } from './motor';
 import { gravarPerfil } from './profissoes';
 import { criarMotorSimulado } from './motor-simulado';
@@ -515,5 +516,54 @@ describe('sessão do motor', () => {
     }
     expect(pedidas).toEqual([null, 'conversa-1', null]);
     expect(obterBot(banco, id)?.sessaoMotor).toBe('conversa-2');
+  });
+
+  it('habilita mcpGoogle no pedido e no gancho apenas para bot com permissão Google ativa', async () => {
+    const banco = novoBanco();
+    const ganchos = new Ganchos();
+    const aprovacoes = new GestorDeAprovacoes({ banco, barramento: new Barramento() });
+    const google = new GestorIntegracaoGoogle({ banco, pastaCredenciais: path.join(pasta, 'google-turnos') });
+    const botCom = criarBot(banco, { nome: 'ComGoogle', instrucoes: '', modelo: null });
+    const botSem = criarBot(banco, { nome: 'SemGoogle', instrucoes: '', modelo: null });
+    google.atualizarPermissoesDoBot(botCom.id, [{ servico: 'calendar', leitura: true, escrita: false }]);
+
+    const vistos: { botId: string; mcpGoogle: boolean | undefined; ganchoGoogle: boolean | undefined }[] = [];
+    const motor: Motor = (pedido) => {
+      const reg = pedido.gancho ? ganchos.obter(pedido.gancho.token) : undefined;
+      vistos.push({
+        botId: pedido.escopo?.botId ?? '',
+        mcpGoogle: pedido.mcpGoogle,
+        ganchoGoogle: reg && !('decisor' in reg) ? reg.googleHabilitado : undefined,
+      });
+      return { parar: () => {}, fim: Promise.resolve({ estado: 'completa', texto: 'ok', sessao: null }) };
+    };
+    const turnos = new GestorDeTurnos({
+      banco,
+      barramento: new Barramento(),
+      motor,
+      limite: 4,
+      pastaDosBots: pasta,
+      aprovacoes: { ganchos, aprovacoes, comando: 'gancho', porta: 8791 },
+    });
+
+    expect(turnos.iniciar(botCom, 'oi').ok).toBe(true);
+    await esperar(() => !turnos.ativo(botCom.id));
+    expect(turnos.iniciar(botSem, 'oi').ok).toBe(true);
+    await esperar(() => !turnos.ativo(botSem.id));
+
+    const ambiente = criarAmbiente(banco, { nome: 'AmbGoogle' });
+    const criada = criarTarefa(banco, ambiente.id, { botId: botCom.id, templateId: null, titulo: 'Agenda', descricao: '', prioridade: 1 });
+    if (!criada.ok) throw new Error('tarefa não criada');
+    const pronta = moverTarefa(banco, criada.tarefa.id, 'pronta');
+    if (!pronta.ok) throw new Error('tarefa não foi para pronta');
+    expect(turnos.iniciarDaTarefa({ bot: botCom, tarefa: pronta.tarefa, pasta, instrucoes: '', texto: 'Agenda' }).ok).toBe(true);
+    await esperar(() => !turnos.ativo(botCom.id));
+
+    expect(vistos).toEqual([
+      { botId: botCom.id, mcpGoogle: true, ganchoGoogle: true },
+      { botId: botSem.id, mcpGoogle: undefined, ganchoGoogle: undefined },
+      { botId: botCom.id, mcpGoogle: true, ganchoGoogle: true },
+    ]);
+    google.encerrar();
   });
 });

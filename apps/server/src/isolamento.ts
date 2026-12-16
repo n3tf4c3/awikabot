@@ -71,7 +71,13 @@ export const Inicio = z.strictObject({
   sessao: z.string().nullable(),
   saida: z.object({ esquema: z.record(z.string(), z.unknown()), permitirLeitura: z.boolean().optional() }).optional(),
   chave: z.string().trim().min(1).optional(),
-}).refine((inicio) => !(inicio.motor === MOTOR_ANTIGRAVITY && inicio.saida) && !(inicio.motor === MOTOR_CODEX && inicio.chave));
+  mcpGoogle: z.boolean().optional(),
+}).refine(
+  (inicio) =>
+    !(inicio.motor === MOTOR_ANTIGRAVITY && inicio.saida) &&
+    !(inicio.motor === MOTOR_CODEX && inicio.chave) &&
+    !(inicio.saida && inicio.mcpGoogle),
+);
 
 const cliGoogle = '/data/.gemini/antigravity-cli';
 const destinoDaSessao = {
@@ -245,6 +251,10 @@ export function criarPlano(opcoes: Isolamento, pedido: PedidoMotor) {
     args.push(montagem(sessao, destinoDaSessao[motor], false));
   }
   args.push('--entrypoint=/usr/local/bin/node', imagem, '/app/server.mjs', 'turno-isolado');
-  const inicio = Inicio.parse({ motor, texto, instrucoes, modelo, esforco, sessao: saida ? null : pedido.sessao, pasta, saida, chave });
+  const mcpGoogle = !saida && pedido.mcpGoogle === true;
+  const inicio = Inicio.parse({
+    motor, texto, instrucoes, modelo, esforco, sessao: saida ? null : pedido.sessao, pasta, saida, chave,
+    ...(mcpGoogle ? { mcpGoogle: true } : {}),
+  });
   return { args, inicio, nome };
 }

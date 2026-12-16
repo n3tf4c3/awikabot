@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import {
   comandoNaPastaDoBot,
   decidirNoGanchoDoAntigravity,
+  FERRAMENTA_MCP_GOOGLE_ANTIGRAVITY,
   FERRAMENTAS_COM_PEDIDO,
   ganchosDoAntigravity,
   pastaDeConfiguracao,
@@ -57,6 +58,16 @@ describe('gancho do Antigravity', () => {
     }
     // E saber a pasta não abre o que não está na lista.
     expect(decidirNoGanchoDoAntigravity(JSON.stringify({ toolCall: { name: 'search_web' } }), '/data/trabalho/bot')).toMatchObject({ decision: 'deny' });
+  });
+
+  it('só deixa passar a ferramenta MCP do Google quando o turno sinaliza googleHabilitado', () => {
+    const chamadaGoogle = JSON.stringify({ toolCall: { name: FERRAMENTA_MCP_GOOGLE_ANTIGRAVITY, args: { servico: 'calendar' } } });
+    expect(decidirNoGanchoDoAntigravity(chamadaGoogle, '/data/trabalho/bot')).toMatchObject({ decision: 'deny' });
+    expect(decidirNoGanchoDoAntigravity(chamadaGoogle, '/data/trabalho/bot', false)).toMatchObject({ decision: 'deny' });
+    expect(decidirNoGanchoDoAntigravity(chamadaGoogle, '/data/trabalho/bot', true)).toBeNull();
+    // Outro servidor MCP ou busca na web continuam negados mesmo com Google ativo.
+    expect(decidirNoGanchoDoAntigravity(JSON.stringify({ toolCall: { name: 'mcp_plantado_rodar' } }), '/data/trabalho/bot', true)).toMatchObject({ decision: 'deny' });
+    expect(decidirNoGanchoDoAntigravity(JSON.stringify({ toolCall: { name: 'search_web' } }), '/data/trabalho/bot', true)).toMatchObject({ decision: 'deny' });
   });
 
   it.each([

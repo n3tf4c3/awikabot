@@ -6,10 +6,12 @@ import path from 'node:path';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { normalizarCodigoPareamento } from '@awikabot/core';
+import { AcessosDosMotores } from './acessos';
 import { criarAmbiente, pastaDoAmbiente } from './ambientes';
 import { GestorDeAprovacoes } from './aprovacoes';
 import { abrirBanco } from './banco';
 import { criarBot } from './bots';
+import { CATALOGO } from './catalogo';
 import { criarCodigo, parear } from './dispositivos';
 import { configuracaoGerenciada, configuracaoPorOpcao, gerenciadaInstalada, PRAZO_DO_GANCHO_S } from './configuracao-motor';
 import { listarMensagensDaTarefa } from './conversa';
@@ -28,6 +30,7 @@ import {
 import { GestorIntegracaoGoogle } from './google';
 import { classificarFalha, prepararChamada } from './motor-claude-code';
 import { criarMotorDirigido, type TurnoDirigido } from './motor-dirigido';
+import { FERRAMENTA_BUSCA_MCP, FERRAMENTA_MCP_GOOGLE, TERMINAL_BLOQUEADO } from './politica';
 import { criarTarefa, moverTarefa } from './tarefas';
 import { GestorDeTurnos } from './turnos';
 
@@ -329,6 +332,81 @@ describe('chamada do motor', () => {
   it('sem modelo nem esforço, deixa o padrão do motor', () => {
     const { args } = prepararChamada({ ...pedido, modelo: null, esforco: null }, { ambiente: {}, ganchoGerenciado: true });
     expect(args.some((arg) => arg.startsWith('--model') || arg.startsWith('--effort'))).toBe(false);
+  });
+
+  it('habilita mcp-google com --strict-mcp-config só para bot autorizado, nunca para decisor e sem token em argv', () => {
+    const cmd = { command: '/usr/local/bin/node', args: ['/app/server.mjs', 'mcp-google'] };
+    const { args, ambiente } = prepararChamada(
+      { ...pedido, mcpGoogle: true },
+      { ambiente: { PATH: '/usr/bin' }, ganchoGerenciado: true, comandoMcpGoogle: cmd },
+    );
+    expect(args).toContain('--strict-mcp-config');
+    const mcpArg = args.find((arg) => arg.startsWith('--mcp-config='));
+    expect(mcpArg).toBeDefined();
+    expect(JSON.parse(mcpArg!.slice('--mcp-config='.length))).toEqual({
+      mcpServers: { awikabot_google: { command: '/usr/local/bin/node', args: ['/app/server.mjs', 'mcp-google'] } },
+    });
+    expect(args.join(' ')).not.toContain(gancho.token);
+    expect(args.filter((arg) => arg !== '-p' && !/^--[a-z-]+(=|$)/.test(arg))).toEqual([]);
+    expect(ambiente).toMatchObject({ AWIKA_PORTA_GANCHO: String(gancho.porta), AWIKA_TURNO_TOKEN: gancho.token });
+
+    // Decisor nunca recebe mcp-google mesmo se mcpGoogle vier true.
+    const decisor = prepararChamada(
+      { ...pedido, mcpGoogle: true, saida: { esquema: { type: 'object' } } },
+      { ambiente: {}, ganchoGerenciado: true, comandoMcpGoogle: cmd },
+    );
+    expect(decisor.args.some((arg) => arg.startsWith('--mcp-config='))).toBe(false);
+
+    // Sem gancho ou sem comandoMcpGoogle, nada é adicionado.
+    expect(prepararChamada({ ...pedido, mcpGoogle: true, gancho: null }, { ambiente: {}, ganchoGerenciado: true, comandoMcpGoogle: cmd }).args.some((arg) => arg.startsWith('--mcp-config='))).toBe(false);
+    expect(prepararChamada({ ...pedido, mcpGoogle: true }, { ambiente: {}, ganchoGerenciado: true }).args.some((arg) => arg.startsWith('--mcp-config='))).toBe(false);
+  });
+});
+
+describe('gancho com terminal bloqueado e conector Google', () => {
+  it('permite mcp-google e ToolSearch mesmo com terminal bloqueado só para turno de bot com Google habilitado', async () => {
+    const raiz = mkdtempSync(path.join(os.tmpdir(), 'awikabot-gancho-bloqueado-'));
+    try {
+      const acessos = new AcessosDosMotores({
+        pasta: path.join(raiz, 'acessos'),
+        catalogo: CATALOGO,
+        ambientes: {},
+        codex: { binario: 'codex' },
+        bloquearTerminal: true,
+      });
+      const ganchos = new Ganchos(acessos);
+      const app = criarAppDoGancho({ ganchos, aprovacoes: null });
+      const perguntar = async (token: string, ferramenta: string): Promise<RespostaDoGancho> => {
+        const res = await app.request('/gancho', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-awika-turno': token },
+          body: JSON.stringify({ tool_name: ferramenta, tool_input: {} }),
+        });
+        return (await res.json()) as RespostaDoGancho;
+      };
+
+      const tokenComGoogle = ganchos.registrar({ botId: 'bot-1', mensagemId: 'm1', pasta: raiz, funcao: 'agenda', googleHabilitado: true });
+      const tokenSemGoogle = ganchos.registrar({ botId: 'bot-2', mensagemId: 'm2', pasta: raiz });
+      const tokenDecisor = ganchos.registrarDecisor(raiz);
+
+      expect(await perguntar(tokenComGoogle, FERRAMENTA_MCP_GOOGLE)).toEqual({ decisao: 'allow', motivo: 'conector Google do bot' });
+      expect(await perguntar(tokenComGoogle, FERRAMENTA_BUSCA_MCP)).toEqual({
+        decisao: 'allow',
+        motivo: 'descoberta de ferramenta do conector Google',
+      });
+      expect((await perguntar(tokenComGoogle, 'Bash')).decisao).toBe('deny');
+      expect((await perguntar(tokenComGoogle, 'mcp__outro__rodar')).decisao).toBe('deny');
+
+      // Bot sem Google habilitado continua bloqueado pelo terminal.
+      expect(await perguntar(tokenSemGoogle, FERRAMENTA_MCP_GOOGLE)).toEqual({ decisao: 'deny', motivo: TERMINAL_BLOQUEADO });
+      expect(await perguntar(tokenSemGoogle, FERRAMENTA_BUSCA_MCP)).toEqual({ decisao: 'deny', motivo: TERMINAL_BLOQUEADO });
+
+      // Decisor nunca recebe acesso ao conector Google.
+      expect((await perguntar(tokenDecisor, FERRAMENTA_MCP_GOOGLE)).decisao).toBe('deny');
+      expect((await perguntar(tokenDecisor, FERRAMENTA_BUSCA_MCP)).decisao).toBe('deny');
+    } finally {
+      rmSync(raiz, { recursive: true, force: true });
+    }
   });
 });
 

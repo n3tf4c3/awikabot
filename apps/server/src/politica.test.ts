@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { EsquemaAprovacao, LIMITES } from '@awikabot/core';
-import { avaliarFerramenta, avaliarFerramentaDoDecisor } from './politica';
+import {
+  avaliarFerramenta,
+  avaliarFerramentaDoDecisor,
+  FERRAMENTA_BUSCA_MCP,
+  FERRAMENTA_MCP_GOOGLE,
+} from './politica';
 
 const raiz = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'awikabot-politica-')));
 const pasta = path.join(raiz, 'bot');
@@ -104,6 +109,29 @@ describe('permissões da profissão', () => {
     expect(avaliar('programacao', 'Bash')).toBe('perguntar');
     expect(avaliar('programacao', 'FerramentaNova')).toBe('negar');
     expect(avaliarFerramenta('Write', { file_path: '../privado.md' }, process.cwd(), 'programacao').acao).toBe('negar');
+  });
+
+  it('conector Google MCP e ToolSearch só passam com googleHabilitado e nunca para decisores ou outros MCPs', () => {
+    for (const ferramenta of [FERRAMENTA_MCP_GOOGLE, FERRAMENTA_BUSCA_MCP]) {
+      // Sem googleHabilitado: cai na regra comum (pergunta sem função, nega com função).
+      expect(avaliarFerramenta(ferramenta, {}, pasta)).toMatchObject({ acao: 'perguntar' });
+      expect(avaliarFerramenta(ferramenta, {}, pasta, 'agenda')).toMatchObject({ acao: 'negar' });
+      expect(avaliarFerramenta(ferramenta, {}, pasta, 'revisao')).toMatchObject({ acao: 'negar' });
+
+      // Com googleHabilitado: passa sem cartão mesmo com função restritiva (como agenda ou revisão).
+      expect(avaliarFerramenta(ferramenta, {}, pasta, undefined, true)).toEqual({ acao: 'permitir' });
+      for (const papel of ['agenda', 'redacao', 'revisao', 'pesquisa', 'programacao', 'analise', 'personalizada']) {
+        expect(avaliarFerramenta(ferramenta, {}, pasta, papel, true), `${papel}:${ferramenta}`).toEqual({ acao: 'permitir' });
+      }
+
+      // Decisores nunca recebem o conector Google nem ToolSearch, com ou sem pasta de leitura.
+      expect(avaliarFerramentaDoDecisor(ferramenta, {}, null).acao).toBe('negar');
+      expect(avaliarFerramentaDoDecisor(ferramenta, {}, pasta).acao).toBe('negar');
+    }
+
+    // Outro servidor MCP nunca herda a liberação do conector Google.
+    expect(avaliarFerramenta('mcp__outro__google_executar', {}, pasta, undefined, true).acao).toBe('perguntar');
+    expect(avaliarFerramenta('mcp__outro__google_executar', {}, pasta, 'agenda', true).acao).toBe('negar');
   });
 });
 

@@ -10,9 +10,12 @@ import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { GestorDeAprovacoes } from './aprovacoes';
-import { comandoNaPastaDoBot, ganchosDoAntigravity } from './configuracao-antigravity';
+import { AcessosDosMotores } from './acessos';
+import { CATALOGO } from './catalogo';
+import { comandoNaPastaDoBot, FERRAMENTA_MCP_GOOGLE_ANTIGRAVITY, ganchosDoAntigravity } from './configuracao-antigravity';
 import { criarAppDoGancho, Ganchos } from './gancho';
-import type { PedidoMotor, ResultadoMotor } from './motor';
+import type { ComandoMcpGoogle, PedidoMotor, ResultadoMotor } from './motor';
+import { FERRAMENTA_MCP_GOOGLE } from './politica';
 import { agiuSemPedido, classificarFalhaDoAntigravity, consultasDoPedido, criarMotorAntigravity, instrucoesDoTurno } from './motor-antigravity';
 
 const MENTIRA = fileURLToPath(new URL('./antigravity-de-mentira.ts', import.meta.url));
@@ -71,8 +74,19 @@ async function turno(
     ambiente?: Record<string, string>;
     /** O ajuste do acesso escolhido para o motor, que o servidor põe em cada pedido. */
     ajusteDeAmbiente?: PedidoMotor['ajusteDeAmbiente'];
+    mcpGoogle?: boolean;
+    googleHabilitado?: boolean;
+    comandoMcpGoogle?: ComandoMcpGoogle;
   } = {},
-): Promise<{ resultado: ResultadoMotor; trechos: string[]; recebidas: Record<string, unknown>[]; argv: string[]; cwd: string | null; pastaDoBot: string | null }> {
+): Promise<{
+  resultado: ResultadoMotor;
+  trechos: string[];
+  recebidas: Record<string, unknown>[];
+  argv: string[];
+  cwd: string | null;
+  pastaDoBot: string | null;
+  envGoogle: { ativo: string | null; porta: string | null; token: string | null } | null;
+}> {
   rodada += 1;
   const registro = path.join(raiz, `registro-${rodada}.jsonl`);
   const motor = criarMotorAntigravity({
@@ -81,9 +95,15 @@ async function turno(
     ambiente: { ...process.env, HOME: casa, USERPROFILE: casa, ANTIGRAVITY_DE_MENTIRA_REGISTRO: registro, ...opcoes.ambiente } as Record<string, string>,
     pastaDasSessoes,
     comandoDoGancho: COMANDO_DO_GANCHO,
+    ...(opcoes.comandoMcpGoogle ? { comandoMcpGoogle: opcoes.comandoMcpGoogle } : {}),
     prazoDaParadaMs: 3000,
   });
-  const token = ganchos.registrar({ botId: 'bot-1', mensagemId: `msg-${rodada}`, pasta });
+  const token = ganchos.registrar({
+    botId: 'bot-1',
+    mensagemId: `msg-${rodada}`,
+    pasta,
+    ...(opcoes.googleHabilitado ? { googleHabilitado: true } : {}),
+  });
   const trechos: string[] = [];
   const pedido: PedidoMotor = {
     motor: 'antigravity',
@@ -95,6 +115,7 @@ async function turno(
     sessao: opcoes.sessao ?? null,
     gancho: opcoes.semGancho ? null : { comando: 'nao-usado', porta: opcoes.gancho?.porta ?? porta, token },
     ajusteDeAmbiente: opcoes.ajusteDeAmbiente,
+    ...(opcoes.mcpGoogle ? { mcpGoogle: true } : {}),
     aoTexto: (trecho) => {
       trechos.push(trecho);
       if (opcoes.parar === 'no_primeiro_trecho' && trechos.length === 1) emCurso.parar();
@@ -118,6 +139,7 @@ async function turno(
     argv: (partida?.argv as string[] | undefined) ?? [],
     cwd: (partida?.cwd as string | undefined) ?? null,
     pastaDoBot: (partida?.pastaDoBot as string | undefined) ?? null,
+    envGoogle: (partida?.envGoogle as { ativo: string | null; porta: string | null; token: string | null } | undefined) ?? null,
   };
 }
 
@@ -433,6 +455,97 @@ describe('motor do Antigravity', () => {
     expect(resultado.texto).toBe('[awikabot] O Antigravity não rodou: a pasta da sessão do Antigravity está dentro de um repositório Git.');
     expect(existsSync(pastaDaSessao)).toBe(true);
   });
+
+  describe('conector Google MCP', () => {
+    const cmdMcp: ComandoMcpGoogle = { command: '/usr/local/bin/node', args: ['/app/server.mjs', 'mcp-google'] };
+
+    it('passa mcpServers sem token no payload, mantém mcp_config.json vazio e libera com terminal bloqueado', async () => {
+      const acessosBloqueado = new AcessosDosMotores({
+        pasta: path.join(raiz, 'acessos-agy-bloq'),
+        catalogo: CATALOGO,
+        ambientes: {},
+        codex: { binario: 'codex' },
+        bloquearTerminal: true,
+      });
+      const ganchosBloq = new Ganchos(acessosBloqueado);
+      const srvBloq = serve({ fetch: criarAppDoGancho({ ganchos: ganchosBloq, aprovacoes: null }).fetch, hostname: '127.0.0.1', port: 0 }) as Server;
+      await new Promise<void>((ok) => srvBloq.once('listening', () => ok()));
+      const portaBloq = (srvBloq.address() as AddressInfo).port;
+      try {
+        const reg = path.join(raiz, 'registro-agy-mcp-bloq.jsonl');
+        const motor = criarMotorAntigravity({
+          binario: process.execPath,
+          prefixo: [MENTIRA],
+          ambiente: { ...process.env, HOME: casa, USERPROFILE: casa, ANTIGRAVITY_DE_MENTIRA_REGISTRO: reg } as Record<string, string>,
+          pastaDasSessoes,
+          comandoDoGancho: COMANDO_DO_GANCHO,
+          comandoMcpGoogle: cmdMcp,
+          prazoDaParadaMs: 3000,
+        });
+        const tok = ganchosBloq.registrar({ botId: 'bot-1', mensagemId: 'm-agy-bloq', pasta, googleHabilitado: true });
+        const res = await motor({
+          motor: 'antigravity',
+          pasta,
+          texto: 'mcp-google',
+          instrucoes: '',
+          modelo: null,
+          esforco: null,
+          sessao: null,
+          gancho: { comando: 'nao-usado', porta: portaBloq, token: tok },
+          mcpGoogle: true,
+          aoTexto: () => {},
+        }).fim;
+        ganchosBloq.remover(tok);
+        expect(res).toMatchObject({ estado: 'completa', texto: 'google-ok' });
+
+        const linhas = readFileSync(reg, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+        const partida = linhas.find((l) => 'argv' in l)!;
+        expect(partida.envGoogle).toEqual({ ativo: '1', porta: String(portaBloq), token: tok });
+        const msgs = linhas.filter((l) => !('argv' in l));
+        const abertura = recebido(msgs, 'session/new');
+        expect(abertura?.mcpServers).toEqual([{ name: 'awikabot_google', command: '/usr/local/bin/node', args: ['/app/server.mjs', 'mcp-google'], env: [] }]);
+        expect(JSON.stringify(abertura)).not.toContain(tok);
+        expect(readFileSync(path.join(configuracao, 'mcp_config.json'), 'utf8')).toBe('');
+        expect(respostas(msgs)).toContainEqual(PERMITIU);
+
+        // Sem googleHabilitado no servidor, o driver nega a permissão.
+        const tokSem = ganchosBloq.registrar({ botId: 'bot-2', mensagemId: 'm-agy-sem', pasta });
+        const resSem = await motor({
+          motor: 'antigravity',
+          pasta,
+          texto: 'mcp-google',
+          instrucoes: '',
+          modelo: null,
+          esforco: null,
+          sessao: null,
+          gancho: { comando: 'nao-usado', porta: portaBloq, token: tokSem },
+          mcpGoogle: true,
+          aoTexto: () => {},
+        }).fim;
+        ganchosBloq.remover(tokSem);
+        expect(resSem).toMatchObject({ estado: 'completa', texto: 'google-negado' });
+      } finally {
+        srvBloq.closeAllConnections();
+        await new Promise<void>((ok) => srvBloq.close(() => ok()));
+      }
+    });
+
+    it('nega outra ferramenta MCP, corta execução sem pedido e não liga o servidor quando mcpGoogle é falso', async () => {
+      const outro = await turno('mcp-outro', { mcpGoogle: true, googleHabilitado: true, comandoMcpGoogle: cmdMcp });
+      expect(outro.resultado).toMatchObject({ estado: 'completa', texto: 'outro-negado' });
+      expect(respostas(outro.recebidas)).toContainEqual(NEGOU);
+
+      const escapa = await turno('mcp-google-escapa', { mcpGoogle: true, googleHabilitado: true, comandoMcpGoogle: cmdMcp, sessao: 'sessao-antiga' });
+      expect(escapa.resultado).toMatchObject({ estado: 'falhou', sessao: null });
+      expect(escapa.resultado.texto).toContain('Turno interrompido');
+      expect(escapa.resultado.texto).not.toContain('vazou');
+
+      const desligado = await turno('mcp-google', { mcpGoogle: false, comandoMcpGoogle: cmdMcp });
+      expect(desligado.resultado).toMatchObject({ estado: 'completa', texto: 'google-negado' });
+      expect(recebido(desligado.recebidas, 'session/new')?.mcpServers).toEqual([]);
+      expect(desligado.envGoogle).toEqual({ ativo: null, porta: null, token: null });
+    });
+  });
 });
 
 describe('consultasDoPedido', () => {
@@ -459,6 +572,14 @@ describe('consultasDoPedido', () => {
     ['sem tipo', {}, null],
   ])('%s', (_caso, chamada, esperado) => {
     expect(consultasDoPedido(chamada, '/pasta/do bot')).toEqual(esperado);
+  });
+
+  it('traduz mcp_awikabot_google_google_executar apenas quando comMcpGoogle está ativo', () => {
+    const chamada = { kind: 'other', name: FERRAMENTA_MCP_GOOGLE_ANTIGRAVITY, rawInput: { servico: 'calendar' } };
+    expect(consultasDoPedido(chamada, '/pasta/do bot')).toBeNull();
+    expect(consultasDoPedido(chamada, '/pasta/do bot', false)).toBeNull();
+    expect(consultasDoPedido(chamada, '/pasta/do bot', true)).toEqual([{ ferramenta: FERRAMENTA_MCP_GOOGLE, entrada: { servico: 'calendar' } }]);
+    expect(consultasDoPedido({ kind: 'other', name: 'mcp_outro_x', rawInput: {} }, '/pasta/do bot', true)).toBeNull();
   });
 });
 

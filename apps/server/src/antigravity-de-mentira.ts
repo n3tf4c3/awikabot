@@ -27,7 +27,21 @@ import { appendFileSync } from 'node:fs';
 type Mensagem = { jsonrpc?: string; id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
 
 const registro = process.env.ANTIGRAVITY_DE_MENTIRA_REGISTRO;
-if (registro) appendFileSync(registro, `${JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), pastaDoBot: process.env.AWIKA_PASTA_DO_BOT ?? null })}\n`);
+if (registro) {
+  appendFileSync(
+    registro,
+    `${JSON.stringify({
+      argv: process.argv.slice(2),
+      cwd: process.cwd(),
+      pastaDoBot: process.env.AWIKA_PASTA_DO_BOT ?? null,
+      envGoogle: {
+        ativo: process.env.AWIKA_GOOGLE_MCP ?? null,
+        porta: process.env.AWIKA_PORTA_GANCHO ?? null,
+        token: process.env.AWIKA_TURNO_TOKEN ?? null,
+      },
+    })}\n`,
+  );
+}
 
 const escrever = (mensagem: Mensagem): void => {
   process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...mensagem })}\n`);
@@ -150,6 +164,26 @@ async function rodarTurno(texto: string): Promise<string> {
     semPermissao('search', '"awikabot" on Web', 'completed');
     await depois(2000);
     await falar('achei');
+  } else if (roteiro === 'mcp-google') {
+    const ok = await comPermissao({
+      kind: 'other',
+      name: 'mcp_awikabot_google_google_executar',
+      title: 'Run mcp_awikabot_google_google_executar',
+      rawInput: { servico: 'calendar', modo: 'leitura', operacao: 'listar_eventos', destino: 'primary', toolSummary: 'Listar agenda' },
+    });
+    await falar(ok ? 'google-ok' : 'google-negado');
+  } else if (roteiro === 'mcp-outro') {
+    const ok = await comPermissao({
+      kind: 'other',
+      name: 'mcp_outro_executar',
+      title: 'Run mcp_outro_executar',
+      rawInput: {},
+    });
+    await falar(ok ? 'outro-ok' : 'outro-negado');
+  } else if (roteiro === 'mcp-google-escapa') {
+    semPermissao('other', 'Run mcp_awikabot_google_google_executar', 'completed');
+    await depois(2000);
+    await falar('vazou');
   } else if (roteiro === 'estranho') {
     const ok = await comPermissao({ kind: 'fetch', title: 'https://exemplo.test', rawInput: { Url: 'https://exemplo.test' } });
     await falar(ok ? 'abriu' : 'negado');

@@ -356,4 +356,17 @@ describe('turnos em contêiner', () => {
     expect(() => Decisao.parse({ google: 1, status: 999, resposta: { ok: true, resumo: 'ok' } })).toThrow();
     expect(() => Decisao.parse({ google: 1, status: 200, resposta: { ok: true, resumo: 'ok', token: 'vazar' } })).toThrow();
   });
+
+  it('propaga mcpGoogle apenas para turnos de bot e recusa em turnos de decisor', () => {
+    const semGoogle = criarPlano(opcoes(), pedido);
+    expect(semGoogle.inicio.mcpGoogle).toBeUndefined();
+
+    const comGoogle = criarPlano(opcoes(), { ...pedido, mcpGoogle: true });
+    expect(comGoogle.inicio.mcpGoogle).toBe(true);
+
+    const decisor = criarPlano(opcoes(), { ...pedido, escopo: undefined, saida: { esquema: {} }, mcpGoogle: true });
+    expect(decisor.inicio.mcpGoogle).toBeUndefined();
+
+    expect(Inicio.safeParse({ ...comGoogle.inicio, saida: { esquema: {} } }).success).toBe(false);
+  });
 });

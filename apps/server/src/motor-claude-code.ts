@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { configuracaoPorOpcao } from './configuracao-motor';
-import { ajustarAmbiente, custoInformado, tokensInformados, usoConferido, type Motor, type PedidoMotor, type ResultadoMotor, type UsoDoMotor } from './motor';
+import { ajustarAmbiente, custoInformado, tokensInformados, usoConferido, type ComandoMcpGoogle, type Motor, type PedidoMotor, type ResultadoMotor, type UsoDoMotor } from './motor';
+import { SERVIDOR_MCP_GOOGLE } from './politica';
 
 /** Reduz a saída do motor a uma classe conhecida de falha, que é o que cabe num log. */
 export function classificarFalha(saida: string): string {
@@ -18,8 +19,8 @@ export function classificarFalha(saida: string): string {
  * da pessoa vai pela entrada padrão: nenhum valor vindo do app é lido como opção.
  */
 export function prepararChamada(
-  pedido: Pick<PedidoMotor, 'instrucoes' | 'modelo' | 'esforco' | 'sessao' | 'gancho' | 'saida' | 'ajusteDeAmbiente'>,
-  opcoes: { ambiente: Record<string, string>; ganchoGerenciado: boolean },
+  pedido: Pick<PedidoMotor, 'instrucoes' | 'modelo' | 'esforco' | 'sessao' | 'gancho' | 'saida' | 'ajusteDeAmbiente' | 'mcpGoogle'>,
+  opcoes: { ambiente: Record<string, string>; ganchoGerenciado: boolean; comandoMcpGoogle?: ComandoMcpGoogle },
 ): { args: string[]; ambiente: Record<string, string> } {
   const args = ['-p', '--output-format=stream-json', '--verbose', '--include-partial-messages', '--permission-mode=default'];
   // A pasta de trabalho é do bot: o que ele deixar em `.claude/` ou em `.mcp.json` não é lido como
@@ -31,6 +32,18 @@ export function prepararChamada(
     // que ainda passam pelo gancho e ficam presas à pasta do ambiente.
     const ferramentas = pedido.saida.permitirLeitura ? 'Read,Glob,Grep' : '';
     args.push(`--tools=${ferramentas}`, '--strict-mcp-config', `--json-schema=${JSON.stringify(pedido.saida.esquema)}`);
+  } else if (pedido.mcpGoogle && pedido.gancho && opcoes.comandoMcpGoogle) {
+    // Conector Google fechado: só o servidor `mcp-google` sobe, sem carregar outros MCPs da conta.
+    // O token do turno vai somente pelo ambiente herdado, nunca na linha de comando nem em disco.
+    const mcp = {
+      mcpServers: {
+        [SERVIDOR_MCP_GOOGLE]: {
+          command: opcoes.comandoMcpGoogle.command,
+          args: [...opcoes.comandoMcpGoogle.args],
+        },
+      },
+    };
+    args.push('--strict-mcp-config', `--mcp-config=${JSON.stringify(mcp)}`);
   }
   if (pedido.instrucoes) args.push(`--append-system-prompt=${pedido.instrucoes}`);
   if (pedido.modelo) args.push(`--model=${pedido.modelo}`);
@@ -100,6 +113,8 @@ export function criarMotorClaudeCode(opcoes: {
   ambiente: Record<string, string>;
   /** Na imagem, o gancho já está na configuração gerenciada do motor e não vai na linha de comando. */
   ganchoGerenciado: boolean;
+  /** Comando do servidor MCP stdio do conector Google, habilitado só em turnos de bot autorizados. */
+  comandoMcpGoogle?: ComandoMcpGoogle;
   prazoDaParadaMs?: number;
 }): Motor {
   return (pedido) => {

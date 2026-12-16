@@ -7,7 +7,15 @@ import type { AcessosDosMotores } from './acessos';
 import type { Barramento } from './eventos';
 import type { GestorIntegracaoGoogle } from './google';
 import { novoToken } from './ids';
-import { avaliarFerramenta, avaliarFerramentaDoDecisor, exigeTerminal, FERRAMENTA_DA_RESPOSTA, TERMINAL_BLOQUEADO } from './politica';
+import {
+  avaliarFerramenta,
+  avaliarFerramentaDoDecisor,
+  exigeTerminal,
+  FERRAMENTA_BUSCA_MCP,
+  FERRAMENTA_DA_RESPOSTA,
+  FERRAMENTA_MCP_GOOGLE,
+  TERMINAL_BLOQUEADO,
+} from './politica';
 
 export interface TurnoDeBot {
   funcao?: string;
@@ -17,6 +25,8 @@ export interface TurnoDeBot {
   pasta: string;
   /** A tarefa de que o turno é a tentativa. O pedido de aprovação a leva; a conversa do bot não tem. */
   tarefaId?: string | null;
+  /** True quando o bot tem ao menos um serviço Google liberado para usar o servidor MCP fechado. */
+  googleHabilitado?: boolean;
 }
 
 /**
@@ -168,8 +178,16 @@ export function criarAppDoGancho(deps: {
       );
     }
 
-    const veredito = avaliarFerramenta(ferramenta, entrada, turno.pasta, turno.funcao);
-    if (veredito.acao === 'permitir') return c.json<RespostaDoGancho>({ decisao: 'allow', motivo: 'leitura dentro da pasta do bot' });
+    const veredito = avaliarFerramenta(ferramenta, entrada, turno.pasta, turno.funcao, turno.googleHabilitado === true);
+    if (veredito.acao === 'permitir') {
+      const motivo =
+        ferramenta === FERRAMENTA_MCP_GOOGLE
+          ? 'conector Google do bot'
+          : ferramenta === FERRAMENTA_BUSCA_MCP
+            ? 'descoberta de ferramenta do conector Google'
+            : 'leitura dentro da pasta do bot';
+      return c.json<RespostaDoGancho>({ decisao: 'allow', motivo });
+    }
     if (veredito.acao === 'negar') return c.json<RespostaDoGancho>({ decisao: 'deny', motivo: veredito.motivo });
     const terminal = exigeTerminal(ferramenta);
     if (terminal && deps.ganchos.terminalBloqueado()) return c.json<RespostaDoGancho>({ decisao: 'deny', motivo: TERMINAL_BLOQUEADO });
