@@ -1,5 +1,11 @@
 import type { ModoDeAcesso } from '@awikabot/core';
 
+/** Como um driver lança o servidor MCP stdio fechado do conector Google (`mcp-google`). */
+export interface ComandoMcpGoogle {
+  command: string;
+  args: readonly string[];
+}
+
 /** O que o servidor entrega a um motor para rodar um turno. */
 export interface PedidoMotor {
   /** Identidade interna da sessão isolada. Decisores não têm sessão persistente. */
@@ -35,6 +41,11 @@ export interface PedidoMotor {
    * crua em `estruturada`; quem confere contra o esquema é quem perguntou.
    */
   saida?: { esquema: Record<string, unknown>; permitirLeitura?: boolean };
+  /**
+   * Habilita o servidor MCP stdio fechado do conector Google (`mcp-google`) neste turno.
+   * Só vale em turnos de bot com ao menos um serviço Google liberado; nunca em turnos de decisor.
+   */
+  mcpGoogle?: boolean;
   /**
    * O acesso escolhido para o motor (`acessos.ts`), aplicado sobre o ambiente que o driver recebeu
    * na partida. Sem ele, o motor roda com esse ambiente como está.

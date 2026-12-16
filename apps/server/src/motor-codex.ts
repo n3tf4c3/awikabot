@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { configuracaoDoCodexPorOpcao } from './configuracao-codex';
 import { consultarServidor, type ConsultaDeFerramenta } from './gancho';
-import { ajustarAmbiente, type Motor, type ResultadoMotor } from './motor';
+import { ajustarAmbiente, type ComandoMcpGoogle, type Motor, type ResultadoMotor } from './motor';
+import { FERRAMENTA_MCP_GOOGLE, NOME_FERRAMENTA_GOOGLE_MCP, SERVIDOR_MCP_GOOGLE } from './politica';
 
 /**
  * Dirige o Codex sem modificação, pelo servidor de aplicativo (`codex app-server`): JSON-RPC, uma
@@ -94,9 +95,18 @@ export function classificarFalhaDoCodex(saida: string): string {
 }
 
 /** As opções do processo. Toda opção vai na forma `--nome=valor`, e nenhuma vem do app. */
-export function argumentosDoCodex(configuracaoGerenciada: boolean): string[] {
+export function argumentosDoCodex(configuracaoGerenciada: boolean, mcpGoogle?: ComandoMcpGoogle): string[] {
   // Na imagem, a configuração mora em `/etc/codex`, fora do alcance do bot. Fora dela, vai aqui.
-  return ['app-server', '--listen=stdio://', ...(configuracaoGerenciada ? [] : configuracaoDoCodexPorOpcao())];
+  const args = ['app-server', '--listen=stdio://', ...(configuracaoGerenciada ? [] : configuracaoDoCodexPorOpcao())];
+  if (mcpGoogle) {
+    // O token do turno nunca entra em argv: o Codex só repassa as variáveis listadas em `env_vars` ao filho MCP.
+    args.push(
+      `--config=mcp_servers.${SERVIDOR_MCP_GOOGLE}.command=${JSON.stringify(mcpGoogle.command)}`,
+      `--config=mcp_servers.${SERVIDOR_MCP_GOOGLE}.args=${JSON.stringify(mcpGoogle.args)}`,
+      `--config=mcp_servers.${SERVIDOR_MCP_GOOGLE}.env_vars=["AWIKA_PORTA_GANCHO","AWIKA_TURNO_TOKEN"]`,
+    );
+  }
+  return args;
 }
 
 type Objeto = Record<string, unknown>;
@@ -216,6 +226,8 @@ export function criarMotorCodex(opcoes: {
   ambiente: Record<string, string>;
   /** Na imagem, a configuração do Codex está em `/etc/codex` e não vai na linha de comando. */
   configuracaoGerenciada: boolean;
+  /** Comando do servidor MCP stdio do conector Google, habilitado só em turnos de bot autorizados. */
+  comandoMcpGoogle?: ComandoMcpGoogle;
   prazoDaParadaMs?: number;
 }): Motor {
   // Na partida do servidor, antes de qualquer login ou turno.
@@ -229,16 +241,28 @@ export function criarMotorCodex(opcoes: {
       pedido.aoTexto(aviso);
       return { parar: () => {}, fim: Promise.resolve({ estado: 'falhou', texto: aviso, sessao: pedido.sessao }) };
     }
+    const comMcpGoogle = pedido.mcpGoogle === true && !pedido.saida && pedido.gancho !== null && opcoes.comandoMcpGoogle !== undefined;
+    const ambiente = ajustarAmbiente(opcoes.ambiente, pedido.ajusteDeAmbiente);
+    delete ambiente.AWIKA_PORTA_GANCHO;
+    delete ambiente.AWIKA_TURNO_TOKEN;
+    if (comMcpGoogle && pedido.gancho) {
+      ambiente.AWIKA_PORTA_GANCHO = String(pedido.gancho.porta);
+      ambiente.AWIKA_TURNO_TOKEN = pedido.gancho.token;
+    }
     const unix = process.platform !== 'win32';
-    const filho = spawn(opcoes.binario, [...(opcoes.prefixo ?? []), ...argumentosDoCodex(opcoes.configuracaoGerenciada)], {
-      cwd: pedido.pasta,
-      // Com a chave de API, o `CODEX_HOME` é outra pasta, só com o login por chave: o `app-server`
-      // não lê a chave do ambiente, e o login por chave apagaria o da conta na pasta de sempre.
-      env: ajustarAmbiente(opcoes.ambiente, pedido.ajusteDeAmbiente),
-      stdio: ['pipe', 'pipe', 'pipe'],
-      // Num grupo próprio, para que parar mate também os comandos que o Codex abriu.
-      detached: unix,
-    });
+    const filho = spawn(
+      opcoes.binario,
+      [...(opcoes.prefixo ?? []), ...argumentosDoCodex(opcoes.configuracaoGerenciada, comMcpGoogle ? opcoes.comandoMcpGoogle : undefined)],
+      {
+        cwd: pedido.pasta,
+        // Com a chave de API, o `CODEX_HOME` é outra pasta, só com o login por chave: o `app-server`
+        // não lê a chave do ambiente, e o login por chave apagaria o da conta na pasta de sempre.
+        env: ambiente,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        // Num grupo próprio, para que parar mate também os comandos que o Codex abriu.
+        detached: unix,
+      },
+    );
 
     let texto = '';
     let sessao = pedido.sessao;
@@ -259,6 +283,13 @@ export function criarMotorCodex(opcoes: {
     const itens = new Map<string, Objeto>();
     /** Itens que a pessoa aprovou. Um item que age fora desta lista é corte. */
     const aprovados = new Set<string>();
+    /**
+     * Chamadas ao conector Google autorizadas (ou recusadas) por `mcpServer/elicitation/request`.
+     * No Codex 0.172.0 esse pedido não carrega o `itemId`, então a conferência usa contagem exata:
+     * uma chamada `mcpToolCall` que conclui sem passar pela elicitação corta o turno.
+     */
+    let aprovacoesMcpGoogle = 0;
+    let recusasMcpGoogle = 0;
     let relogioDaParada: NodeJS.Timeout | undefined;
     let relogioDaSaida: NodeJS.Timeout | undefined;
 
@@ -322,10 +353,40 @@ export function criarMotorCodex(opcoes: {
       responderPedido(id, { decision: permitido ? 'accept' : 'decline' });
     };
 
+    const ehPedidoMcpGoogle = (parametros: Objeto): Objeto | null => {
+      if (!comMcpGoogle || parametros.serverName !== SERVIDOR_MCP_GOOGLE || parametros.mode !== 'form') return null;
+      const meta = objeto(parametros._meta);
+      if (meta?.codex_approval_kind !== 'mcp_tool_call' || meta?.tool_name !== NOME_FERRAMENTA_GOOGLE_MCP) return null;
+      return meta;
+    };
+
+    const decidirMcpGoogle = async (id: unknown, meta: Objeto): Promise<void> => {
+      const entrada = objeto(meta.tool_params) ?? {};
+      const permitido = await consultarServidor(pedido.gancho, { ferramenta: FERRAMENTA_MCP_GOOGLE, entrada });
+      if (permitido) {
+        aprovacoesMcpGoogle += 1;
+        // Só esta chamada (`_meta: null`): nunca persiste aprovação na sessão nem para sempre.
+        responderPedido(id, { action: 'accept', content: {}, _meta: null });
+        return;
+      }
+      recusasMcpGoogle += 1;
+      responderPedido(id, { action: 'decline', content: null, _meta: null });
+    };
+
     const tratarPedidoDoCodex = (id: unknown, metodo: string, parametros: Objeto): void => {
       if (metodo === 'item/commandExecution/requestApproval' || metodo === 'item/fileChange/requestApproval') {
         void decidir(id, metodo, parametros).catch(() => responderPedido(id, { decision: 'decline' }));
         return;
+      }
+      if (metodo === 'mcpServer/elicitation/request') {
+        const meta = ehPedidoMcpGoogle(parametros);
+        if (meta !== null) {
+          void decidirMcpGoogle(id, meta).catch(() => {
+            recusasMcpGoogle += 1;
+            responderPedido(id, { action: 'decline', content: null, _meta: null });
+          });
+          return;
+        }
       }
       // Entrada do usuário, permissões extras, conectores, ferramentas do cliente, tokens: nada disso
       // existe aqui. A recusa conta como negação.
@@ -370,6 +431,21 @@ export function criarMotorCodex(opcoes: {
           // tentativa que a caixa de areia não deixou começar fica de fora (`agiuSemPedido`).
           if (metodo === 'item/completed' && !aprovados.has(itemId) && agiuSemPedido(item)) {
             cortar(`o Codex executou ${tipo === 'fileChange' ? 'uma edição' : 'um comando'} sem pedir aprovação`);
+          }
+          return;
+        }
+        if (comMcpGoogle && tipo === 'mcpToolCall' && item.server === SERVIDOR_MCP_GOOGLE && item.tool === NOME_FERRAMENTA_GOOGLE_MCP) {
+          if (metodo === 'item/completed') {
+            if (item.status === 'declined') return;
+            if (aprovacoesMcpGoogle > 0) {
+              aprovacoesMcpGoogle -= 1;
+              return;
+            }
+            if (item.status === 'failed' && recusasMcpGoogle > 0) {
+              recusasMcpGoogle -= 1;
+              return;
+            }
+            cortar('o Codex executou o conector Google sem pedir aprovação');
           }
           return;
         }

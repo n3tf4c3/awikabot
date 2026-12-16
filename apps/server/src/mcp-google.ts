@@ -1,8 +1,9 @@
 import type { Readable, Writable } from 'node:stream';
 import { EsquemaOperacaoGoogle, LIMITES, OPERACOES_GOOGLE, SERVICOS_GOOGLE } from '@awikabot/core';
 import { chamarGoogleNoServidor, TAMANHO_MAXIMO_PEDIDO_GOOGLE } from './gancho';
+import { NOME_FERRAMENTA_GOOGLE_MCP, SERVIDOR_MCP_GOOGLE } from './politica';
 
-export const NOME_FERRAMENTA_GOOGLE_MCP = 'google_executar';
+export { NOME_FERRAMENTA_GOOGLE_MCP, SERVIDOR_MCP_GOOGLE };
 export const PROTOCOLOS_MCP_ACEITOS = ['2025-03-26', '2024-11-05'] as const;
 
 const LIMITE_CHAMADAS_CONCORRENTES = 4;

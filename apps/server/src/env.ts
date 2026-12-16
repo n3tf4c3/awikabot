@@ -201,6 +201,14 @@ export function lerPastaDoBot(origem: Record<string, string | undefined>): strin
   return typeof pasta === 'string' && pasta !== '' && path.isAbsolute(pasta) ? pasta : null;
 }
 
+/**
+ * Sinaliza ao gancho `PreToolUse` do Antigravity que o servidor MCP fechado do conector Google está
+ * ativo neste turno. Com qualquer outro valor (ou ausente), a ferramenta MCP do Google é negada.
+ */
+export function lerGoogleMcpAtivo(origem: Record<string, string | undefined>): boolean {
+  return origem.AWIKA_GOOGLE_MCP === '1';
+}
+
 export function lerEnv(origem: Record<string, string | undefined>): Env {
   const resultado = EsquemaEnv.safeParse(origem);
   if (!resultado.success) {

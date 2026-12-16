@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ambienteDoMotor, EnvInvalida, lerEnv, lerEnvDoGancho, lerPastaDoBot } from './env';
+import { ambienteDoMotor, EnvInvalida, lerEnv, lerEnvDoGancho, lerGoogleMcpAtivo, lerPastaDoBot } from './env';
 
 describe('lerEnv', () => {
   it('usa loopback, a porta padrão e o motor real quando nada é informado', () => {
@@ -154,6 +154,7 @@ describe('ambienteDoMotor', () => {
       AWIKA_JUIZ_MODELO: 'gpt-6.2-sol',
       AWIKA_JUIZ_ESFORCO: 'high',
       AWIKA_TURNO_TOKEN: 'de-outro-turno',
+      AWIKA_GOOGLE_MCP: '1',
       AWIKA_GOOGLE_CLIENT_ID: 'cliente-oauth-google',
       AWIKA_GOOGLE_CLIENT_SECRET: 'segredo-oauth-google',
       EXPO_ACCESS_TOKEN: 'segredo-de-push',
@@ -204,6 +205,15 @@ describe('lerPastaDoBot', () => {
     const completo = path.resolve('/data/trabalho/bot');
     expect(lerPastaDoBot({ AWIKA_PASTA_DO_BOT: completo })).toBe(completo);
     for (const valor of [undefined, '', 'trabalho/bot', '../bot']) expect(lerPastaDoBot({ AWIKA_PASTA_DO_BOT: valor })).toBeNull();
+  });
+});
+
+describe('lerGoogleMcpAtivo', () => {
+  it('só habilita com AWIKA_GOOGLE_MCP=1', () => {
+    expect(lerGoogleMcpAtivo({ AWIKA_GOOGLE_MCP: '1' })).toBe(true);
+    for (const valor of [undefined, '', '0', 'true', 'sim', ' 1 ']) {
+      expect(lerGoogleMcpAtivo({ AWIKA_GOOGLE_MCP: valor })).toBe(false);
+    }
   });
 });
 

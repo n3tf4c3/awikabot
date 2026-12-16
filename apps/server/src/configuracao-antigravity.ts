@@ -1,5 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { FERRAMENTA_MCP_GOOGLE_ANTIGRAVITY } from './politica';
+
+export { FERRAMENTA_MCP_GOOGLE_ANTIGRAVITY };
 
 /**
  * A configuração com que o Antigravity roda como motor de um bot. Ele não tem lugar gerenciado,
@@ -61,7 +64,11 @@ const FERRAMENTA_DE_TERMINAL = 'run_command';
  * "permitir" do gancho não dispensa o pedido de permissão, que chega ao driver do mesmo jeito,
  * mas com a linha original: por isso o driver refaz a mesma conta antes de mostrar o cartão.
  */
-export function decidirNoGanchoDoAntigravity(entrada: string, pastaDoBot: string | null = null): DecisaoDoGancho | null {
+export function decidirNoGanchoDoAntigravity(
+  entrada: string,
+  pastaDoBot: string | null = null,
+  googleHabilitado = false,
+): DecisaoDoGancho | null {
   let ferramenta: unknown;
   let linha: unknown;
   try {
@@ -71,7 +78,10 @@ export function decidirNoGanchoDoAntigravity(entrada: string, pastaDoBot: string
   } catch {
     return { decision: 'deny', reason: 'pedido ilegível' };
   }
-  if (typeof ferramenta !== 'string' || !FERRAMENTAS_COM_PEDIDO.has(ferramenta)) {
+  const permitida =
+    typeof ferramenta === 'string' &&
+    (FERRAMENTAS_COM_PEDIDO.has(ferramenta) || (googleHabilitado && ferramenta === FERRAMENTA_MCP_GOOGLE_ANTIGRAVITY));
+  if (!permitida) {
     return { decision: 'deny', reason: 'esta ferramenta não existe para um bot do awikabot' };
   }
   // Sem a linha, o gancho não tem o que reescrever: o pedido segue, e o driver o nega.

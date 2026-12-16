@@ -10,8 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { GestorDeAprovacoes } from './aprovacoes';
+import { AcessosDosMotores } from './acessos';
+import { CATALOGO } from './catalogo';
 import { criarAppDoGancho, Ganchos } from './gancho';
-import { despacharPorMotor, type PedidoMotor, type ResultadoMotor } from './motor';
+import { despacharPorMotor, type ComandoMcpGoogle, type PedidoMotor, type ResultadoMotor } from './motor';
 import {
   agiuSemPedido,
   argumentosDoCodex,
@@ -73,8 +75,19 @@ async function turno(
     demoraMs?: number;
     /** Como a caixa de areia responde à prova da partida; sem isto, como na imagem: não sobe. */
     caixa?: 'sobe' | 'outra';
+    mcpGoogle?: boolean;
+    googleHabilitado?: boolean;
+    comandoMcpGoogle?: ComandoMcpGoogle;
+    saida?: PedidoMotor['saida'];
   } = {},
-): Promise<{ resultado: ResultadoMotor; trechos: string[]; recebidas: Record<string, unknown>[]; argv: string[]; prova: string[] | undefined }> {
+): Promise<{
+  resultado: ResultadoMotor;
+  trechos: string[];
+  recebidas: Record<string, unknown>[];
+  argv: string[];
+  prova: string[] | undefined;
+  envGoogle: { porta: string | null; token: string | null } | undefined;
+}> {
   rodada += 1;
   const registro = path.join(raiz, `registro-${rodada}.jsonl`);
   const motor = criarMotorCodex({
@@ -87,9 +100,15 @@ async function turno(
       ...(opcoes.demoraMs ? { CODEX_DE_MENTIRA_DEMORA_MS: String(opcoes.demoraMs) } : {}),
     } as Record<string, string>,
     configuracaoGerenciada: opcoes.gerenciado ?? false,
+    ...(opcoes.comandoMcpGoogle ? { comandoMcpGoogle: opcoes.comandoMcpGoogle } : {}),
     prazoDaParadaMs: 3000,
   });
-  const token = ganchos.registrar({ botId: 'bot-1', mensagemId: `msg-${rodada}`, pasta });
+  const token = ganchos.registrar({
+    botId: 'bot-1',
+    mensagemId: `msg-${rodada}`,
+    pasta,
+    ...(opcoes.googleHabilitado ? { googleHabilitado: true } : {}),
+  });
   const trechos: string[] = [];
   const pedido: PedidoMotor = {
     motor: 'codex',
@@ -100,6 +119,8 @@ async function turno(
     esforco: 'high',
     sessao: opcoes.sessao ?? null,
     gancho: opcoes.semGancho ? null : { comando: 'nao-usado', porta: opcoes.gancho?.porta ?? porta, token },
+    ...(opcoes.mcpGoogle ? { mcpGoogle: true } : {}),
+    ...(opcoes.saida ? { saida: opcoes.saida } : {}),
     aoTexto: (trecho) => {
       trechos.push(trecho);
       if (opcoes.parar === 'no_primeiro_trecho' && trechos.length === 1) emCurso.parar();
@@ -115,9 +136,11 @@ async function turno(
   } catch {
     // O processo nem subiu.
   }
-  const argv = (linhas.find((linha) => 'argv' in linha)?.argv as string[] | undefined) ?? [];
+  const linhaArgv = linhas.find((linha) => 'argv' in linha);
+  const argv = (linhaArgv?.argv as string[] | undefined) ?? [];
+  const envGoogle = linhaArgv?.envGoogle as { porta: string | null; token: string | null } | undefined;
   const prova = linhas.find((linha) => 'sandbox' in linha)?.sandbox as string[] | undefined;
-  return { resultado, trechos, recebidas: linhas.filter((linha) => !('argv' in linha) && !('sandbox' in linha)), argv, prova };
+  return { resultado, trechos, recebidas: linhas.filter((linha) => !('argv' in linha) && !('sandbox' in linha)), argv, prova, envGoogle };
 }
 
 const recebido = (recebidas: Record<string, unknown>[], metodo: string) =>
@@ -269,6 +292,120 @@ describe('motor do Codex', () => {
   it('um pedido que o awikabot não atende é recusado', async () => {
     const { resultado } = await turno('entrada');
     expect(resultado).toMatchObject({ estado: 'completa', texto: 'sem entrada' });
+  });
+
+  describe('conector Google MCP', () => {
+    const cmdMcp: ComandoMcpGoogle = { command: '/usr/local/bin/node', args: ['/app/server.mjs', 'mcp-google'] };
+
+    it('configura mcp_servers.awikabot_google sem token em argv e aceita a elicitação mesmo com terminal bloqueado', async () => {
+      const acessosBloqueado = new AcessosDosMotores({
+        pasta: path.join(raiz, 'acessos-bloq'),
+        catalogo: CATALOGO,
+        ambientes: {},
+        codex: { binario: 'codex' },
+        bloquearTerminal: true,
+      });
+      const ganchosBloq = new Ganchos(acessosBloqueado);
+      const srvBloq = serve({ fetch: criarAppDoGancho({ ganchos: ganchosBloq, aprovacoes: null }).fetch, hostname: '127.0.0.1', port: 0 }) as Server;
+      await new Promise<void>((ok) => srvBloq.once('listening', () => ok()));
+      const portaBloq = (srvBloq.address() as AddressInfo).port;
+      try {
+        const reg = path.join(raiz, 'registro-mcp-bloq.jsonl');
+        const motor = criarMotorCodex({
+          binario: process.execPath,
+          prefixo: [MENTIRA],
+          ambiente: { ...process.env, CODEX_DE_MENTIRA_REGISTRO: reg } as Record<string, string>,
+          configuracaoGerenciada: true,
+          comandoMcpGoogle: cmdMcp,
+          prazoDaParadaMs: 3000,
+        });
+        const tok = ganchosBloq.registrar({ botId: 'bot-1', mensagemId: 'm-bloq', pasta, googleHabilitado: true });
+        const res = await motor({
+          motor: 'codex',
+          pasta,
+          texto: 'mcp-google',
+          instrucoes: '',
+          modelo: null,
+          esforco: null,
+          sessao: null,
+          gancho: { comando: 'nao-usado', porta: portaBloq, token: tok },
+          mcpGoogle: true,
+          aoTexto: () => {},
+        }).fim;
+        ganchosBloq.remover(tok);
+        expect(res).toMatchObject({ estado: 'completa', texto: 'google-ok' });
+
+        const linhas = readFileSync(reg, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+        const inicio = linhas.find((l) => 'argv' in l)!;
+        const argv = inicio.argv as string[];
+        expect(argv).toContain('--config=mcp_servers.awikabot_google.command="/usr/local/bin/node"');
+        expect(argv).toContain('--config=mcp_servers.awikabot_google.args=["/app/server.mjs","mcp-google"]');
+        expect(argv).toContain('--config=mcp_servers.awikabot_google.env_vars=["AWIKA_PORTA_GANCHO","AWIKA_TURNO_TOKEN"]');
+        expect(argv.join(' ')).not.toContain(tok);
+        expect(inicio.envGoogle).toEqual({ porta: String(portaBloq), token: tok });
+        expect(respostas(linhas.filter((l) => !('argv' in l) && !('sandbox' in l)))).toEqual([{ action: 'accept', content: {}, _meta: null }]);
+
+        // Quando o servidor nega no /gancho (bot sem googleHabilitado), responde decline sem cortar o turno.
+        const tokSem = ganchosBloq.registrar({ botId: 'bot-2', mensagemId: 'm-sem', pasta });
+        const regSem = path.join(raiz, 'registro-mcp-sem.jsonl');
+        const motorSem = criarMotorCodex({
+          binario: process.execPath,
+          prefixo: [MENTIRA],
+          ambiente: { ...process.env, CODEX_DE_MENTIRA_REGISTRO: regSem } as Record<string, string>,
+          configuracaoGerenciada: true,
+          comandoMcpGoogle: cmdMcp,
+          prazoDaParadaMs: 3000,
+        });
+        const resSem = await motorSem({
+          motor: 'codex',
+          pasta,
+          texto: 'mcp-google',
+          instrucoes: '',
+          modelo: null,
+          esforco: null,
+          sessao: null,
+          gancho: { comando: 'nao-usado', porta: portaBloq, token: tokSem },
+          mcpGoogle: true,
+          aoTexto: () => {},
+        }).fim;
+        ganchosBloq.remover(tokSem);
+        expect(resSem).toMatchObject({ estado: 'completa', texto: 'google-negado' });
+        const linhasSem = readFileSync(regSem, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+        expect(respostas(linhasSem.filter((l) => !('argv' in l) && !('sandbox' in l)))).toEqual([{ action: 'decline', content: null, _meta: null }]);
+      } finally {
+        srvBloq.closeAllConnections();
+        await new Promise<void>((ok) => srvBloq.close(() => ok()));
+      }
+    });
+
+    it('corta mcpToolCall que conclui sem elicitação, de outro servidor ou com mcpGoogle desligado', async () => {
+      const escapa = await turno('mcp-google-escapa', { mcpGoogle: true, googleHabilitado: true, comandoMcpGoogle: cmdMcp, sessao: 'thread-antiga' });
+      expect(escapa.resultado).toMatchObject({ estado: 'falhou', sessao: null });
+      expect(escapa.resultado.texto).toContain('conector Google sem pedir aprovação');
+      expect(escapa.resultado.texto).not.toContain('vazou');
+
+      const outro = await turno('mcp-outro', { mcpGoogle: true, googleHabilitado: true, comandoMcpGoogle: cmdMcp, sessao: 'thread-antiga' });
+      expect(outro.resultado).toMatchObject({ estado: 'falhou', sessao: null });
+      expect(outro.resultado.texto).toContain('mcpToolCall');
+
+      const desligado = await turno('mcp-google', { mcpGoogle: false, comandoMcpGoogle: cmdMcp });
+      expect(desligado.resultado).toMatchObject({ estado: 'falhou', sessao: null });
+      expect(desligado.argv.some((a) => a.includes('mcp_servers'))).toBe(false);
+      expect(desligado.envGoogle).toEqual({ porta: null, token: null });
+
+      const elicitOutro = await turno('mcp-elicit-outro', { mcpGoogle: true, googleHabilitado: true, comandoMcpGoogle: cmdMcp });
+      expect(elicitOutro.resultado).toMatchObject({ estado: 'completa', texto: 'elicit-recusada' });
+    });
+
+    it('nunca entrega mcp_servers nem token de turno a um decisor mesmo com mcpGoogle true', async () => {
+      const decisor = await turno('eco juiz', {
+        mcpGoogle: true,
+        comandoMcpGoogle: cmdMcp,
+        saida: { esquema: { type: 'object', properties: { resposta: { type: 'boolean' } } } },
+      });
+      expect(decisor.argv.some((a) => a.includes('mcp_servers'))).toBe(false);
+      expect(decisor.envGoogle).toEqual({ porta: null, token: null });
+    });
   });
 
   it('parar interrompe o turno e guarda o que já chegou', async () => {

@@ -32,7 +32,15 @@ import { appendFileSync, writeSync } from 'node:fs';
 type Mensagem = { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
 
 const registro = process.env.CODEX_DE_MENTIRA_REGISTRO;
-if (registro && process.argv[2] !== 'sandbox') appendFileSync(registro, `${JSON.stringify({ argv: process.argv.slice(2) })}\n`);
+if (registro && process.argv[2] !== 'sandbox') {
+  appendFileSync(
+    registro,
+    `${JSON.stringify({
+      argv: process.argv.slice(2),
+      envGoogle: { porta: process.env.AWIKA_PORTA_GANCHO ?? null, token: process.env.AWIKA_TURNO_TOKEN ?? null },
+    })}\n`,
+  );
+}
 
 const escrever = (mensagem: Mensagem): void => {
   process.stdout.write(`${JSON.stringify(mensagem)}\n`);
@@ -173,6 +181,57 @@ async function rodarTurno(texto: string): Promise<void> {
     avisar('item/started', { threadId: thread, turnId: turno, item: { type: 'webSearch', id: 'ws-1', query: 'awikabot' } });
     await depois(2000);
     await falar('achei', 'msg-final');
+  } else if (roteiro === 'mcp-google') {
+    const item = {
+      type: 'mcpToolCall',
+      id: 'call_google_1',
+      server: 'awikabot_google',
+      tool: 'google_executar',
+      arguments: { servico: 'calendar', modo: 'leitura', operacao: 'listar_eventos', destino: 'primary' },
+    };
+    avisar('item/started', { threadId: thread, turnId: turno, item: { ...item, status: 'inProgress' } });
+    const resposta = await pedirAoCliente('mcpServer/elicitation/request', {
+      threadId: thread,
+      turnId: turno,
+      serverName: 'awikabot_google',
+      mode: 'form',
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session', 'always'],
+        tool_name: 'google_executar',
+        tool_params: item.arguments,
+      },
+      message: 'Allow the awikabot_google MCP server to run tool "google_executar"?',
+      requestedSchema: { type: 'object', properties: {} },
+    });
+    const res = resposta.result as { action?: unknown; _meta?: unknown } | undefined;
+    const ok = res?.action === 'accept' && res._meta === null;
+    avisar('item/completed', { threadId: thread, turnId: turno, item: { ...item, status: ok ? 'completed' : 'failed' } });
+    await falar(ok ? 'google-ok' : 'google-negado', 'msg-final');
+  } else if (roteiro === 'mcp-google-escapa') {
+    const item = { type: 'mcpToolCall', id: 'call_google_escapa', server: 'awikabot_google', tool: 'google_executar', arguments: {} };
+    avisar('item/started', { threadId: thread, turnId: turno, item: { ...item, status: 'inProgress' } });
+    avisar('item/completed', { threadId: thread, turnId: turno, item: { ...item, status: 'completed' } });
+    await depois(2000);
+    await falar('vazou', 'msg-final');
+  } else if (roteiro === 'mcp-outro') {
+    avisar('item/started', {
+      threadId: thread,
+      turnId: turno,
+      item: { type: 'mcpToolCall', id: 'call_outro_1', server: 'servidor_desconhecido', tool: 'google_executar', status: 'inProgress' },
+    });
+    await depois(2000);
+    await falar('vazou', 'msg-final');
+  } else if (roteiro === 'mcp-elicit-outro') {
+    const resposta = await pedirAoCliente('mcpServer/elicitation/request', {
+      threadId: thread,
+      turnId: turno,
+      serverName: 'outro_servidor',
+      mode: 'form',
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'google_executar' },
+      requestedSchema: { type: 'object', properties: {} },
+    });
+    await falar(resposta.error ? 'elicit-recusada' : 'elicit-aceita', 'msg-final');
   } else if (roteiro === 'entrada') {
     const resposta = await pedirAoCliente('item/tool/requestUserInput', { threadId: thread, turnId: turno, itemId: 'in-1', questions: [], isBlocking: true });
     await falar(resposta.error ? 'sem entrada' : 'com entrada', 'msg-final');

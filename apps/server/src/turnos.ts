@@ -9,6 +9,7 @@ import { prepararSkill } from './profissoes';
 import { concluirMensagem, gravarParcial, inserirMensagem } from './conversa';
 import type { Barramento } from './eventos';
 import type { Ganchos } from './gancho';
+import { servicosAtivosDoBot } from './google';
 import type { Motor, ResultadoMotor, TurnoEmCurso } from './motor';
 import { fecharTentativa, fimDaTentativa, marcarRodando, tarefaParaContrato, tarefaPedeRevisao, type TarefaInterna } from './tarefas';
 
@@ -295,7 +296,16 @@ export class GestorDeTurnos {
 
     const ligacao = this.ligacao;
     const funcao = bot.especialidade?.funcao;
-    const token = ligacao?.ganchos.registrar({ ...(funcao && { funcao }), botId: bot.id, mensagemId: resposta.id, pasta, tarefaId }) ?? null;
+    const mcpGoogle = servicosAtivosDoBot(this.banco, bot.id).length > 0;
+    const token =
+      ligacao?.ganchos.registrar({
+        ...(funcao && { funcao }),
+        botId: bot.id,
+        mensagemId: resposta.id,
+        pasta,
+        tarefaId,
+        ...(mcpGoogle && { googleHabilitado: true }),
+      }) ?? null;
 
     this.parciais.set(resposta.id, '');
     // A duração do turno é do servidor: começa aqui, antes de o motor subir, e termina quando o
@@ -338,6 +348,7 @@ export class GestorDeTurnos {
         // A revisão termina aqui. Uma tentativa posterior não herda o trecho compartilhado.
         sessao,
         gancho: ligacao && token ? { comando: ligacao.comando, porta: ligacao.porta, token } : null,
+        ...(mcpGoogle && { mcpGoogle: true }),
         aoTexto: (trecho) => {
           const anterior = this.parciais.get(resposta.id) ?? '';
           this.parciais.set(resposta.id, anterior + trecho);

@@ -17,7 +17,7 @@ import { abrirBanco, EsquemaIncompleto, EsquemaMaisNovo, type Banco } from './ba
 import { MigracaoRecusada, migrarBackupCompose, type AcessoMigracao } from './migrar-isolado';
 import { marcarInterrompidas } from './conversa';
 import { criarCodigo, LimitadorDeTentativas, listarDispositivos, revogar, revogarTodos } from './dispositivos';
-import { ambienteDoMotor, ambienteDoPodman, EnvInvalida, lerEnv, lerEnvDoGancho, lerPastaDoBot, type Env } from './env';
+import { ambienteDoMotor, ambienteDoPodman, EnvInvalida, lerEnv, lerEnvDoGancho, lerGoogleMcpAtivo, lerPastaDoBot, type Env } from './env';
 import { executarIsolado } from './executor-isolado';
 import { opcoesIsoladas, perfilDoMotor, raizDaAssinatura, type Isolamento } from './isolamento';
 import { criarMotorIsolado } from './motor-isolado';
@@ -32,7 +32,7 @@ import { codexGerenciadoInstalado, configuracaoDoCodexToml, requisitosDoCodexTom
 import { configuracaoGerenciada, gerenciadaInstalada } from './configuracao-motor';
 import { criarAppDoGancho, executarGancho, executarGoogleCli, Ganchos } from './gancho';
 import { executarMcpGoogle } from './mcp-google';
-import { comAcesso, despacharPorMotor, type Motor } from './motor';
+import { comAcesso, despacharPorMotor, type ComandoMcpGoogle, type Motor } from './motor';
 import { criarMotorAntigravity } from './motor-antigravity';
 import { contextoProfissional, reconstituirPerfis } from './profissoes';
 import { criarMotorClaudeCode } from './motor-claude-code';
@@ -60,6 +60,9 @@ function lerEnvOuSair(): Env {
 const comandoDoGancho = (): string => `${JSON.stringify(process.execPath)} ${JSON.stringify(process.argv[1] ?? '')} gancho`;
 /** O gancho do Antigravity é outro subcomando: ele não consulta o servidor, só nega o que não conhece. */
 const comandoDoGanchoDoAntigravity = (): string => `${comandoDoGancho()}-antigravity`;
+/** Como os três motores lançam o servidor MCP stdio fechado do conector Google, sem passar por shell. */
+const comandoMcpGoogle = (): ComandoMcpGoogle | undefined =>
+  process.argv[1] ? { command: process.execPath, args: [process.argv[1], 'mcp-google'] } : undefined;
 
 /**
  * Os motores deste processo, depois de conferir a configuração gerenciada. Cada turno roda no motor
@@ -77,12 +80,13 @@ function criarMotores(env: Env, somente?: string): Motor {
     console.error('AWIKA_GANCHO=gerenciado, mas a configuração gerenciada do Codex não está instalada como esperado.');
     process.exit(1);
   }
+  const mcpGoogle = comandoMcpGoogle();
   return env.AWIKA_MOTOR === 'simulado'
     ? criarMotorSimulado()
     : despacharPorMotor({
-        [MOTOR_PADRAO]: criarMotorClaudeCode({ binario: env.AWIKA_CLAUDE_BIN, ambiente: ambienteDoMotor(process.env, 'claude-code'), ganchoGerenciado }),
+        [MOTOR_PADRAO]: criarMotorClaudeCode({ binario: env.AWIKA_CLAUDE_BIN, ambiente: ambienteDoMotor(process.env, 'claude-code'), ganchoGerenciado, comandoMcpGoogle: mcpGoogle }),
         ...(!somente || somente === MOTOR_CODEX ? {
-          [MOTOR_CODEX]: criarMotorCodex({ binario: env.AWIKA_CODEX_BIN, ambiente: ambienteDoMotor(process.env, 'codex'), configuracaoGerenciada: ganchoGerenciado }),
+          [MOTOR_CODEX]: criarMotorCodex({ binario: env.AWIKA_CODEX_BIN, ambiente: ambienteDoMotor(process.env, 'codex'), configuracaoGerenciada: ganchoGerenciado, comandoMcpGoogle: mcpGoogle }),
         } : {}),
         [MOTOR_ANTIGRAVITY]: criarMotorAntigravity({
           binario: env.AWIKA_AGY_BIN,
@@ -90,6 +94,7 @@ function criarMotores(env: Env, somente?: string): Motor {
           // Fora de `trabalho/`: a pasta da sessão não pode ser a do bot, nem ficar dentro dela.
           pastaDasSessoes: path.join(env.AWIKA_DADOS, 'antigravity'),
           comandoDoGancho: comandoDoGanchoDoAntigravity(),
+          comandoMcpGoogle: mcpGoogle,
         }),
       });
 }
@@ -619,7 +624,7 @@ if (comando === 'manter-assinatura') {
   } catch {
     // Sem entrada, o gancho nega.
   }
-  const decisao = decidirNoGanchoDoAntigravity(entrada, lerPastaDoBot(process.env));
+  const decisao = decidirNoGanchoDoAntigravity(entrada, lerPastaDoBot(process.env), lerGoogleMcpAtivo(process.env));
   if (decisao !== null) process.stdout.write(JSON.stringify(decisao));
 } else if (comando === 'configuracao-do-motor') {
   // Usado no build da imagem: imprime a configuração gerenciada do motor, com o gancho deste programa.

@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { comandoNaPastaDoBot, prepararConfiguracaoDoAntigravity, prepararPastaDaSessao } from './configuracao-antigravity';
+import { comandoNaPastaDoBot, FERRAMENTA_MCP_GOOGLE_ANTIGRAVITY, prepararConfiguracaoDoAntigravity, prepararPastaDaSessao } from './configuracao-antigravity';
 import { consultarServidor, type ConsultaDeFerramenta } from './gancho';
-import { ajustarAmbiente, type Motor, type ResultadoMotor } from './motor';
+import { ajustarAmbiente, type ComandoMcpGoogle, type Motor, type ResultadoMotor } from './motor';
+import { FERRAMENTA_MCP_GOOGLE, SERVIDOR_MCP_GOOGLE } from './politica';
 
 /**
  * Dirige o Antigravity sem modificação, pelo servidor ACP dele (`agy acp`): JSON-RPC 2.0, uma
@@ -74,8 +75,12 @@ function textoOuNulo(valor: unknown): string | null {
  * No comando, o pedido traz a linha que o modelo escreveu, e não a que roda: o gancho a reescreve
  * para partir da pasta do bot (`decidirNoGanchoDoAntigravity`). O cartão mostra a que roda.
  */
-export function consultasDoPedido(chamada: Objeto, pastaDoBot: string): ConsultaDeFerramenta[] | null {
+export function consultasDoPedido(chamada: Objeto, pastaDoBot: string, comMcpGoogle = false): ConsultaDeFerramenta[] | null {
   const tipo = chamada.kind;
+  if (comMcpGoogle && tipo === 'other' && chamada.name === FERRAMENTA_MCP_GOOGLE_ANTIGRAVITY) {
+    const entrada = objeto(chamada.rawInput) ?? objeto(chamada.args) ?? {};
+    return [{ ferramenta: FERRAMENTA_MCP_GOOGLE, entrada }];
+  }
   if (tipo === 'execute') {
     const comando = textoOuNulo(objeto(chamada.rawInput)?.CommandLine);
     return comando === null ? null : [{ ferramenta: 'Bash', entrada: { command: comandoNaPastaDoBot(pastaDoBot, comando) } }];
@@ -145,6 +150,8 @@ export function criarMotorAntigravity(opcoes: {
   pastaDasSessoes: string;
   /** A linha de comando do gancho que nega o que não conhece (`gancho-antigravity`). */
   comandoDoGancho: string;
+  /** Comando do servidor MCP stdio do conector Google, habilitado só em turnos de bot autorizados. */
+  comandoMcpGoogle?: ComandoMcpGoogle;
   prazoDaParadaMs?: number;
 }): Motor {
   return (pedido) => {
@@ -172,11 +179,22 @@ export function criarMotorAntigravity(opcoes: {
       return aoTextoInicial(`[awikabot] O Antigravity não rodou: ${problema}.`);
     }
 
+    const comMcpGoogle = pedido.mcpGoogle === true && !pedido.saida && pedido.gancho !== null && opcoes.comandoMcpGoogle !== undefined;
+    const envDoFilho: Record<string, string> = { ...ambiente, AWIKA_PASTA_DO_BOT: pedido.pasta };
+    delete envDoFilho.AWIKA_GOOGLE_MCP;
+    delete envDoFilho.AWIKA_PORTA_GANCHO;
+    delete envDoFilho.AWIKA_TURNO_TOKEN;
+    if (comMcpGoogle && pedido.gancho) {
+      envDoFilho.AWIKA_PORTA_GANCHO = String(pedido.gancho.porta);
+      envDoFilho.AWIKA_TURNO_TOKEN = pedido.gancho.token;
+      envDoFilho.AWIKA_GOOGLE_MCP = '1';
+    }
     const unix = process.platform !== 'win32';
     const filho = spawn(opcoes.binario, [...(opcoes.prefixo ?? []), 'acp'], {
       cwd: pastaDaSessao,
-      // O gancho do Antigravity herda este ambiente: é por ele que sabe de qual pasta o comando parte.
-      env: { ...ambiente, AWIKA_PASTA_DO_BOT: pedido.pasta },
+      // O gancho do Antigravity herda este ambiente: é por ele que sabe de qual pasta o comando parte
+      // (e, quando o bot tem Google liberado, o `mcp-google` herda a porta e o token do turno sem ir em argv).
+      env: envDoFilho,
       stdio: ['pipe', 'pipe', 'pipe'],
       // Num grupo próprio, para que parar mate também os comandos que o Antigravity abriu.
       detached: unix,
@@ -245,7 +263,7 @@ export function criarMotorAntigravity(opcoes: {
     const decidir = async (id: unknown, parametros: Objeto): Promise<void> => {
       const chamada = objeto(parametros.toolCall) ?? {};
       const chamadaId = textoOuNulo(chamada.toolCallId);
-      const consultas = consultasDoPedido(chamada, pedido.pasta);
+      const consultas = consultasDoPedido(chamada, pedido.pasta, comMcpGoogle);
       // Só "uma vez": nunca a opção que vale para a sessão. Cada ação passa por um cartão.
       const permitir = opcaoDoTipo(parametros.options, 'allow_once');
       let permitido = consultas !== null && chamadaId !== null && permitir !== null;
@@ -362,7 +380,10 @@ export function criarMotorAntigravity(opcoes: {
       if (comChave) await pedir('authenticate', { methodId: 'gemini-api-key' });
       const abertura = {
         cwd: pastaDaSessao,
-        mcpServers: [],
+        mcpServers:
+          comMcpGoogle && opcoes.comandoMcpGoogle
+            ? [{ name: SERVIDOR_MCP_GOOGLE, command: opcoes.comandoMcpGoogle.command, args: [...opcoes.comandoMcpGoogle.args], env: [] }]
+            : [],
         // As instruções do bot entram no fim do prompt do sistema; o texto da pessoa vai no corpo do pedido.
         _meta: { antigravity: { systemPrompt: { append: instrucoesDoTurno(pedido.instrucoes, pedido.pasta) } } },
       };

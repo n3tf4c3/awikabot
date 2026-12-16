@@ -161,6 +161,15 @@ function resumir(ferramenta: string, entrada: Record<string, unknown>, pastaDoBo
  * devolve o resultado, e que passa pelo gancho como as outras.
  */
 export const FERRAMENTA_DA_RESPOSTA = 'StructuredOutput';
+/** Nome do servidor MCP fechado do conector Google e da única ferramenta exposta por ele. */
+export const SERVIDOR_MCP_GOOGLE = 'awikabot_google';
+export const NOME_FERRAMENTA_GOOGLE_MCP = 'google_executar';
+/** Nome canônico da ferramenta MCP do Google na política (formato do Claude Code e dos drivers). */
+export const FERRAMENTA_MCP_GOOGLE = `mcp__${SERVIDOR_MCP_GOOGLE}__${NOME_FERRAMENTA_GOOGLE_MCP}`;
+/** Nome da mesma ferramenta MCP como o Antigravity 1.5.18 envia no `PreToolUse` e na permissão ACP. */
+export const FERRAMENTA_MCP_GOOGLE_ANTIGRAVITY = `mcp_${SERVIDOR_MCP_GOOGLE}_${NOME_FERRAMENTA_GOOGLE_MCP}`;
+/** Ferramenta do Claude Code que só carrega esquemas de ferramentas MCP diferidas (não executa nada). */
+export const FERRAMENTA_BUSCA_MCP = 'ToolSearch';
 const DECISOR_SEM_FERRAMENTA = 'o turno de um decisor não usa ferramentas';
 const REVISOR_SO_LEITURA = 'o turno do bot revisor só lê arquivos da pasta do ambiente';
 
@@ -230,8 +239,22 @@ function ferramentaDaProfissao(funcao: string, ferramenta: string): boolean {
  * Decide sem a pessoa o que é seguro decidir: leitura dentro da pasta do bot passa; leitura e
  * gravação fora dela, e gravação na configuração do motor, são negadas. Todo o resto, inclusive
  * ferramenta desconhecida, vai para a pessoa, desde que caiba inteiro no cartão.
+ *
+ * Quando `googleHabilitado` é verdadeiro (bot com ao menos um serviço Google liberado, nunca um
+ * decisor), a ferramenta fechada do conector Google (`FERRAMENTA_MCP_GOOGLE`) e a descoberta de
+ * esquema (`ToolSearch`) passam no pré-gancho mesmo com terminal bloqueado ou restrição de função:
+ * a autorização por bot/serviço e a aprovação humana de escritas são impostas em `POST /google/executar`.
  */
-export function avaliarFerramenta(ferramenta: string, entrada: Record<string, unknown>, pastaDoBot: string, funcao?: string): Veredito {
+export function avaliarFerramenta(
+  ferramenta: string,
+  entrada: Record<string, unknown>,
+  pastaDoBot: string,
+  funcao?: string,
+  googleHabilitado = false,
+): Veredito {
+  if (googleHabilitado && (ferramenta === FERRAMENTA_MCP_GOOGLE || ferramenta === FERRAMENTA_BUSCA_MCP)) {
+    return { acao: 'permitir' };
+  }
   if (funcao !== undefined && !ferramentaDaProfissao(funcao, ferramenta)) {
     return { acao: 'negar', motivo: 'Esta ferramenta não pertence à função do bot. Encaminhe o trabalho ao responsável.' };
   }
