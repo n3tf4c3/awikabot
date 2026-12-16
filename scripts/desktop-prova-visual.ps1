@@ -9,8 +9,11 @@
 # e os templates, criar um template que pede a revisão do juiz e outro com revisão por bot, criar uma
 # rotina, ligá-la, rodá-la agora e ver o histórico dela, receber o aviso do sistema da tarefa que parou em Revisão, abri-la
 # pela lista "Precisa de você", aprovar a entrega dela e ler a conta de
-# uma tarefa, com o que o motor informou e com o que ele não informou), fechar e reabrir
-# com a sessão que estava no cofre do sistema, no tema claro, recolher e abrir a barra dos bots,
+# uma tarefa, com o que o motor informou e com o que ele não informou), abrir "Integrações Google"
+# (ver a prévia de escopos OAuth PKCE, preparar e cancelar o fluxo, salvar permissões por bot e ver
+# o selo no cabeçalho da conversa), fechar e reabrir
+# com a sessão que estava no cofre do sistema, no tema claro, rever "Motores" e "Integrações Google",
+# recolher e abrir a barra dos bots,
 # rever o quadro no tema claro, e desparear com o servidor fora do ar, que deixa um aviso na tela de
 # pareamento até o "Tentar de novo" depois de o servidor voltar.
 #
@@ -86,6 +89,7 @@ public static class JanelaDoApp {
 
 $env:NODE_ENV = 'test'; $env:AWIKA_HOST = '127.0.0.1'; $env:AWIKA_PORTA = "$Porta"; $env:AWIKA_PORTA_GANCHO = "$($Porta + 1)"
 $env:AWIKA_DADOS = $dados; $env:AWIKA_MOTOR = 'simulado'
+$env:AWIKA_GOOGLE_CLIENT_ID = 'cliente-google-prova-visual'
 $prova = "visual-" + (Get-Date -Format 'yyyyMMddHHmmss')
 $env:AWIKA_COFRE_DE_PROVA = $prova
 $itemNoCofre = "sessao.awikabot (prova $prova)"
@@ -281,6 +285,7 @@ function Exigir([bool]$condicao, [string]$oQue) {
 $novoBot = @(190, 27)        # no alto da lateral
 $aprovar = @(315, 336)       # no cartão de aprovação de uma conversa nova: uma mensagem de uma linha, a resposta e o cartão
 $negar = @(392, 336)
+$primeiroBot = @(120, 85)    # a primeira linha da lista de bots
 $segundoBot = @(120, 135)    # a segunda linha da lista de bots
 $terceiroBot = @(120, 185)   # a terceira
 $meioDaConversa = @(610, 350)
@@ -328,6 +333,16 @@ $cartaoFalhou = @(758, 125)      # o título do primeiro cartão da coluna Falho
 $precisaDeVoce = @(120, 452)
 $primeiraPendencia = @(576, 148)
 $entrePendencias = 74
+# A tela "Integrações Google", medida no Windows em 15/12, na janela de 980 por 680.
+$googleCabecalho = @(743, 42)          # o botão "Google" no cabeçalho da conversa
+$motoresGoogle = @(741, 27)            # o botão "Integrações Google" no cabeçalho de "Motores"
+$googleOAuthGmailEscrita = @(831, 410) # no cartão OAuth, com a tela no topo: Gmail → Escrita
+$googleOAuthAgendaLeitura = @(759, 448) # Google Agenda → Leitura
+$googlePrepararOAuth = @(365, 246)     # "Preparar autorização Google", com a tela rolada até o fim
+$googleCancelarOAuth = @(447, 238)     # "Cancelar" do bloco "Concluir autorização", rolado até o fim
+$googleBotGmailEscrita = @(831, 403)   # em "Permissões por bot", rolado até o fim: Gmail → Escrita
+$googleBotAgendaLeitura = @(759, 441)  # Google Agenda → Leitura
+$googleSalvarPermissoes = @(355, 636)  # "Salvar permissões do bot", rolado até o fim
 
 try {
     SubirServidor
@@ -699,6 +714,43 @@ try {
     Capturar '57-conta-da-tarefa-sem-custo-nem-tokens.png'
     Tecla 0x1B                 # Esc fecha a tarefa
     Start-Sleep -Milliseconds 600
+
+    # --- Integrações Google: prévia OAuth PKCE, permissões por bot e selo no cabeçalho ----
+    Clicar $primeiroBot[0] $primeiroBot[1]
+    Start-Sleep -Milliseconds 1000
+    Clicar $googleCabecalho[0] $googleCabecalho[1]
+    Start-Sleep -Milliseconds 1200
+    Capturar '65-integracoes-google.png'
+    Clicar $googleOAuthGmailEscrita[0] $googleOAuthGmailEscrita[1]
+    Clicar $googleOAuthAgendaLeitura[0] $googleOAuthAgendaLeitura[1]
+    Rolar $meioDaConversa[0] $meioDaConversa[1] -40
+    Capturar '66-google-previa-escopos.png'
+    Clicar $googlePrepararOAuth[0] $googlePrepararOAuth[1]
+    Start-Sleep -Milliseconds 1200
+    Rolar $meioDaConversa[0] $meioDaConversa[1] -40
+    Capturar '67-google-oauth-pendente.png'
+    Clicar $googleCancelarOAuth[0] $googleCancelarOAuth[1]
+    Start-Sleep -Milliseconds 600
+    Rolar $meioDaConversa[0] $meioDaConversa[1] -40
+    Clicar $googleBotGmailEscrita[0] $googleBotGmailEscrita[1]
+    Clicar $googleBotAgendaLeitura[0] $googleBotAgendaLeitura[1]
+    Clicar $googleSalvarPermissoes[0] $googleSalvarPermissoes[1]
+    Start-Sleep -Milliseconds 1200
+    $permScout = @((Pedir 'GET' "/v1/bots/$($scout.id)/integracoes/google" $null $outro.token).permissoes)
+    $permVigia = @((Pedir 'GET' "/v1/bots/$($bot.id)/integracoes/google" $null $outro.token).permissoes)
+    $gmailScout = @($permScout | Where-Object { $_.servico -eq 'gmail' })[0]
+    $agendaScout = @($permScout | Where-Object { $_.servico -eq 'calendar' })[0]
+    Exigir ($gmailScout -and -not $gmailScout.leitura -and $gmailScout.escrita -and $agendaScout -and $agendaScout.leitura -and -not $agendaScout.escrita) 'as permissoes Google de escrita no Gmail e leitura na Agenda salvas no servidor para o Scout'
+    Exigir (@($permVigia | Where-Object { $_.leitura -or $_.escrita }).Count -eq 0) 'nenhuma permissao Google vazada para outro bot'
+    $botsDepois = @((Pedir 'GET' '/v1/bots' $null $outro.token).bots)
+    $scoutGoogle = @($botsDepois | Where-Object { $_.id -eq $scout.id })[0]
+    $vigiaGoogle = @($botsDepois | Where-Object { $_.id -eq $bot.id })[0]
+    Exigir ((@($scoutGoogle.servicosGoogle) -join ',') -eq 'gmail,calendar' -and $null -eq $vigiaGoogle.servicosGoogle) 'servicosGoogle devolvido apenas no Scout'
+    Capturar '68-google-permissoes-salvas.png'
+    Tecla 0x1B
+    Start-Sleep -Milliseconds 600
+    Capturar '69-cabecalho-com-servicos-google.png'
+
     # Uma última tarefa pede aprovação e fica esperando, para a prova do tema claro ter um cartão.
     $t6 = NovaTarefa $ambiente.id $relator.id '!comando date' $outro.token
     MoverTarefa $t6.id 'pronta' $outro.token
@@ -715,10 +767,15 @@ try {
     Capturar '14-formulario-no-tema-claro.png'
     Tecla 0x1B                 # Esc fecha o formulário
     Start-Sleep -Milliseconds 500
-    # A tela "Motores" abre pelo botão da lateral e fecha com Esc.
+    # A tela "Motores" abre pelo botão da lateral e dela abre "Integrações Google"; Esc fecha.
     Clicar $motores[0] $motores[1]
     Start-Sleep -Milliseconds 800
     Capturar '14a-motores-no-tema-claro.png'
+    Clicar $motoresGoogle[0] $motoresGoogle[1]
+    Start-Sleep -Milliseconds 1200
+    Capturar '14e-integracoes-google-no-tema-claro.png'
+    Rolar $meioDaConversa[0] $meioDaConversa[1] -40
+    Capturar '14f-permissoes-google-no-tema-claro.png'
     Tecla 0x1B
     Start-Sleep -Milliseconds 500
     # A barra recolhe para os fantasminhas e abre de novo, com o "Desparear" no lugar de sempre.
@@ -800,5 +857,5 @@ finally {
     # Os avisos do build de desenvolvimento, e o registro da identidade dele, se não existia antes.
     LimparAvisosDoSistema
     if (-not $registroJaExistia -and (Test-Path $registroDaIdentidade)) { Remove-Item -Recurse -Force $registroDaIdentidade -Confirm:$false }
-    Remove-Item Env:AWIKA_HOST, Env:AWIKA_PORTA, Env:AWIKA_PORTA_GANCHO, Env:AWIKA_DADOS, Env:AWIKA_MOTOR, Env:NODE_ENV, Env:AWIKA_COFRE_DE_PROVA, Env:AWIKA_TEMA -ErrorAction SilentlyContinue
+    Remove-Item Env:AWIKA_HOST, Env:AWIKA_PORTA, Env:AWIKA_PORTA_GANCHO, Env:AWIKA_DADOS, Env:AWIKA_MOTOR, Env:AWIKA_GOOGLE_CLIENT_ID, Env:NODE_ENV, Env:AWIKA_COFRE_DE_PROVA, Env:AWIKA_TEMA -ErrorAction SilentlyContinue
 }

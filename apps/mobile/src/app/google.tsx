@@ -326,38 +326,7 @@ export default function IntegracoesGoogle() {
 
       {integracao !== null ? (
         <>
-          {/* 1. Estado da conta e dos 6 serviços */}
-          <View style={estilos.cartao}>
-            <Text style={estilos.tituloCartao}>
-              {integracao.conectada
-                ? integracao.contaRotulo
-                  ? `Conta conectada (${integracao.contaRotulo})`
-                  : 'Conta Google conectada'
-                : 'Nenhuma conta Google conectada'}
-            </Text>
-            <Text style={estilos.detalhe}>
-              {integracao.servicosConectados} de {integracao.servicos.length} serviços conectados
-            </Text>
-            {!integracao.oauthConfigurado ? (
-              <Aviso tipo="informacao" texto="Configure AWIKA_GOOGLE_CLIENT_ID no servidor para habilitar o fluxo OAuth." />
-            ) : null}
-            {integracao.servicos.map((servico) => (
-              <View key={servico.servico} style={estilos.linhaServico}>
-                <Text style={estilos.nomeServico}>{servico.nome}</Text>
-                <Text style={estilos.detalhe}>{rotuloDoServicoNaConta(servico)}</Text>
-              </View>
-            ))}
-            {integracao.conectada ? (
-              <Botao
-                rotulo="Desconectar conta Google"
-                variante="perigo"
-                ocupado={ocupado}
-                aoTocar={confirmarDesconexao}
-              />
-            ) : null}
-          </View>
-
-          {/* 2. Aprovações externas pendentes */}
+          {/* 1. Aprovações externas pendentes (no topo para decidir sem rolar) */}
           {aprovacoes.length > 0 ? (
             <View style={[estilos.cartao, estilos.cartaoAprovacao]}>
               <Text style={[estilos.tituloCartao, estilos.tituloPerigo]}>Ações externas Google aguardando aprovação</Text>
@@ -390,6 +359,37 @@ export default function IntegracoesGoogle() {
               })}
             </View>
           ) : null}
+
+          {/* 2. Estado da conta e dos 6 serviços */}
+          <View style={estilos.cartao}>
+            <Text style={estilos.tituloCartao}>
+              {integracao.conectada
+                ? integracao.contaRotulo
+                  ? `Conta conectada (${integracao.contaRotulo})`
+                  : 'Conta Google conectada'
+                : 'Nenhuma conta Google conectada'}
+            </Text>
+            <Text style={estilos.detalhe}>
+              {integracao.servicosConectados} de {integracao.servicos.length} serviços conectados
+            </Text>
+            {!integracao.oauthConfigurado ? (
+              <Aviso tipo="informacao" texto="Configure AWIKA_GOOGLE_CLIENT_ID no servidor para habilitar o fluxo OAuth." />
+            ) : null}
+            {integracao.servicos.map((servico) => (
+              <View key={servico.servico} style={estilos.linhaServico}>
+                <Text style={estilos.nomeServico}>{servico.nome}</Text>
+                <Text style={estilos.detalhe}>{rotuloDoServicoNaConta(servico)}</Text>
+              </View>
+            ))}
+            {integracao.conectada ? (
+              <Botao
+                rotulo="Desconectar conta Google"
+                variante="perigo"
+                ocupado={ocupado}
+                aoTocar={confirmarDesconexao}
+              />
+            ) : null}
+          </View>
 
           {/* 3. Consentimento OAuth com prévia */}
           <View style={estilos.cartao}>
