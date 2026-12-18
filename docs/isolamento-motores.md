@@ -77,7 +77,7 @@ A opção `AWIKA_RENOVAR_ASSINATURAS=sim` exige Podman, `AWIKA_REDE_MOTOR=extern
 
 | Motor | Operação sem mensagem ao modelo | Intervalo mínimo após consulta bem-sucedida |
 | --- | --- | --- |
-| Claude Code | `claude --setting-sources=user auth status --json` deixa a CLI tentar renovar quando necessário. O prazo informado em `loginExpiresAt` gera aviso nos últimos dez dias. | 2 minutos |
+| Claude Code | `claude --debug-file=<temp> --setting-sources=user auth status --json` deixa a CLI tentar renovar quando necessário. Se o log efêmero registrar falha de renovação OAuth ou recusa `401` do perfil, ou se `.credentials.json` mudar (reconfirmado com nova leitura de `auth status`), a manutenção devolve `indisponivel` ou `recusado` sem ler o conteúdo da credencial e sem liberar turno `:ro` com token vencido. O prazo informado em `loginExpiresAt` gera aviso nos últimos dez dias. | 2 minutos |
 | Codex | O app-server usa `account/read` para a conta ChatGPT gerenciada. Pede renovação explícita apenas se o arquivo tiver pelo menos 12 horas. | 12 horas |
 | Antigravity | `agy models` consulta a lista de modelos pela CLI com o login salvo. A CLI decide se atualiza a credencial. | 10 minutos |
 
