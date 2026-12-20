@@ -11,6 +11,14 @@ celular / desktop ── HTTPS ──▶ túnel ──▶ servidor (Docker) ─�
 
 Licença MIT.
 
+## Capturas de tela
+
+![App desktop do awikabot: lista de bots na lateral esquerda e tela de conversa com um bot em tema escuro.](docs/imagens/desktop-conversa.png)
+
+![App desktop do awikabot: quadro Kanban geral acompanhando tarefas em andamento e concluídas entre múltiplos bots.](docs/imagens/desktop-kanban.png)
+
+*Capturas do app desktop em Rust/GPUI com bots fictícios de demonstração (`Hora`, `Lia` e `Caio`).*
+
 ## Estado
 
 | Parte | Situação |
