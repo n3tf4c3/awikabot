@@ -296,7 +296,7 @@ $desparear = @(119, 653)     # no pé da lateral
 $motores = @(119, 615)       # acima do "Desparear"
 $recolherBarra = @(212, 577) # à direita do estado da conexão, acima do "Motores"
 $abrirBarra = @(28, 615)     # na barra recolhida, acima do ícone de desparear
-$tentarDesparear = @(356, 274) # abaixo do aviso do despareamento sem servidor, que ocupa três linhas
+$tentarDesparear = @(356, 286) # abaixo do aviso do despareamento sem servidor; medido no Windows em 20/12 (botão em y=271..300)
 # O quadro de tarefas. Com um ambiente só, ele é a única linha da seção "Ambientes", entre a lista
 # de bots e o rodapé da lateral.
 $novoAmbiente = @(169, 498)      # o botão da seção; com um ambiente na lista ele sobe quatro pontos, e o clique ainda o pega
@@ -829,7 +829,8 @@ try {
     RedimensionarJanelaDaProva 980 680
 
     # --- Desparear com o servidor fora do ar: a tela diz que o acesso pode continuar -----
-    "aparelhos ativos no servidor antes de desparear: $(AparelhosAtivos)"
+    $ativosAntesDeDesparear = AparelhosAtivos
+    "aparelhos ativos no servidor antes de desparear: $ativosAntesDeDesparear"
     PararServidor
     Clicar $desparear[0] $desparear[1]
     # No Windows, a conexão recusada só falha depois de uns dois segundos de novas tentativas.
@@ -842,7 +843,9 @@ try {
     Clicar $tentarDesparear[0] $tentarDesparear[1]
     Start-Sleep -Milliseconds 1500
     Capturar '16-despareamento-confirmado.png'
-    "aparelhos ativos no servidor depois de tentar de novo: $(AparelhosAtivos)"
+    $ativosDepoisDeTentar = AparelhosAtivos
+    "aparelhos ativos no servidor depois de tentar de novo: $ativosDepoisDeTentar"
+    Exigir ($ativosDepoisDeTentar -eq ($ativosAntesDeDesparear - 1)) 'o Tentar de novo revogou o aparelho no servidor'
     "app vivo no fim: $(-not $script:app.HasExited)"
     "capturas em: $saida"
 }

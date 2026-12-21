@@ -41,7 +41,7 @@ descer=(884 -93)           # no canto de baixo da conversa, acima do campo
 parar=(925 -37)            # à direita do campo, no lugar do "Enviar"
 desparear=(119 -27)        # no pé da lateral
 motores=(119 -65)          # acima do "Desparear"
-tentar_desparear=(356 274) # abaixo do aviso do despareamento sem servidor
+tentar_desparear=(358 294) # abaixo do aviso do despareamento sem servidor; medido no macOS em 20/12 (subtítulo em duas linhas)
 # A lista "Precisa de você", medida no Windows em 09/12: a entrada fica presa acima da seção
 # "Ambientes", contada do pé; as linhas, de 66 pontos com 8 entre elas, começam abaixo do cabeçalho.
 precisa_de_voce=(120 -228)
@@ -75,11 +75,13 @@ template_pelo_bot=(478 401)  # no formulário de template: a terceira opção ("
 nome_do_template=(350 134)   # o campo "Nome", onde Enter salva mesmo com o formulário rolado,
 salvar_template=(286 500)    # e o "Salvar", abaixo da lista "Revisão" e da frase dela; medido no Windows em 05/12 e 11/12
 fechar_templates=(932 82)
-# A tela "Integrações Google", com as mesmas coordenadas medidas no Windows em 15/12.
+# A tela "Integrações Google": os dois cliques no topo (antes da rolagem) ficam 17 pontos mais
+# baixos no macOS porque o texto de abertura quebra em três linhas (medido no macOS em 20/12); os
+# demais ficam presos ao fim da rolagem, nas mesmas coordenadas do Windows.
 google_cabecalho=(743 42)
 motores_google=(741 27)
-google_oauth_gmail_escrita=(831 410)
-google_oauth_agenda_leitura=(759 448)
+google_oauth_gmail_escrita=(831 427)
+google_oauth_agenda_leitura=(759 465)
 google_preparar_oauth=(365 246)
 google_cancelar_oauth=(447 238)
 google_bot_gmail_escrita=(831 403)
